@@ -16,7 +16,8 @@ desktop.ini
 *.iml
 
 # --- Portable Runtime Data (Windows Host ./data/) ---
-data/
+/data/
+/host-rust/data/
 *.log
 *.warp.tmp
 
