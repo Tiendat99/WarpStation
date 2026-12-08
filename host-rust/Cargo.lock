@@ -3104,7 +3104,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.4.15",
- "windows-sys 0.59.0",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -3835,7 +3835,7 @@ dependencies = [
  "warp-steam",
  "warp-stream",
  "warp-win",
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
@@ -3899,7 +3899,7 @@ dependencies = [
 name = "warp-xinput-shim"
 version = "0.1.0"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.101.0",
 ]
 
 [[package]]
