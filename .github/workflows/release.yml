@@ -97,7 +97,7 @@ jobs:
           java-version: "17"
 
       - name: Cache Gradle packages
-        uses: gradle/actions/setup-gradle@v4
+        uses: gradle/actions/setup-gradle@v6
 
       - name: Build R8 Release APK & run unit tests
         working-directory: client-android
