@@ -2,7 +2,7 @@
 # Pin exact stable versions during Phase 0/4 Gradle wrapper sync.
 
 [versions]
-agp = "8.7.3"
+agp = "9.5.3"
 kotlin = "2.1.0"
 coroutines = "1.9.0"
 coreKtx = "1.15.0"
