@@ -72,7 +72,7 @@ jobs:
           }
 
       - name: Attest Windows binary provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/warp-station-windows-x64.exe
 
@@ -159,7 +159,7 @@ jobs:
           echo "ANDROID_SIGNING=$SIG_MODE" >> dist/android-sig.txt
 
       - name: Attest Android APK provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/WarpStation-android.apk
 
