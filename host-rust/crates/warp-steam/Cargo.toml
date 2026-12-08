@@ -1,0 +1,23 @@
+[package]
+name = "warp-steam"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Steam integration: game scanner, VDF parser/writer, AppID calculation, Zero-API-Key procedural artwork, backup & safe auto-sync."
+
+[lints]
+workspace = true
+
+[dependencies]
+ab_glyph = { workspace = true }
+crc32fast = { workspace = true }
+image = { workspace = true }
+notify = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+warp-win = { path = "../warp-win" }

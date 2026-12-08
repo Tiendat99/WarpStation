@@ -1,0 +1,74 @@
+# ==============================================================================
+# WarpStation - Monorepo .gitignore
+# ==============================================================================
+
+# --- OS & Editors ---
+.DS_Store
+Thumbs.db
+desktop.ini
+*.swp
+*.swo
+*~
+.vscode/*
+!.vscode/extensions.json
+!.vscode/settings.json
+.idea/
+*.iml
+
+# --- Portable Runtime Data (Windows Host ./data/) ---
+data/
+*.log
+*.warp.tmp
+
+# --- Rust (host-rust/) ---
+target/
+**/target/
+**/*.rs.bk
+# Note: host-rust/Cargo.lock is tracked for reproducible binary & CI builds.
+
+# --- Windows / Native Artifacts ---
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.obj
+
+# --- Android / Gradle (client-android/) ---
+.gradle/
+**/.gradle/
+build/
+**/build/
+local.properties
+captures/
+.cxx/
+.externalNativeBuild/
+*.apk
+*.aab
+*.ap_
+*.dex
+*.jks
+*.keystore
+!gradle-wrapper.jar
+
+# --- Signing, Certs & Releases ---
+*.jks
+*.keystore
+*.pfx
+*.p12
+*.snk
+*.pem
+*.crt
+*.key
+!shared/test-vectors/*.json
+dist/
+releases/
+
+# --- Misc ---
+*.tmp
+*.bak
+tmp-*/
+
+# --- Local AI Agent Harness ---
+.agents/
+GEMINI.md

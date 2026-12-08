@@ -1,0 +1,27 @@
+# Third-Party Notices
+
+WarpStation is an original clean-room implementation licensed under the [MIT License](LICENSE). It links or embeds the following permissively licensed third-party libraries and assets:
+
+## Fonts & Visual Assets
+
+- **Be Vietnam Pro** (`assets/fonts/BeVietnamPro-Medium.ttf`) — SIL Open Font License 1.1 (`OFL-1.1`), used for bilingual Vietnamese/English UI and procedural Steam Grid artwork generation.
+
+## Windows Host (`host-rust/`)
+
+- **libopus (`opus-static-sys`)** — BSD-3-Clause (Xiph.Org Foundation / Opus contributors).
+- **rustls / rustls-pemfile / rcgen / ring** — Apache-2.0 / MIT / ISC (BoringSSL-derived crypto primitives under ISC/OpenSSL compatible terms in `ring`).
+- **chacha20poly1305 / hmac / sha2 / rand_core** — MIT OR Apache-2.0 (RustCrypto).
+- **reed-solomon-erasure** — MIT.
+- **eframe / egui / image / ico / ab_glyph / tray-icon / rfd / clap / clap_derive / serde / serde_json / toml / notify / pelite / thiserror** — MIT / Apache-2.0.
+- **windows / windows-core / windows-sys** — MIT OR Apache-2.0 (Microsoft).
+
+## Android Client (`client-android/`)
+
+- **AndroidX / Jetpack Compose / Material 3 / Activity / Lifecycle / Core KTX** — Apache-2.0 (Google Android Open Source Project).
+- **Kotlin Standard Library / Coroutines / `kotlinx.serialization`** — Apache-2.0 (JetBrains).
+- **JUnit 4** — Eclipse Public License 1.0 (test dependency only; not shipped in APKs).
+
+## Optional External Integrations (Not Bundled)
+
+- **Steam** — Valve Corporation (`steam.exe`, `Steam Streaming Speakers`, VDF local config integration).
+- **Virtual-Display-Driver (`MttVDD`)** — MIT License, official SignPath-signed Windows `IddCx` virtual display driver (user-installed optionally for full physical monitor-off FOCUS Mode; never installs custom root certificates).

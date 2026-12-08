@@ -1,0 +1,30 @@
+[package]
+name = "warp-proto"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Clean-room wire protocol, ChaCha20-Poly1305 AEAD, Reed-Solomon FEC, and packet framing for WarpStation."
+
+[lints]
+workspace = true
+
+[dependencies]
+chacha20poly1305 = { workspace = true }
+hmac = { workspace = true }
+rand_core = { workspace = true }
+reed-solomon-erasure = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+thiserror = { workspace = true }
+
+[target.'cfg(windows)'.dependencies.windows]
+workspace = true
+features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_QoS",
+    "Win32_Networking_WinSock",
+]

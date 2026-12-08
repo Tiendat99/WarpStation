@@ -1,0 +1,42 @@
+[package]
+name = "warp-app"
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+build = "build.rs"
+description = "Single portable Windows binary (`warp-station.exe`): eframe/egui GUI, System Tray, Streaming Server, CLI (`doctor`/`guardian`), and embedded XInput shims."
+
+[[bin]]
+name = "warp-station"
+path = "src/main.rs"
+
+[lints]
+workspace = true
+
+[dependencies]
+clap = { workspace = true }
+eframe = { workspace = true }
+image = { workspace = true }
+opus-static-sys = { workspace = true }
+rand_core = { workspace = true }
+rcgen = { workspace = true }
+rfd = { workspace = true }
+rustls = { workspace = true }
+rustls-pemfile = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+toml = { workspace = true }
+tray-icon = { workspace = true }
+warp-proto = { path = "../warp-proto" }
+warp-steam = { path = "../warp-steam" }
+warp-stream = { path = "../warp-stream" }
+warp-win = { path = "../warp-win" }
+windows-sys = { version = "0.59", features = [
+    "Win32_Foundation",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_Shell",
+] }

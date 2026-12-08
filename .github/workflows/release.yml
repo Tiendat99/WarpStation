@@ -1,0 +1,231 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag override (e.g. v0.1.0)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build-windows:
+    name: Build & Sign Windows Host (.exe)
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (x64 & x86 MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+          targets: x86_64-pc-windows-msvc,i686-pc-windows-msvc
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: host-rust
+
+      - name: Build release portable warp-station.exe
+        run: .\scripts\build-host.ps1 -Release
+
+      - name: Prepare release binary & optional Authenticode signature
+        env:
+          WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $outExe = "dist/warp-station-windows-x64.exe"
+          Copy-Item -Force "host-rust/target/release/warp-station.exe" $outExe
+
+          if ($env:WINDOWS_CERT_PFX_BASE64) {
+            $pfxPath = "$env:RUNNER_TEMP/warp-codesign.pfx"
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+            if ($signtool) {
+              $args = @("sign", "/fd", "SHA256", "/f", $pfxPath, "/tr", "http://timestamp.digicert.com", "/td", "SHA256")
+              if ($env:WINDOWS_CERT_PASSWORD) { $args += @("/p", $env:WINDOWS_CERT_PASSWORD) }
+              $args += $outExe
+              & $signtool.FullName @args
+              if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+              & $signtool.FullName verify /pa $outExe
+              "WINDOWS_SIGNING=Authenticode (SHA-256 Timestamped)" | Out-File -Append dist/windows-sig.txt -Encoding utf8
+            } else {
+              Write-Warning "signtool.exe not found on runner."
+              "WINDOWS_SIGNING=Unsigned (SHA-256 + GitHub Provenance Attestation only)" | Out-File -Append dist/windows-sig.txt -Encoding utf8
+            }
+            Remove-Item -Force -ErrorAction SilentlyContinue $pfxPath
+          } else {
+            Write-Host "WINDOWS_CERT_PFX_BASE64 secret not set; distributing unsigned + SHA-256 + GitHub Provenance Attestation."
+            "WINDOWS_SIGNING=Unsigned (SHA-256 + GitHub Provenance Attestation only)" | Out-File -Append dist/windows-sig.txt -Encoding utf8
+          }
+
+      - name: Attest Windows binary provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/warp-station-windows-x64.exe
+
+      - name: Upload Windows release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-windows
+          path: |
+            dist/warp-station-windows-x64.exe
+            dist/windows-sig.txt
+
+  build-android:
+    name: Build & Sign Android Client (.apk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache Gradle packages
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Build R8 Release APK & run unit tests
+        working-directory: client-android
+        env:
+          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '0.1.0' }}
+        run: |
+          chmod +x gradlew
+          VER_CLEAN="${WARP_VERSION_NAME#v}"
+          export WARP_VERSION_NAME="$VER_CLEAN"
+          ./gradlew :core-proto:test testDebugUnitTest assembleRelease --no-daemon
+
+      - name: Sign & verify Android APK (v2/v3)
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          mkdir -p dist
+          UNSIGNED_APK="client-android/app/build/outputs/apk/release/app-release-unsigned.apk"
+          OUT_APK="dist/WarpStation-android.apk"
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)"
+
+          if [ -n "$ANDROID_KEYSTORE_BASE64" ]; then
+            KS_PATH="$RUNNER_TEMP/warp-release.jks"
+            echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$KS_PATH"
+            "$APKSIGNER" sign \
+              --ks "$KS_PATH" \
+              --ks-pass "env:ANDROID_KEYSTORE_PASSWORD" \
+              --ks-key-alias "$ANDROID_KEY_ALIAS" \
+              --key-pass "env:ANDROID_KEY_PASSWORD" \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" "$UNSIGNED_APK"
+            rm -f "$KS_PATH"
+            SIG_MODE="Persistent Release Keystore (APK Signature Scheme v2/v3)"
+          else
+            # Fallback to ephemeral release key so downloaded APKs remain directly installable on Android.
+            KS_PATH="$RUNNER_TEMP/warp-ci-ephemeral.jks"
+            keytool -genkeypair -v -keystore "$KS_PATH" -alias warpstation-ci \
+              -keyalg RSA -keysize 2048 -validity 3650 \
+              -storepass warpstation -keypass warpstation \
+              -dname "CN=WarpStation CI,O=Tiendat99,C=VN"
+            "$APKSIGNER" sign \
+              --ks "$KS_PATH" \
+              --ks-pass pass:warpstation \
+              --ks-key-alias warpstation-ci \
+              --key-pass pass:warpstation \
+              --v1-signing-enabled false \
+              --v2-signing-enabled true \
+              --v3-signing-enabled true \
+              --out "$OUT_APK" "$UNSIGNED_APK"
+            rm -f "$KS_PATH"
+            SIG_MODE="CI Keystore Signed (APK Signature Scheme v2/v3; set ANDROID_KEYSTORE_BASE64 for persistent upgrade key)"
+          fi
+
+          "$APKSIGNER" verify --verbose --print-certs "$OUT_APK" | tee dist/android-sig.txt
+          echo "ANDROID_SIGNING=$SIG_MODE" >> dist/android-sig.txt
+
+      - name: Attest Android APK provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/WarpStation-android.apk
+
+      - name: Upload Android release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-android
+          path: |
+            dist/WarpStation-android.apk
+            dist/android-sig.txt
+
+  publish-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: [build-windows, build-android]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Compute SHA256SUMS & Release Notes
+        run: |
+          mkdir -p release-assets
+          cp artifacts/release-windows/warp-station-windows-x64.exe release-assets/
+          cp artifacts/release-android/WarpStation-android.apk release-assets/
+
+          cd release-assets
+          sha256sum warp-station-windows-x64.exe WarpStation-android.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          WIN_SIG=$(cat ../artifacts/release-windows/windows-sig.txt || true)
+          AND_SIG=$(grep -E "Signer #1 certificate SHA-256 digest|ANDROID_SIGNING" ../artifacts/release-android/android-sig.txt || true)
+
+          cat <<EOF > ../release-body.md
+          ## WarpStation Direct Downloads
+
+          | Platform | Artifact | Notes |
+          | :--- | :--- | :--- |
+          | **Windows 10/11 (x64)** | \`warp-station-windows-x64.exe\` | Single portable binary with embedded \`x64\` & \`x86\` \`warp-xinput-shim\` DLLs |
+          | **Android 8.0+ (API 26–35)** | \`WarpStation-android.apk\` | R8-minified APK (TLS 1.3 + Hardware \`MediaCodec\` + \`AudioTrack\` Low-Latency) |
+          | **Checksums** | \`SHA256SUMS.txt\` | Verifiable SHA-256 digests + GitHub Build Provenance Attestations |
+
+          ### Verification & Signatures
+          \`\`\`text
+          ${WIN_SIG}
+          ${AND_SIG}
+          \`\`\`
+
+          ### SHA-256 Checksums
+          \`\`\`text
+          $(cat SHA256SUMS.txt)
+          \`\`\`
+
+          Verify build provenance via GitHub CLI:
+          \`\`\`bash
+          gh attestation verify warp-station-windows-x64.exe --owner Tiendat99
+          gh attestation verify WarpStation-android.apk --owner Tiendat99
+          \`\`\`
+          EOF
+
+      - name: Publish Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          body_path: release-body.md
+          files: |
+            release-assets/warp-station-windows-x64.exe
+            release-assets/WarpStation-android.apk
+            release-assets/SHA256SUMS.txt

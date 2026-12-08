@@ -1,0 +1,44 @@
+name: Bug Report
+description: Report a bug on WarpStation Windows Host or Android Client
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting an issue! Please check `warp-station doctor` output and never attach `./data/certs/` private keys.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Affected Component
+      options:
+        - Windows Host (Streaming / FOCUS / Capture / Encode)
+        - Windows Host (Game Scanner / Steam VDF Sync / Artwork)
+        - Windows Host (Embedded XInput Shim / Guardian)
+        - Android Client (Discovery / Pairing / UI)
+        - Android Client (MediaCodec / AudioTrack / Input / Gyro)
+        - Protocol / Cross-Language (`warp-proto` / `:core-proto`)
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Windows GPU/OS build, Android device model & OS version, VDD driver (`None`, `MttVDD`, `SudoVDA`, `Parsec VDD`).
+      placeholder: |
+        - Windows: Win 11 24H2, RX 6600 / RTX 4070, Steam built-in Speakers: Present
+        - Android: Pixel 9 Pro (Android 15, 120Hz)
+        - Mode: Standard / FOCUS
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to Reproduce & Expected vs Actual Behavior
+      validations:
+        required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs / `warp-station doctor --json` / `logcat`
+      render: text

@@ -1,0 +1,21 @@
+name: Feature Request
+description: Propose a new feature or optimization for WarpStation
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Remember our strict clean-room policy: do not attach GPLv3 code snippets from reference projects.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem / Use Case
+      validations:
+        required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Solution
+      validations:
+        required: true

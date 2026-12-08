@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/warp-proto",
+    "crates/warp-win",
+    "crates/warp-steam",
+    "crates/warp-xinput-shim",
+    "crates/warp-stream",
+    "crates/warp-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+authors = ["Tiendat99", "WarpStation Contributors"]
+license = "MIT"
+repository = "https://github.com/Tiendat99/WarpStation"
+rust-version = "1.85"
+
+[workspace.dependencies]
+ab_glyph = "0.2"
+chacha20poly1305 = "0.10"
+clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+crc32fast = "1.4"
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+hmac = "0.12"
+ico = "0.4"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
+notify = "8.0"
+opus-static-sys = "1.5"
+pelite = "0.10"
+rand_core = { version = "0.6", features = ["getrandom"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+reed-solomon-erasure = "6.0"
+rfd = "0.15"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
+rustls-pemfile = "2.2"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+toml = "0.8"
+tray-icon = "0.19"
+windows = "0.58"
+windows-core = "0.58"
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "warn"
+
+[workspace.lints.clippy]
+all = "warn"
+
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true
+panic = "abort"
+opt-level = "s"
+
+# Maximize throughput for FEC, AEAD crypto, packet pacing, and capture/encode hot paths.
+[profile.release.package.warp-proto]
+opt-level = 3
+
+[profile.release.package.warp-stream]
+opt-level = 3

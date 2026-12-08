@@ -1,0 +1,26 @@
+# Normalize line endings across Windows & Linux/CI
+* text=auto eol=lf
+
+# Windows scripts & module definition files
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.def text eol=crlf
+
+# Source code
+*.rs text eol=lf
+*.toml text eol=lf
+*.kt text eol=lf
+*.kts text eol=lf
+*.xml text eol=lf
+*.md text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+
+# Binary assets
+*.png binary
+*.webp binary
+*.ico binary
+*.ttf binary
+*.otf binary
+*.jar binary

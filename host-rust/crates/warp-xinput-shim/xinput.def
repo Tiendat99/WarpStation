@@ -1,0 +1,15 @@
+; Module definition stub for warp-xinput-shim (Phase 3).
+; Exports standard XInput symbols plus hidden ordinals 100-103 (Guide button 0x0400).
+EXPORTS
+    XInputEnable
+    XInputGetAudioDeviceIds
+    XInputGetBatteryInformation
+    XInputGetCapabilities
+    XInputGetDSoundAudioDeviceGuids
+    XInputGetKeystroke
+    XInputGetState
+    XInputSetState
+    XInputGetStateEx               @100 NONAME
+    XInputWaitForGuideButton       @101 NONAME
+    XInputCancelGuideButtonWait    @102 NONAME
+    XInputPowerOffController       @103 NONAME

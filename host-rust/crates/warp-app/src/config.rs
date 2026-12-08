@@ -1,0 +1,162 @@
+//! Portable `./data/` path layout (`config.toml`, `state.json`, `paired_clients.json`, `certs/`, `backups/`, `cache/art/`, `logs/`).
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use warp_win::{WinError, atomic_write_bytes};
+
+/// Portable `./data/` directory tree located next to `warp-station.exe` (`PLAN.md §3`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PortablePaths {
+    pub root_data_dir: PathBuf,
+    pub config_toml: PathBuf,
+    pub state_json: PathBuf,
+    pub active_shims_json: PathBuf,
+    pub active_focus_snapshot_json: PathBuf,
+    pub paired_clients_json: PathBuf,
+    pub certs_dir: PathBuf,
+    pub backups_dir: PathBuf,
+    pub cache_art_dir: PathBuf,
+    pub drivers_dir: PathBuf,
+    pub logs_dir: PathBuf,
+}
+
+impl PortablePaths {
+    /// Resolves `./data/` alongside the running executable (or a custom directory if supplied).
+    #[must_use]
+    pub fn resolve(custom_data_dir: Option<&Path>) -> Self {
+        let data_dir = custom_data_dir.map_or_else(
+            || {
+                let exe_dir = std::env::current_exe()
+                    .ok()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .unwrap_or_else(|| PathBuf::from("."));
+                exe_dir.join("data")
+            },
+            Path::to_path_buf,
+        );
+
+        Self {
+            config_toml: data_dir.join("config.toml"),
+            state_json: data_dir.join("state.json"),
+            active_shims_json: data_dir.join("active_shims.json"),
+            active_focus_snapshot_json: data_dir.join("active_focus_snapshot.json"),
+            paired_clients_json: data_dir.join("paired_clients.json"),
+            certs_dir: data_dir.join("certs"),
+            backups_dir: data_dir.join("backups"),
+            cache_art_dir: data_dir.join("cache").join("art"),
+            drivers_dir: data_dir.join("drivers"),
+            logs_dir: data_dir.join("logs"),
+            root_data_dir: data_dir,
+        }
+    }
+
+    /// Creates the portable `./data/` directory structure on disk when launching the host app.
+    pub fn ensure_dirs(&self) -> std::io::Result<()> {
+        for dir in [
+            &self.root_data_dir,
+            &self.certs_dir,
+            &self.backups_dir,
+            &self.cache_art_dir,
+            &self.drivers_dir,
+            &self.logs_dir,
+        ] {
+            std::fs::create_dir_all(dir)?;
+        }
+        Ok(())
+    }
+}
+
+/// Supported UI languages for the native `egui` interface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UiLanguage {
+    #[default]
+    Vi,
+    En,
+}
+
+/// User overrides per discovered game (`PLAN.md §4.1`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct GameOverride {
+    pub custom_name: Option<String>,
+    pub launch_options: String,
+    pub hidden: bool,
+    pub disable_steam_input: bool,
+    pub custom_cover: Option<PathBuf>,
+}
+
+/// Persistent portable configuration saved to `./data/config.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct HostConfig {
+    pub language: UiLanguage,
+    pub scan_folders: Vec<PathBuf>,
+    pub auto_sync_on_startup: bool,
+    pub minimize_to_tray_on_close: bool,
+    pub selected_steam_id3: Option<u32>,
+    pub control_port: u16,
+    pub media_port: u16,
+    pub default_bitrate_kbps: u32,
+    pub game_overrides: BTreeMap<String, GameOverride>,
+}
+
+impl Default for HostConfig {
+    fn default() -> Self {
+        Self {
+            language: UiLanguage::Vi,
+            scan_folders: Vec::new(),
+            auto_sync_on_startup: true,
+            minimize_to_tray_on_close: true,
+            selected_steam_id3: None,
+            control_port: warp_proto::DEFAULT_CONTROL_PORT,
+            media_port: warp_proto::DEFAULT_MEDIA_PORT,
+            default_bitrate_kbps: 30_000,
+            game_overrides: BTreeMap::new(),
+        }
+    }
+}
+
+impl HostConfig {
+    pub fn load_or_default(path: &Path) -> Self {
+        let Ok(raw) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
+        toml::from_str(&raw).unwrap_or_default()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<(), WinError> {
+        let serialized = toml::to_string_pretty(self).map_err(|e| WinError::Io {
+            op: "toml::to_string_pretty",
+            source: std::io::Error::new(std::io::ErrorKind::InvalidData, e),
+        })?;
+        atomic_write_bytes(path, serialized.as_bytes())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn portable_paths_and_host_config_roundtrip() {
+        let root = std::env::temp_dir().join(format!("warp_cfg_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = PortablePaths::resolve(Some(&root));
+        paths.ensure_dirs().unwrap();
+        assert!(paths.backups_dir.is_dir());
+        assert!(paths.cache_art_dir.is_dir());
+
+        let mut cfg = HostConfig::default();
+        cfg.scan_folders.push(PathBuf::from(r"D:\Games"));
+        cfg.language = UiLanguage::En;
+        cfg.selected_steam_id3 = Some(736_769_523);
+        cfg.save(&paths.config_toml).unwrap();
+
+        let reloaded = HostConfig::load_or_default(&paths.config_toml);
+        assert_eq!(reloaded, cfg);
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+}

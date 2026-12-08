@@ -1,0 +1,242 @@
+//! D3D11 GPU `BGRA/R10G10B10A2/FP16 -> NV12/P010` converter + HDR->SDR tone-mapping via `ID3D11VideoProcessor`
+//! backed by a 4-texture VRAM ring-pool (`PLAN.md §4.3 & §8.1`).
+
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
+    D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
+    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device,
+    ID3D11DeviceContext, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoContext1,
+    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
+    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+};
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
+    DXGI_COLOR_SPACE_TYPE, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_FORMAT, DXGI_FORMAT_NV12,
+    DXGI_FORMAT_P010, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL,
+    DXGI_SAMPLE_DESC,
+};
+use windows::core::Interface;
+
+use crate::StreamError;
+
+const RING_POOL_SIZE: usize = 4;
+
+/// GPU color-space converter (`BGRA8` / `HDR10` -> `NV12` / `P010`) with a 4-texture VRAM ring-pool.
+pub struct D3D11VideoConverter {
+    device: ID3D11Device,
+    video_device: ID3D11VideoDevice,
+    video_context: ID3D11VideoContext,
+    video_context1: Option<ID3D11VideoContext1>,
+    enumerator: ID3D11VideoProcessorEnumerator,
+    processor: ID3D11VideoProcessor,
+    width: u32,
+    height: u32,
+    output_format: DXGI_FORMAT,
+    pool_textures: Vec<ID3D11Texture2D>,
+    pool_views: Vec<ID3D11VideoProcessorOutputView>,
+    ring_cursor: usize,
+}
+
+impl D3D11VideoConverter {
+    /// Creates a GPU-only `ID3D11VideoProcessor` converting `(in_w, in_h)` -> `(out_w, out_h)` (`NV12` or `P010`).
+    pub fn new(
+        device: ID3D11Device,
+        context: &ID3D11DeviceContext,
+        in_w: u32,
+        in_h: u32,
+        out_w: u32,
+        out_h: u32,
+        output_p010: bool,
+    ) -> Result<Self, StreamError> {
+        let video_device: ID3D11VideoDevice = device.cast()?;
+        let video_context: ID3D11VideoContext = context.cast()?;
+        let video_context1 = video_context.cast::<ID3D11VideoContext1>().ok();
+
+        let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
+            InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
+            InputFrameRate: DXGI_RATIONAL {
+                Numerator: 60,
+                Denominator: 1,
+            },
+            InputWidth: in_w,
+            InputHeight: in_h,
+            OutputFrameRate: DXGI_RATIONAL {
+                Numerator: 60,
+                Denominator: 1,
+            },
+            OutputWidth: out_w,
+            OutputHeight: out_h,
+            Usage: D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
+        };
+
+        // SAFETY: Creates D3D11 video processor enumerator & processor for GPU color conversion.
+        let enumerator = unsafe { video_device.CreateVideoProcessorEnumerator(&content_desc) }?;
+        let processor = unsafe { video_device.CreateVideoProcessor(&enumerator, 0) }?;
+
+        let output_format = if output_p010 {
+            DXGI_FORMAT_P010
+        } else {
+            DXGI_FORMAT_NV12
+        };
+
+        let mut pool_textures = Vec::with_capacity(RING_POOL_SIZE);
+        let mut pool_views = Vec::with_capacity(RING_POOL_SIZE);
+
+        let tex_desc = D3D11_TEXTURE2D_DESC {
+            Width: out_w,
+            Height: out_h,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: output_format,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            CPUAccessFlags: 0,
+            MiscFlags: 0,
+        };
+
+        let ov_desc = D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC {
+            ViewDimension: D3D11_VPOV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0 {
+                Texture2D: Default::default(),
+            },
+        };
+
+        for _ in 0..RING_POOL_SIZE {
+            let mut tex = None;
+            // SAFETY: Allocates GPU VRAM output surface (`NV12` / `P010`).
+            unsafe { device.CreateTexture2D(&tex_desc, None, Some(&mut tex)) }?;
+            let tex = tex.ok_or_else(|| StreamError::Encoder("NV12 ring texture null".into()))?;
+            let mut view = None;
+            // SAFETY: Creates video processor output view for `tex`.
+            unsafe {
+                video_device.CreateVideoProcessorOutputView(
+                    &tex,
+                    &enumerator,
+                    &ov_desc,
+                    Some(&mut view),
+                )
+            }?;
+            let view = view.ok_or_else(|| {
+                StreamError::Encoder("CreateVideoProcessorOutputView returned null".into())
+            })?;
+            pool_textures.push(tex);
+            pool_views.push(view);
+        }
+
+        Ok(Self {
+            device,
+            video_device,
+            video_context,
+            video_context1,
+            enumerator,
+            processor,
+            width: out_w,
+            height: out_h,
+            output_format,
+            pool_textures,
+            pool_views,
+            ring_cursor: 0,
+        })
+    }
+
+    #[must_use]
+    pub const fn output_dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    #[must_use]
+    pub const fn output_format(&self) -> DXGI_FORMAT {
+        self.output_format
+    }
+
+    /// Converts an input desktop GPU texture (`BGRA8` / `R10G10B10A2` / `FP16`) into the next
+    /// `NV12`/`P010` surface in the 4-slot VRAM ring-pool without leaving GPU memory.
+    pub fn convert_to_ring_surface(
+        &mut self,
+        src_texture: &ID3D11Texture2D,
+        src_format: DXGI_FORMAT,
+    ) -> Result<ID3D11Texture2D, StreamError> {
+        let _ = &self.device;
+        let idx = self.ring_cursor;
+        self.ring_cursor = (self.ring_cursor + 1) % self.pool_textures.len();
+
+        let in_cs = input_color_space(src_format);
+        let out_cs = if self.output_format == DXGI_FORMAT_P010 {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+        } else {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+        };
+        if let Some(vc1) = &self.video_context1 {
+            // SAFETY: Configures input/output color spaces (enabling GPU HDR->SDR tone-mapping when needed).
+            unsafe {
+                vc1.VideoProcessorSetStreamColorSpace1(&self.processor, 0, in_cs);
+                vc1.VideoProcessorSetOutputColorSpace1(&self.processor, out_cs);
+            }
+        }
+
+        let iv_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
+            FourCC: 0,
+            ViewDimension: D3D11_VPIV_DIMENSION_TEXTURE2D,
+            Anonymous: D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0 {
+                Texture2D: Default::default(),
+            },
+        };
+        let mut input_view: Option<ID3D11VideoProcessorInputView> = None;
+        // SAFETY: Wraps `src_texture` for the duration of `VideoProcessorBlt`.
+        unsafe {
+            self.video_device.CreateVideoProcessorInputView(
+                src_texture,
+                &self.enumerator,
+                &iv_desc,
+                Some(&mut input_view),
+            )
+        }?;
+        let input_view = input_view.ok_or_else(|| {
+            StreamError::Encoder("CreateVideoProcessorInputView returned null".into())
+        })?;
+
+        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+            Enable: true.into(),
+            OutputIndex: 0,
+            InputFrameOrField: 0,
+            PastFrames: 0,
+            FutureFrames: 0,
+            ppPastSurfaces: std::ptr::null_mut(),
+            pInputSurface: std::mem::ManuallyDrop::new(Some(input_view.clone())),
+            ppFutureSurfaces: std::ptr::null_mut(),
+            ppPastSurfacesRight: std::ptr::null_mut(),
+            pInputSurfaceRight: std::mem::ManuallyDrop::new(None),
+            ppFutureSurfacesRight: std::ptr::null_mut(),
+        };
+
+        // SAFETY: Performs GPU-side color conversion / scaling / HDR->SDR tone-mapping.
+        let blt_res = unsafe {
+            self.video_context.VideoProcessorBlt(
+                &self.processor,
+                &self.pool_views[idx],
+                0,
+                &[stream],
+            )
+        };
+        drop(input_view);
+        blt_res?;
+
+        Ok(self.pool_textures[idx].clone())
+    }
+}
+
+fn input_color_space(fmt: DXGI_FORMAT) -> DXGI_COLOR_SPACE_TYPE {
+    if fmt == DXGI_FORMAT_R10G10B10A2_UNORM || fmt == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+    } else {
+        DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+    }
+}
