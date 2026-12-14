@@ -33,6 +33,7 @@ use warp_stream::input::{
     OptionalViGemAdapter, SendInputInjector,
 };
 use warp_win::power::{MmcssThreadGuard, OsPerfTunerGuard};
+#[cfg(test)]
 use warp_win::process::is_pid_alive;
 use warp_win::watchdog::{GuardianChildGuard, PanicHotkeyGuard, cleanup_shims};
 use windows_sys::Win32::Foundation::HWND;
@@ -60,23 +61,22 @@ pub const fn embedded_shim_images() -> EmbeddedShimImages<'static> {
 }
 
 /// Tracks the launched game process without polling Steam APIs aggressively.
-#[allow(dead_code)]
 #[derive(Debug, Clone)]
 pub struct NativeProcessTracker {
+    #[cfg(test)]
     pub pid: Option<u32>,
+    #[allow(dead_code)]
     pub long_app_id: Option<u64>,
-    started_at: Instant,
 }
 
 impl NativeProcessTracker {
     /// Creates a tracker monitoring a specific spawned OS process ID.
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn from_pid(pid: u32) -> Self {
         Self {
             pid: Some(pid),
             long_app_id: None,
-            started_at: Instant::now(),
         }
     }
 
@@ -100,27 +100,20 @@ impl NativeProcessTracker {
             return Err(format!("ShellExecuteW({uri}) failed with code {rc:?}"));
         }
         Ok(Self {
+            #[cfg(test)]
             pid: None,
             long_app_id: Some(long_app_id),
-            started_at: Instant::now(),
         })
     }
 
     /// Returns `true` if a known PID is still alive (or when tracking URI-launched desktop/Steam mode).
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub fn is_alive(&self) -> bool {
         match self.pid {
             Some(pid) => is_pid_alive(pid),
             None => true,
         }
-    }
-
-    /// Returns elapsed stream launch uptime.
-    #[allow(dead_code)]
-    #[must_use]
-    pub fn uptime(&self) -> Duration {
-        self.started_at.elapsed()
     }
 }
 
@@ -195,27 +188,33 @@ pub struct StartedSessionInfo {
     pub focus_active: bool,
 }
 
+struct SessionRuntime {
+    session_id: u32,
+    aead_key: [u8; AEAD_KEY_LEN],
+    stop_flag: Arc<AtomicBool>,
+    panic_triggered: Arc<AtomicBool>,
+    paused_flag: AtomicBool,
+    idr_requested: AtomicBool,
+    client_udp_addr: Mutex<Option<SocketAddr>>,
+    resume_state: Mutex<InstantResumeState>,
+    shared_packet_seq: AtomicU64,
+    target_bitrate_kbps: std::sync::atomic::AtomicU32,
+    last_encode_us: std::sync::atomic::AtomicU32,
+    uac_secure_desktop: AtomicBool,
+    gamepad_backend: Mutex<Option<Box<dyn GamepadBackend>>>,
+    rumble_queue: Mutex<Vec<GamepadRumble>>,
+}
+
 /// Owned streaming runtime coordinating worker threads, guards, and atomic teardown.
 pub struct ActiveStreamSession {
     pub info: StartedSessionInfo,
     pub client_uuid: String,
     pub game_id: String,
-    stop_flag: Arc<AtomicBool>,
-    panic_triggered: Arc<AtomicBool>,
-    paused_flag: Arc<AtomicBool>,
-    idr_requested: Arc<AtomicBool>,
-    #[allow(dead_code)]
-    client_udp_addr: Arc<Mutex<Option<SocketAddr>>>,
-    resume_state: Arc<Mutex<InstantResumeState>>,
+    runtime: Arc<SessionRuntime>,
     guardian: Option<GuardianChildGuard>,
     _panic_hotkey: PanicHotkeyGuard,
     _perf_tuner: OsPerfTunerGuard,
     focus_session: Option<FocusDisplaySession>,
-    gamepad_backend: Arc<Mutex<Option<Box<dyn GamepadBackend>>>>,
-    rumble_queue: Arc<Mutex<Vec<GamepadRumble>>>,
-    last_encode_us: Arc<std::sync::atomic::AtomicU32>,
-    target_bitrate_kbps: Arc<std::sync::atomic::AtomicU32>,
-    uac_secure_desktop: Arc<AtomicBool>,
     shim_journal_path: PathBuf,
     workers: Vec<JoinHandle<()>>,
 }
@@ -294,19 +293,24 @@ impl ActiveStreamSession {
             .port();
         let _ = udp_socket.set_read_timeout(Some(Duration::from_millis(20)));
 
-        let stop_flag = Arc::new(AtomicBool::new(false));
-        let paused_flag = Arc::new(AtomicBool::new(false));
-        let idr_requested = Arc::new(AtomicBool::new(true));
-        let client_udp_addr = Arc::new(Mutex::new(None));
-        let resume_state = Arc::new(Mutex::new(InstantResumeState::Active));
-        let shared_packet_seq = Arc::new(AtomicU64::new(1));
-        let target_bitrate_kbps = Arc::new(std::sync::atomic::AtomicU32::new(
-            params.initial_bitrate_kbps.max(6_000),
-        ));
-        let last_encode_us = Arc::new(std::sync::atomic::AtomicU32::new(0));
-        let uac_secure_desktop = Arc::new(AtomicBool::new(false));
-        let gamepad_backend = Arc::new(Mutex::new(Some(gamepad)));
-        let rumble_queue = Arc::new(Mutex::new(Vec::new()));
+        let runtime = Arc::new(SessionRuntime {
+            session_id: params.session_id,
+            aead_key,
+            stop_flag: Arc::new(AtomicBool::new(false)),
+            panic_triggered,
+            paused_flag: AtomicBool::new(false),
+            idr_requested: AtomicBool::new(true),
+            client_udp_addr: Mutex::new(None),
+            resume_state: Mutex::new(InstantResumeState::Active),
+            shared_packet_seq: AtomicU64::new(1),
+            target_bitrate_kbps: std::sync::atomic::AtomicU32::new(
+                params.initial_bitrate_kbps.max(6_000),
+            ),
+            last_encode_us: std::sync::atomic::AtomicU32::new(0),
+            uac_secure_desktop: AtomicBool::new(false),
+            gamepad_backend: Mutex::new(Some(gamepad)),
+            rumble_queue: Mutex::new(Vec::new()),
+        });
 
         let mut workers = Vec::new();
 
@@ -315,40 +319,13 @@ impl ActiveStreamSession {
             let rx_sock = udp_socket
                 .try_clone()
                 .map_err(|e| format!("clone udp rx: {e}"))?;
-            let tx_sock = udp_socket
-                .try_clone()
-                .map_err(|e| format!("clone udp tx: {e}"))?;
-            let stop = Arc::clone(&stop_flag);
-            let panic_flag = Arc::clone(&panic_triggered);
-            let client_addr_ref = Arc::clone(&client_udp_addr);
-            let gp_ref = Arc::clone(&gamepad_backend);
-            let rumble_ref = Arc::clone(&rumble_queue);
-            let bitrate_ref = Arc::clone(&target_bitrate_kbps);
+            let rt = Arc::clone(&runtime);
             let initial_kbps = params.initial_bitrate_kbps;
-            let session_id = params.session_id;
-            let resume_ref = Arc::clone(&resume_state);
-            let paused_ref = Arc::clone(&paused_flag);
 
             workers.push(
                 std::thread::Builder::new()
                     .name("warp-udp-input".into())
-                    .spawn(move || {
-                        run_input_telemetry_loop(
-                            rx_sock,
-                            tx_sock,
-                            aead_key,
-                            session_id,
-                            initial_kbps,
-                            stop,
-                            panic_flag,
-                            client_addr_ref,
-                            gp_ref,
-                            rumble_ref,
-                            bitrate_ref,
-                            resume_ref,
-                            paused_ref,
-                        );
-                    })
+                    .spawn(move || run_input_telemetry_loop(rx_sock, initial_kbps, &rt))
                     .map_err(|e| format!("spawn warp-udp-input: {e}"))?,
             );
         }
@@ -358,30 +335,13 @@ impl ActiveStreamSession {
             let tx_sock = udp_socket
                 .try_clone()
                 .map_err(|e| format!("clone udp audio: {e}"))?;
-            let stop = Arc::clone(&stop_flag);
-            let panic_flag = Arc::clone(&panic_triggered);
-            let paused = Arc::clone(&paused_flag);
-            let client_addr_ref = Arc::clone(&client_udp_addr);
-            let seq_ref = Arc::clone(&shared_packet_seq);
+            let rt = Arc::clone(&runtime);
             let audio_iso = params.focus_mode.audio_first_isolation;
-            let session_id = params.session_id;
 
             workers.push(
                 std::thread::Builder::new()
                     .name("warp-audio-tx".into())
-                    .spawn(move || {
-                        run_audio_loop(
-                            tx_sock,
-                            aead_key,
-                            session_id,
-                            audio_iso,
-                            stop,
-                            panic_flag,
-                            paused,
-                            client_addr_ref,
-                            seq_ref,
-                        );
-                    })
+                    .spawn(move || run_audio_loop(tx_sock, audio_iso, &rt))
                     .map_err(|e| format!("spawn warp-audio-tx: {e}"))?,
             );
         }
@@ -389,40 +349,14 @@ impl ActiveStreamSession {
         // Worker 3: DXGI DuplicateOutput1 (+WGC fallback) -> D3D11 -> MF HW MFT -> FEC -> Paced UDP.
         {
             let tx_sock = udp_socket;
-            let stop = Arc::clone(&stop_flag);
-            let panic_flag = Arc::clone(&panic_triggered);
-            let paused = Arc::clone(&paused_flag);
-            let idr = Arc::clone(&idr_requested);
-            let client_addr_ref = Arc::clone(&client_udp_addr);
-            let seq_ref = Arc::clone(&shared_packet_seq);
-            let bitrate_ref = Arc::clone(&target_bitrate_kbps);
-            let encode_us_ref = Arc::clone(&last_encode_us);
-            let uac_ref = Arc::clone(&uac_secure_desktop);
+            let rt = Arc::clone(&runtime);
             let neg_clone = negotiated.clone();
             let codec = params.codec;
-            let session_id = params.session_id;
 
             workers.push(
                 std::thread::Builder::new()
                     .name("warp-video-tx".into())
-                    .spawn(move || {
-                        run_video_loop(
-                            tx_sock,
-                            aead_key,
-                            session_id,
-                            neg_clone,
-                            codec,
-                            stop,
-                            panic_flag,
-                            paused,
-                            idr,
-                            client_addr_ref,
-                            seq_ref,
-                            bitrate_ref,
-                            encode_us_ref,
-                            uac_ref,
-                        );
-                    })
+                    .spawn(move || run_video_loop(tx_sock, neg_clone, codec, &rt))
                     .map_err(|e| format!("spawn warp-video-tx: {e}"))?,
             );
         }
@@ -439,21 +373,11 @@ impl ActiveStreamSession {
             info,
             client_uuid: params.client_uuid,
             game_id: params.game_id,
-            stop_flag,
-            panic_triggered,
-            paused_flag,
-            idr_requested,
-            client_udp_addr,
-            resume_state,
+            runtime,
             guardian,
             _panic_hotkey: panic_hotkey,
             _perf_tuner: perf_tuner,
             focus_session: Some(focus_session),
-            gamepad_backend,
-            rumble_queue,
-            last_encode_us,
-            target_bitrate_kbps,
-            uac_secure_desktop,
             shim_journal_path: paths.active_shims_json.clone(),
             workers,
         })
@@ -462,7 +386,8 @@ impl ActiveStreamSession {
     /// Drains any pending XInput rumble motor events produced by the running game.
     #[must_use]
     pub fn drain_rumbles(&self) -> Vec<GamepadRumble> {
-        self.rumble_queue
+        self.runtime
+            .rumble_queue
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default()
@@ -473,23 +398,23 @@ impl ActiveStreamSession {
     pub fn host_telemetry_message(&self) -> warp_proto::control::ControlMessage {
         warp_proto::control::ControlMessage::HostTelemetry {
             session_id: self.info.session_id,
-            encode_time_us: self.last_encode_us.load(Ordering::Relaxed),
+            encode_time_us: self.runtime.last_encode_us.load(Ordering::Relaxed),
             capture_fps_x100: (self.info.negotiated.refresh_hz.round() as u32) * 100,
-            bitrate_kbps: self.target_bitrate_kbps.load(Ordering::Relaxed),
-            uac_secure_desktop: self.uac_secure_desktop.load(Ordering::Relaxed),
+            bitrate_kbps: self.runtime.target_bitrate_kbps.load(Ordering::Relaxed),
+            uac_secure_desktop: self.runtime.uac_secure_desktop.load(Ordering::Relaxed),
             focus_active: self.info.focus_active,
         }
     }
 
     /// Requests an immediate IDR keyframe from the video encoder.
     pub fn request_idr(&self) {
-        self.idr_requested.store(true, Ordering::Release);
+        self.runtime.idr_requested.store(true, Ordering::Release);
     }
 
     /// Enters the 15-second Instant Resume grace pause without tearing down Focus/Game/Shims.
     pub fn pause_for_grace(&self) {
-        self.paused_flag.store(true, Ordering::Release);
-        if let Ok(mut st) = self.resume_state.lock() {
+        self.runtime.paused_flag.store(true, Ordering::Release);
+        if let Ok(mut st) = self.runtime.resume_state.lock() {
             *st = st.enter_grace(Instant::now());
         }
     }
@@ -497,7 +422,7 @@ impl ActiveStreamSession {
     /// Resumes an active session if the client reconnects inside the 15-second grace window.
     #[must_use]
     pub fn try_resume(&self) -> bool {
-        let ok = if let Ok(mut st) = self.resume_state.lock() {
+        let ok = if let Ok(mut st) = self.runtime.resume_state.lock() {
             let next = st.try_resume(Instant::now());
             *st = next;
             next == InstantResumeState::Active
@@ -505,8 +430,8 @@ impl ActiveStreamSession {
             false
         };
         if ok {
-            self.paused_flag.store(false, Ordering::Release);
-            self.idr_requested.store(true, Ordering::Release);
+            self.runtime.paused_flag.store(false, Ordering::Release);
+            self.runtime.idr_requested.store(true, Ordering::Release);
         }
         ok
     }
@@ -514,10 +439,10 @@ impl ActiveStreamSession {
     /// Returns `true` if `Ctrl+Alt+Shift+R` panic hotkey fired or 15s resume grace expired.
     #[must_use]
     pub fn should_terminate(&self) -> bool {
-        if self.panic_triggered.load(Ordering::Acquire) {
+        if self.runtime.panic_triggered.load(Ordering::Acquire) {
             return true;
         }
-        if let Ok(mut st) = self.resume_state.lock() {
+        if let Ok(mut st) = self.runtime.resume_state.lock() {
             let next = st.poll(Instant::now());
             *st = next;
             return next == InstantResumeState::Expired;
@@ -531,11 +456,11 @@ impl ActiveStreamSession {
     }
 
     fn stop_inner(&mut self) {
-        self.stop_flag.store(true, Ordering::Release);
+        self.runtime.stop_flag.store(true, Ordering::Release);
         for handle in self.workers.drain(..) {
             let _ = handle.join();
         }
-        if let Ok(mut guard) = self.gamepad_backend.lock() {
+        if let Ok(mut guard) = self.runtime.gamepad_backend.lock() {
             let _ = guard.take();
         }
         if let Some(mut focus) = self.focus_session.take() {
@@ -554,22 +479,7 @@ impl Drop for ActiveStreamSession {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_input_telemetry_loop(
-    rx_sock: UdpSocket,
-    _tx_sock: UdpSocket,
-    aead_key: [u8; AEAD_KEY_LEN],
-    session_id: u32,
-    initial_kbps: u32,
-    stop: Arc<AtomicBool>,
-    panic_flag: Arc<AtomicBool>,
-    client_addr_ref: Arc<Mutex<Option<SocketAddr>>>,
-    gp_ref: Arc<Mutex<Option<Box<dyn GamepadBackend>>>>,
-    rumble_ref: Arc<Mutex<Vec<GamepadRumble>>>,
-    bitrate_ref: Arc<std::sync::atomic::AtomicU32>,
-    resume_ref: Arc<Mutex<InstantResumeState>>,
-    paused_ref: Arc<AtomicBool>,
-) {
+fn run_input_telemetry_loop(rx_sock: UdpSocket, initial_kbps: u32, rt: &SessionRuntime) {
     let _mmcss = MmcssThreadGuard::enter("Games");
     let mut replay = ReplayWindow::default();
     let mut injector = SendInputInjector::default();
@@ -578,35 +488,36 @@ fn run_input_telemetry_loop(
     let mut qos_attached = false;
     let mut _qos_guard = None;
 
-    while !stop.load(Ordering::Relaxed) && !panic_flag.load(Ordering::Relaxed) {
+    while !rt.stop_flag.load(Ordering::Relaxed) && !rt.panic_triggered.load(Ordering::Relaxed) {
         match rx_sock.recv_from(&mut buf) {
             Ok((len, src_addr)) => {
                 let Ok((hdr, payload)) =
-                    open_udp_packet(&aead_key, PacketDirection::ClientToHost, &buf[..len])
+                    open_udp_packet(&rt.aead_key, PacketDirection::ClientToHost, &buf[..len])
                 else {
                     continue;
                 };
-                if hdr.session_id != session_id || replay.check_and_record(hdr.packet_seq).is_err()
+                if hdr.session_id != rt.session_id
+                    || replay.check_and_record(hdr.packet_seq).is_err()
                 {
                     continue;
                 }
 
-                if let Ok(mut slot) = client_addr_ref.lock() {
-                    if slot.as_ref() != Some(&src_addr) {
-                        *slot = Some(src_addr);
-                        if !qos_attached {
-                            let (_status, guard) = attach_qwave_flow(&rx_sock, Some(src_addr));
-                            _qos_guard = guard;
-                            qos_attached = true;
-                        }
+                if let Ok(mut slot) = rt.client_udp_addr.lock()
+                    && slot.as_ref() != Some(&src_addr)
+                {
+                    *slot = Some(src_addr);
+                    if !qos_attached {
+                        let (_status, guard) = attach_qwave_flow(&rx_sock, Some(src_addr));
+                        _qos_guard = guard;
+                        qos_attached = true;
                     }
                 }
-                if let Ok(mut st) = resume_ref.lock() {
-                    if matches!(*st, InstantResumeState::PausedGrace { .. }) {
-                        *st = st.try_resume(Instant::now());
-                        if *st == InstantResumeState::Active {
-                            paused_ref.store(false, Ordering::Release);
-                        }
+                if let Ok(mut st) = rt.resume_state.lock()
+                    && matches!(*st, InstantResumeState::PausedGrace { .. })
+                {
+                    *st = st.try_resume(Instant::now());
+                    if *st == InstantResumeState::Active {
+                        rt.paused_flag.store(false, Ordering::Release);
                     }
                 }
 
@@ -615,10 +526,10 @@ fn run_input_telemetry_loop(
                         if let Ok(pkt) = InputPacket::decode(&payload) {
                             match &pkt.event {
                                 InputEventKind::Gamepad(gp_state) => {
-                                    if let Ok(mut lock) = gp_ref.lock() {
-                                        if let Some(backend) = lock.as_mut() {
-                                            let _ = backend.set_state(gp_state);
-                                        }
+                                    if let Ok(mut lock) = rt.gamepad_backend.lock()
+                                        && let Some(backend) = lock.as_mut()
+                                    {
+                                        let _ = backend.set_state(gp_state);
                                     }
                                 }
                                 other => {
@@ -628,10 +539,10 @@ fn run_input_telemetry_loop(
                         }
                     }
                     PacketType::TelemetryFeedback => {
-                        if let Ok(fb) = TelemetryFeedback::decode(&payload) {
-                            if let Some(new_kbps) = abr.on_feedback(&fb) {
-                                bitrate_ref.store(new_kbps, Ordering::Release);
-                            }
+                        if let Ok(fb) = TelemetryFeedback::decode(&payload)
+                            && let Some(new_kbps) = abr.on_feedback(&fb)
+                        {
+                            rt.target_bitrate_kbps.store(new_kbps, Ordering::Release);
                         }
                     }
                     _ => {}
@@ -646,31 +557,20 @@ fn run_input_telemetry_loop(
         }
 
         // Poll XInput rumble motors from Shared Memory regardless of whether UDP input arrived this tick.
-        if let Ok(mut lock) = gp_ref.lock() {
-            if let Some(backend) = lock.as_mut() {
-                let events = backend.poll_rumble();
-                if !events.is_empty() {
-                    if let Ok(mut q) = rumble_ref.lock() {
-                        q.extend(events);
-                    }
-                }
+        if let Ok(mut lock) = rt.gamepad_backend.lock()
+            && let Some(backend) = lock.as_mut()
+        {
+            let events = backend.poll_rumble();
+            if !events.is_empty()
+                && let Ok(mut q) = rt.rumble_queue.lock()
+            {
+                q.extend(events);
             }
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn run_audio_loop(
-    tx_sock: UdpSocket,
-    aead_key: [u8; AEAD_KEY_LEN],
-    session_id: u32,
-    audio_first_isolation: bool,
-    stop: Arc<AtomicBool>,
-    panic_flag: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    client_addr_ref: Arc<Mutex<Option<SocketAddr>>>,
-    seq_ref: Arc<AtomicU64>,
-) {
+fn run_audio_loop(tx_sock: UdpSocket, audio_first_isolation: bool, rt: &SessionRuntime) {
     let _mmcss = MmcssThreadGuard::enter("Pro Audio");
     let Ok(mut capturer) =
         WasapiLoopbackCapturer::open(WasapiCaptureRequest::PreferIsolatedEndpoint {
@@ -685,8 +585,8 @@ fn run_audio_loop(
     let mut red = AudioRedundancyEncoder::default();
     let start = Instant::now();
 
-    while !stop.load(Ordering::Relaxed) && !panic_flag.load(Ordering::Relaxed) {
-        if paused.load(Ordering::Relaxed) {
+    while !rt.stop_flag.load(Ordering::Relaxed) && !rt.panic_triggered.load(Ordering::Relaxed) {
+        if rt.paused_flag.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
@@ -694,7 +594,7 @@ fn run_audio_loop(
             std::thread::sleep(Duration::from_millis(10));
             continue;
         };
-        let Some(dst) = client_addr_ref.lock().ok().and_then(|g| *g) else {
+        let Some(dst) = rt.client_udp_addr.lock().ok().and_then(|g| *g) else {
             continue;
         };
 
@@ -709,10 +609,10 @@ fn run_audio_loop(
                 0
             };
             if let Ok(payload) = pkt.encode() {
-                let seq = seq_ref.fetch_add(1, Ordering::Relaxed);
-                let hdr = UdpHeader::new(PacketType::AudioFrame, flags, session_id, seq);
+                let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
+                let hdr = UdpHeader::new(PacketType::AudioFrame, flags, rt.session_id, seq);
                 if let Ok(dgram) =
-                    seal_udp_packet(&aead_key, PacketDirection::HostToClient, &hdr, &payload)
+                    seal_udp_packet(&rt.aead_key, PacketDirection::HostToClient, &hdr, &payload)
                 {
                     let _ = tx_sock.send_to(&dgram, dst);
                 }
@@ -721,22 +621,11 @@ fn run_audio_loop(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run_video_loop(
     tx_sock: UdpSocket,
-    aead_key: [u8; AEAD_KEY_LEN],
-    session_id: u32,
     negotiated: NegotiatedDisplayMode,
     codec: VideoCodec,
-    stop: Arc<AtomicBool>,
-    panic_flag: Arc<AtomicBool>,
-    paused: Arc<AtomicBool>,
-    idr_requested: Arc<AtomicBool>,
-    client_addr_ref: Arc<Mutex<Option<SocketAddr>>>,
-    seq_ref: Arc<AtomicU64>,
-    bitrate_ref: Arc<std::sync::atomic::AtomicU32>,
-    encode_us_ref: Arc<std::sync::atomic::AtomicU32>,
-    uac_ref: Arc<AtomicBool>,
+    rt: &SessionRuntime,
 ) {
     let _mmcss = MmcssThreadGuard::enter("Capture");
     let mut dxgi_opt = DxgiDesktopCapturer::open(None).ok();
@@ -785,7 +674,7 @@ fn run_video_loop(
             width: negotiated.width,
             height: negotiated.height,
             fps: negotiated.refresh_hz.round() as u32,
-            bitrate_kbps: bitrate_ref.load(Ordering::Relaxed),
+            bitrate_kbps: rt.target_bitrate_kbps.load(Ordering::Relaxed),
             codec,
             hdr_mode: negotiated.hdr_mode,
         },
@@ -795,15 +684,15 @@ fn run_video_loop(
 
     let pacer = AdaptivePacer::new(AdaptivePacerConfig::default());
     let mut frame_id = 1u32;
-    let mut last_bitrate = bitrate_ref.load(Ordering::Relaxed);
+    let mut last_bitrate = rt.target_bitrate_kbps.load(Ordering::Relaxed);
 
-    while !stop.load(Ordering::Relaxed) && !panic_flag.load(Ordering::Relaxed) {
-        if paused.load(Ordering::Relaxed) {
+    while !rt.stop_flag.load(Ordering::Relaxed) && !rt.panic_triggered.load(Ordering::Relaxed) {
+        if rt.paused_flag.load(Ordering::Relaxed) {
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
 
-        let cur_bitrate = bitrate_ref.load(Ordering::Relaxed);
+        let cur_bitrate = rt.target_bitrate_kbps.load(Ordering::Relaxed);
         if cur_bitrate != last_bitrate {
             enc.update_bitrate_kbps(cur_bitrate);
             last_bitrate = cur_bitrate;
@@ -840,13 +729,13 @@ fn run_video_loop(
 
         let CaptureStatus::Frame(captured) = status else {
             if matches!(status, CaptureStatus::SecureDesktopActive) {
-                uac_ref.store(true, Ordering::Release);
+                rt.uac_secure_desktop.store(true, Ordering::Release);
             }
             continue;
         };
-        uac_ref.store(false, Ordering::Release);
+        rt.uac_secure_desktop.store(false, Ordering::Release);
 
-        let Some(dst) = client_addr_ref.lock().ok().and_then(|g| *g) else {
+        let Some(dst) = rt.client_udp_addr.lock().ok().and_then(|g| *g) else {
             continue;
         };
 
@@ -854,11 +743,11 @@ fn run_video_loop(
         else {
             continue;
         };
-        let force_idr = idr_requested.swap(false, Ordering::AcqRel);
+        let force_idr = rt.idr_requested.swap(false, Ordering::AcqRel);
         let Ok(pkt) = enc.encode_surface(surface, captured.capture_timestamp_us, force_idr) else {
             continue;
         };
-        encode_us_ref.store(
+        rt.last_encode_us.store(
             pkt.encode_time_us.min(u32::MAX as u64) as u32,
             Ordering::Relaxed,
         );
@@ -892,11 +781,11 @@ fn run_video_loop(
             if shard.is_parity {
                 flags |= packet_flags::PARITY;
             }
-            let seq = seq_ref.fetch_add(1, Ordering::Relaxed);
-            let hdr = UdpHeader::new(PacketType::VideoShard, flags, session_id, seq);
+            let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
+            let hdr = UdpHeader::new(PacketType::VideoShard, flags, rt.session_id, seq);
             let payload = shard.to_plaintext_payload();
             if let Ok(dgram) =
-                seal_udp_packet(&aead_key, PacketDirection::HostToClient, &hdr, &payload)
+                seal_udp_packet(&rt.aead_key, PacketDirection::HostToClient, &hdr, &payload)
             {
                 let _ = tx_sock.send_to(&dgram, dst);
             }

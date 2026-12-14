@@ -46,7 +46,7 @@ class HostTlsClient private constructor(
     fun readPairing(): PairingMessage = PairingFraming.readFrame(input)
 
     /**
-     * Executes full 6-digit PIN pairing flow:
+     * Executes pairing flow with either a 6-digit PIN or a high-entropy QR pairing token:
      * `Request -> Challenge (verify host TLS fp matches Challenge fp) -> Verify (HMAC) -> Result`.
      */
     fun performPinPairing(
@@ -54,6 +54,35 @@ class HostTlsClient private constructor(
         deviceName: String,
         clientCertFingerprintHex: String,
         pin: String,
+    ): PairingMessage.Result =
+        performSecretPairing(
+            clientUuid = clientUuid,
+            deviceName = deviceName,
+            clientCertFingerprintHex = clientCertFingerprintHex,
+            secret = pin,
+            requireSixDigitPin = true,
+        )
+
+    fun performQrTokenPairing(
+        clientUuid: String,
+        deviceName: String,
+        clientCertFingerprintHex: String,
+        qrToken: String,
+    ): PairingMessage.Result =
+        performSecretPairing(
+            clientUuid = clientUuid,
+            deviceName = deviceName,
+            clientCertFingerprintHex = clientCertFingerprintHex,
+            secret = qrToken,
+            requireSixDigitPin = false,
+        )
+
+    private fun performSecretPairing(
+        clientUuid: String,
+        deviceName: String,
+        clientCertFingerprintHex: String,
+        secret: String,
+        requireSixDigitPin: Boolean,
     ): PairingMessage.Result {
         val clientNonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
         sendPairing(
@@ -73,13 +102,23 @@ class HostTlsClient private constructor(
 
         val hostNonce = HexCodec.decode(challenge.hostNonceHex)
         val clientFpBytes = HexCodec.decode(clientCertFingerprintHex)
-        val proof = PairingPinProof.computeProof(
-            pin = pin,
-            clientNonce = clientNonce,
-            hostNonce = hostNonce,
-            clientCertFp = clientFpBytes,
-            hostCertFp = peerCertFingerprintBytes,
-        )
+        val proof = if (requireSixDigitPin) {
+            PairingPinProof.computeProof(
+                pin = secret,
+                clientNonce = clientNonce,
+                hostNonce = hostNonce,
+                clientCertFp = clientFpBytes,
+                hostCertFp = peerCertFingerprintBytes,
+            )
+        } else {
+            PairingPinProof.computeTokenProof(
+                secret = secret,
+                clientNonce = clientNonce,
+                hostNonce = hostNonce,
+                clientCertFp = clientFpBytes,
+                hostCertFp = peerCertFingerprintBytes,
+            )
+        }
 
         sendPairing(
             PairingMessage.Verify(

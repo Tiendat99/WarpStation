@@ -269,16 +269,17 @@ fun InStreamQuickMenuOverlay(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0x99000000))
+            .background(Color(0xB807090F))
             .padding(20.dp),
         contentAlignment = Alignment.Center,
     ) {
         Card(
             modifier = Modifier
                 .widthIn(max = 560.dp)
-                .fillMaxWidth(),
+                .fillMaxWidth()
+                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(16.dp)),
             colors = CardDefaults.cardColors(containerColor = WarpColors.Surface),
-            shape = RoundedCornerShape(14.dp),
+            shape = RoundedCornerShape(16.dp),
         ) {
             Column(
                 modifier = Modifier
@@ -412,28 +413,28 @@ fun dispatchShortcutToHost(
     onRequestIdr: () -> Unit,
     onSyncClipboard: () -> Unit = {},
 ) {
+    fun keyEvent(scanCode: Int, extended: Boolean, pressed: Boolean) {
+        sendInput(InputEventKind.KeyboardKey(scanCode = scanCode, extended = extended, pressed = pressed))
+    }
+
+    fun tapKey(scanCode: Int, extended: Boolean = false) {
+        keyEvent(scanCode, extended, pressed = true)
+        keyEvent(scanCode, extended, pressed = false)
+    }
+
+    fun tapChord(modScan: Int, modExtended: Boolean, keyScan: Int) {
+        keyEvent(modScan, modExtended, pressed = true)
+        keyEvent(keyScan, extended = false, pressed = true)
+        keyEvent(keyScan, extended = false, pressed = false)
+        keyEvent(modScan, modExtended, pressed = false)
+    }
+
     when (action) {
         QuickShortcutAction.REQUEST_IDR -> onRequestIdr()
         QuickShortcutAction.SYNC_CLIPBOARD -> onSyncClipboard()
-        QuickShortcutAction.ESC -> {
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x01, extended = false, pressed = true))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x01, extended = false, pressed = false))
-        }
-        QuickShortcutAction.F5 -> {
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x3F, extended = false, pressed = true))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x3F, extended = false, pressed = false))
-        }
-        QuickShortcutAction.ALT_TAB -> {
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x38, extended = false, pressed = true))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x0F, extended = false, pressed = true))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x0F, extended = false, pressed = false))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x38, extended = false, pressed = false))
-        }
-        QuickShortcutAction.WIN_D -> {
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x5B, extended = true, pressed = true))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x20, extended = false, pressed = true))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x20, extended = false, pressed = false))
-            sendInput(InputEventKind.KeyboardKey(scanCode = 0x5B, extended = true, pressed = false))
-        }
+        QuickShortcutAction.ESC -> tapKey(0x01)
+        QuickShortcutAction.F5 -> tapKey(0x3F)
+        QuickShortcutAction.ALT_TAB -> tapChord(0x38, modExtended = false, keyScan = 0x0F)
+        QuickShortcutAction.WIN_D -> tapChord(0x5B, modExtended = true, keyScan = 0x20)
     }
 }

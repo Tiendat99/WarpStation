@@ -5,19 +5,21 @@ WarpStation is an original clean-room implementation licensed under the [MIT Lic
 ## Fonts & Visual Assets
 
 - **Be Vietnam Pro** (`assets/fonts/BeVietnamPro-Medium.ttf`) — SIL Open Font License 1.1 (`OFL-1.1`), used for bilingual Vietnamese/English UI and procedural Steam Grid artwork generation.
+- **WARP-BOY // ORBITAL CONSOLE Icons** (`assets/icons/`) — Original vector & PNG/ICO icons created for WarpStation (MIT License).
 
 ## Windows Host (`host-rust/`)
 
 - **libopus (`opus-static-sys`)** — BSD-3-Clause (Xiph.Org Foundation / Opus contributors).
-- **rustls / rustls-pemfile / rcgen / ring** — Apache-2.0 / MIT / ISC (BoringSSL-derived crypto primitives under ISC/OpenSSL compatible terms in `ring`).
+- **rustls / rustls-pemfile / rcgen / ring / webpki-roots** — Apache-2.0 / MIT / ISC / MPL-2.0 (`webpki-roots`).
 - **chacha20poly1305 / hmac / sha2 / rand_core** — MIT OR Apache-2.0 (RustCrypto).
 - **reed-solomon-erasure** — MIT.
-- **eframe / egui / image / ico / ab_glyph / tray-icon / rfd / clap / clap_derive / serde / serde_json / toml / notify / pelite / thiserror** — MIT / Apache-2.0.
+- **eframe / egui / image / ico / ab_glyph / qrcode / tray-icon / rfd / clap / clap_derive / serde / serde_json / toml / notify / pelite / thiserror / ureq / zip / winresource** — MIT / Apache-2.0.
 - **windows / windows-core / windows-sys** — MIT OR Apache-2.0 (Microsoft).
 
 ## Android Client (`client-android/`)
 
-- **AndroidX / Jetpack Compose / Material 3 / Activity / Lifecycle / Core KTX** — Apache-2.0 (Google Android Open Source Project).
+- **AndroidX / Jetpack Compose / Material 3 / Activity / Lifecycle / Core KTX / CameraX (`camera-*`)** — Apache-2.0 (Google Android Open Source Project).
+- **ZXing (`com.google.zxing:core`)** — Apache-2.0 (ZXing Authors), used for offline on-device QR decoding.
 - **Kotlin Standard Library / Coroutines / `kotlinx.serialization`** — Apache-2.0 (JetBrains).
 - **JUnit 4** — Eclipse Public License 1.0 (test dependency only; not shipped in APKs).
 

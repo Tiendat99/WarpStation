@@ -27,7 +27,10 @@ cargo run --bin warp-station -- doctor
 cargo run --bin warp-station -- doctor --json
 cargo run --bin warp-station            # Launches eframe/egui GUI + System Tray (--minimized supported)
 
+# Bundle dist/warp-station-windows-x64.zip, dist/WarpStation-android.apk, dist/SHA256SUMS.txt
+.\scripts\package-release.ps1
+
 # Android tasks, unit tests across all modules, and debug APK build
 cd ..\client-android
-.\gradlew.bat :core-proto:test testDebugUnitTest assembleDebug --no-daemon
+.\gradlew.bat :core-proto:test testDebugUnitTest lint assembleDebug --no-daemon
 ```

@@ -4,7 +4,7 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
@@ -37,7 +37,7 @@ use windows::core::{GUID, HRESULT, Interface, PCWSTR, PWSTR};
 
 use crate::power::set_wlan_background_scan_for;
 use crate::process::is_pid_alive;
-use crate::{WinError, atomic_write_bytes, sha256_file, to_wide};
+use crate::{WinError, atomic_write_bytes, command_no_window, sha256_file, to_wide};
 
 // ============================================================================
 // Write-Ahead Shim Journal (`./data/active_shims.json`)
@@ -462,7 +462,7 @@ impl GuardianChildGuard {
             .map_err(|e| WinError::from_windows_err("CreateEventW(guardian)", e))?;
         let _ = unsafe { ResetEvent(clean_event) };
 
-        let child = Command::new(exe_path)
+        let child = command_no_window(exe_path)
             .arg("--data-dir")
             .arg(data_dir)
             .arg("guardian")

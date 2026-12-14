@@ -1,7 +1,8 @@
-//! Native GPU-accelerated `eframe`/`egui` GUI + System Tray (`tray-icon`).
+//! Native GPU-accelerated `eframe`/`egui` Orbital Station Desktop UI + System Tray (`tray-icon`).
 
 pub mod library_view;
 pub mod settings_view;
+pub mod station_view;
 pub mod theme;
 pub mod tray;
 
@@ -10,32 +11,49 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, RichText, ViewportCommand};
-use warp_steam::artwork::ensure_game_artwork;
+use eframe::egui::{self, Color32, RichText, Stroke, Vec2, ViewportCommand};
+use warp_proto::control::{GameCompatibilityBadge, GameEntry};
+use warp_proto::pairing::{PIN_TTL_SECS, QR_TOKEN_TTL_SECS, QrPairingPayload};
+use warp_steam::artwork::{
+    ArtworkFetchOptions, apply_artwork_bytes_for_slot, ensure_game_artwork_with_options,
+};
 use warp_steam::backup::{BackupSummary, list_backups, restore_backup_snapshot};
 use warp_steam::scanner::{DirectoryWatcher, scan_game_directories};
+use warp_steam::steamgriddb::{SgdbArtworkCandidate, SgdbGameSummary, SteamGridDbClient};
 use warp_steam::sync::{
     DesiredSyncGame, StateManifest, SteamUserPaths, SyncDiffPreview, SyncOutcome,
     compute_sync_diff, execute_safe_sync,
 };
-use warp_steam::vdf::{compute_shortcut_appid, parse_shortcuts_vdf, quote_vdf_path};
+use warp_steam::vdf::{
+    compute_long_appid, compute_shortcut_appid, parse_shortcuts_vdf, quote_vdf_path,
+};
 use warp_win::process::{is_start_with_windows_enabled, set_start_with_windows};
 
 use crate::cli::{DoctorReport, collect_doctor_report};
 use crate::config::{HostConfig, PortablePaths};
 use crate::gui::library_view::{
-    LibraryAction, LibraryGameItem, LibraryRenderCtx, render_library_view,
+    LibraryAction, LibraryGameItem, LibraryRenderCtx, SgdbPickerState, render_library_view,
 };
-use crate::gui::settings_view::{SettingsAction, render_doctor_view, render_settings_view};
+use crate::gui::settings_view::{
+    SettingsAction, SettingsRenderCtx, render_doctor_view, render_settings_view,
+};
+use crate::gui::station_view::{StationAction, render_link_qr_view, render_station_home};
 use crate::gui::theme::{
-    ACCENT_OK, ACCENT_PRIMARY, ACCENT_WARN, TEXT_MUTED, configure_theme, ui_strings,
+    ACCENT_OK, ACCENT_PRIMARY, ACCENT_WARN, BG_CARD, BG_PANEL, IconAtlas, TEXT_MUTED,
+    configure_theme, load_window_icon_data, pill_badge, ui_strings,
 };
 use crate::gui::tray::{HostTray, TrayAction};
-use crate::server::WarpHostServer;
+use crate::server::{ServerGameAssetMeta, WarpHostServer};
+use crate::updater::{
+    ReleaseCheckInfo, StagedHostUpdate, check_latest_release, download_and_stage_update,
+    spawn_staged_apply_and_exit,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ActiveTab {
+    Station,
     Library,
+    LinkQr,
     Settings,
     Doctor,
 }
@@ -51,6 +69,21 @@ enum WorkerEvent {
         message: String,
         backups: Vec<BackupSummary>,
     },
+    SgdbSearchFinished {
+        game_id: String,
+        result: Result<Vec<SgdbGameSummary>, String>,
+    },
+    SgdbCandidatesFinished {
+        sgdb_game_id: u64,
+        slot: String,
+        candidates: Vec<SgdbArtworkCandidate>,
+        thumbs: Vec<(String, Vec<u8>)>,
+    },
+    SgdbApplied {
+        message: String,
+    },
+    UpdateCheckFinished(Result<ReleaseCheckInfo, String>),
+    UpdateReadyToSwap(Result<StagedHostUpdate, String>),
 }
 
 /// Native GPU-accelerated host window + tray state.
@@ -58,12 +91,18 @@ pub struct WarpHostApp {
     paths: PortablePaths,
     config: HostConfig,
     doctor: DoctorReport,
+    icons: IconAtlas,
     games: Vec<LibraryGameItem>,
     textures: BTreeMap<u32, egui::TextureHandle>,
+    hero_textures: BTreeMap<String, egui::TextureHandle>,
+    thumb_textures: BTreeMap<String, egui::TextureHandle>,
     backups: Vec<BackupSummary>,
     start_with_windows: bool,
     active_tab: ActiveTab,
+    search_query: String,
     show_hidden: bool,
+    selected_game_id: Option<String>,
+    sgdb_picker: SgdbPickerState,
     diff_preview: Option<SyncDiffPreview>,
     status_banner: String,
     is_busy: bool,
@@ -75,11 +114,18 @@ pub struct WarpHostApp {
     worker_rx: Option<Receiver<WorkerEvent>>,
     host_server: Option<WarpHostServer>,
     active_pin: Option<(String, Instant)>,
+    qr_payload: Option<QrPairingPayload>,
+    qr_expires_at: Option<Instant>,
+    qr_texture: Option<(String, egui::TextureHandle)>,
+    release_info: Option<ReleaseCheckInfo>,
+    update_status: String,
+    pending_update_swap: Option<StagedHostUpdate>,
 }
 
 impl WarpHostApp {
     fn new(cc: &eframe::CreationContext<'_>, paths: PortablePaths, start_minimized: bool) -> Self {
         configure_theme(&cc.egui_ctx);
+        let icons = IconAtlas::load(&cc.egui_ctx).expect("load embedded UI icons");
         let config = HostConfig::load_or_default(&paths.config_toml);
         let doctor = collect_doctor_report();
         let backups = list_backups(&paths.backups_dir);
@@ -98,14 +144,20 @@ impl WarpHostApp {
             paths,
             config,
             doctor,
+            icons,
             games: Vec::new(),
             textures: BTreeMap::new(),
+            hero_textures: BTreeMap::new(),
+            thumb_textures: BTreeMap::new(),
             backups,
             start_with_windows,
-            active_tab: ActiveTab::Library,
+            active_tab: ActiveTab::Station,
+            search_query: String::new(),
             show_hidden: false,
+            selected_game_id: None,
+            sgdb_picker: SgdbPickerState::default(),
             diff_preview: None,
-            status_banner: "Ready".to_string(),
+            status_banner: "Orbital Station Ready".to_string(),
             is_busy: false,
             window_visible: !start_minimized,
             allow_exit: false,
@@ -115,11 +167,26 @@ impl WarpHostApp {
             worker_rx: None,
             host_server,
             active_pin: None,
+            qr_payload: None,
+            qr_expires_at: None,
+            qr_texture: None,
+            release_info: None,
+            update_status: String::new(),
+            pending_update_swap: None,
         };
 
+        app.refresh_qr_payload();
         let auto_sync = app.config.auto_sync_on_startup;
-        app.spawn_scan_and_optional_sync(&cc.egui_ctx, auto_sync);
+        app.spawn_scan_and_optional_sync(&cc.egui_ctx, auto_sync, false);
         app
+    }
+
+    fn refresh_qr_payload(&mut self) {
+        if let Some(srv) = &self.host_server {
+            self.qr_payload = Some(srv.begin_qr_pairing());
+            self.qr_expires_at = Some(Instant::now() + Duration::from_secs(QR_TOKEN_TTL_SECS));
+            self.qr_texture = None;
+        }
     }
 
     fn resolve_steam_user_paths(&self) -> Option<SteamUserPaths> {
@@ -135,13 +202,20 @@ impl WarpHostApp {
         Some(SteamUserPaths::from_steam_root(steam_root, steam_id3))
     }
 
-    fn spawn_scan_and_optional_sync(&mut self, ctx: &egui::Context, run_auto_sync: bool) {
+    fn spawn_scan_and_optional_sync(
+        &mut self,
+        ctx: &egui::Context,
+        run_auto_sync: bool,
+        force_art_refresh: bool,
+    ) {
         if self.is_busy {
             return;
         }
         self.is_busy = true;
-        self.status_banner = if run_auto_sync {
-            "Scanning games & checking Steam diff...".to_string()
+        self.status_banner = if force_art_refresh {
+            "Scanning games & fetching SteamGridDB artwork...".to_string()
+        } else if run_auto_sync {
+            "Scanning games & syncing Steam...".to_string()
         } else {
             "Scanning game folders...".to_string()
         };
@@ -175,13 +249,20 @@ impl WarpHostApp {
                     .map(|r| r.appid_u32)
                     .unwrap_or_else(|| compute_shortcut_appid(&quoted_exe, &effective_name));
 
-                let art_set = ensure_game_artwork(
+                let art_opts = ArtworkFetchOptions {
+                    steamgriddb_api_key: config.steamgriddb_api_key.as_deref(),
+                    auto_fetch_online: config.auto_fetch_artwork && !ov.custom_art_locked,
+                    force_refresh: force_art_refresh && !ov.custom_art_locked,
+                    preferred_sgdb_game_id: ov.sgdb_game_id,
+                };
+                let art_set = ensure_game_artwork_with_options(
                     appid_u32,
                     &effective_name,
                     &sc.exe_path,
                     ov.custom_cover.as_deref(),
                     &sc.local_art,
                     &paths.cache_art_dir,
+                    &art_opts,
                 )
                 .ok();
 
@@ -216,14 +297,14 @@ impl WarpHostApp {
                         true,
                     ) {
                         Ok(SyncOutcome::NoChanges) => {
-                            Some("Steam up-to-date (no changes; Steam untouched)".to_string())
+                            Some("Steam up-to-date (no changes)".to_string())
                         }
                         Ok(SyncOutcome::DeferredGameRunning(reasons)) => Some(format!(
                             "Sync deferred while game running: {}",
                             reasons.join("; ")
                         )),
                         Ok(SyncOutcome::DeferredMutexBusy) => {
-                            Some("Sync deferred (another sync in progress)".to_string())
+                            Some("Sync deferred (mutex busy)".to_string())
                         }
                         Ok(SyncOutcome::Applied { added, updated, .. }) => Some(format!(
                             "Steam sync complete: +{added} added, ~{updated} updated"
@@ -245,6 +326,50 @@ impl WarpHostApp {
             });
             ctx_clone.request_repaint();
         });
+    }
+
+    fn sync_server_catalog(&self) {
+        let Some(srv) = &self.host_server else {
+            return;
+        };
+        let mut catalog = Vec::new();
+        let mut assets = BTreeMap::new();
+        for g in &self.games {
+            if g.hidden {
+                continue;
+            }
+            let ov = self.config.game_overrides.get(&g.scanned.game_id);
+            let display_name = ov
+                .and_then(|o| o.custom_name.clone())
+                .unwrap_or_else(|| g.scanned.name.clone());
+            let long_app_id = compute_long_appid(g.appid_u32);
+            catalog.push(GameEntry {
+                game_id: g.scanned.game_id.clone(),
+                name: display_name,
+                long_app_id,
+                compatibility: match g.scanned.pe.compatibility {
+                    warp_win::pe::CompatibilityClass::ZeroDriverXInputReady => {
+                        GameCompatibilityBadge::ZeroDriverXInputReady
+                    }
+                    warp_win::pe::CompatibilityClass::KbMouseOrDirectInput => {
+                        GameCompatibilityBadge::KbMouseOrDirectInput
+                    }
+                    warp_win::pe::CompatibilityClass::AntiCheatOrUwpWarning => {
+                        GameCompatibilityBadge::AntiCheatOrUwpWarning
+                    }
+                },
+                art_sha256: g.art_set.as_ref().map(|a| a.art_sha256.clone()),
+            });
+            assets.insert(
+                g.scanned.game_id.clone(),
+                ServerGameAssetMeta {
+                    long_app_id,
+                    exe_path: g.scanned.exe_path.clone(),
+                    art_set: g.art_set.clone(),
+                },
+            );
+        }
+        srv.set_game_catalog(catalog, assets);
     }
 
     fn spawn_preview_diff(&mut self, ctx: &egui::Context) {
@@ -318,6 +443,130 @@ impl WarpHostApp {
         });
     }
 
+    fn spawn_sgdb_search(&mut self, ctx: &egui::Context, game_id: String, query: String) {
+        self.sgdb_picker.is_loading = true;
+        self.sgdb_picker.error = None;
+        let api_key = self.config.steamgriddb_api_key.clone();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.worker_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let client = SteamGridDbClient::new(api_key);
+            let result = client.search_games(&query).map_err(|e| e.to_string());
+            let _ = tx.send(WorkerEvent::SgdbSearchFinished { game_id, result });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_sgdb_candidates(&mut self, ctx: &egui::Context, sgdb_game_id: u64, slot: String) {
+        self.sgdb_picker.is_loading = true;
+        self.sgdb_picker.selected_sgdb_id = Some(sgdb_game_id);
+        self.sgdb_picker.active_slot = slot.clone();
+        self.sgdb_picker.error = None;
+        let api_key = self.config.steamgriddb_api_key.clone();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.worker_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let client = SteamGridDbClient::new(api_key);
+            let (endpoint, query) = match slot.as_str() {
+                "poster" => ("grids", "dimensions=600x900&types=static&nsfw=false"),
+                "grid" => (
+                    "grids",
+                    "dimensions=920x430,460x215&types=static&nsfw=false",
+                ),
+                "hero" => ("heroes", "types=static&nsfw=false"),
+                "logo" => ("logos", "types=static&nsfw=false"),
+                _ => ("icons", "types=static&nsfw=false"),
+            };
+            let candidates = client
+                .list_candidates(sgdb_game_id, endpoint, query)
+                .unwrap_or_default();
+            let mut thumbs = Vec::new();
+            for c in candidates.iter().take(6) {
+                if let Ok(bytes) = client.download_image_bytes(&c.thumb) {
+                    thumbs.push((c.thumb.clone(), bytes));
+                }
+            }
+            let _ = tx.send(WorkerEvent::SgdbCandidatesFinished {
+                sgdb_game_id,
+                slot,
+                candidates,
+                thumbs,
+            });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_apply_sgdb_candidate(
+        &mut self,
+        ctx: &egui::Context,
+        appid_u32: u32,
+        slot: String,
+        url: String,
+    ) {
+        self.sgdb_picker.is_loading = true;
+        let api_key = self.config.steamgriddb_api_key.clone();
+        let cache_dir = self.paths.cache_art_dir.clone();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.worker_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let client = SteamGridDbClient::new(api_key);
+            let msg = match client.download_image_bytes(&url) {
+                Ok(bytes) => {
+                    match apply_artwork_bytes_for_slot(appid_u32, &slot, &bytes, &cache_dir) {
+                        Ok(_) => format!("Applied SteamGridDB {slot} artwork"),
+                        Err(e) => format!("Failed to apply artwork: {e}"),
+                    }
+                }
+                Err(e) => format!("Download failed: {e}"),
+            };
+            let _ = tx.send(WorkerEvent::SgdbApplied { message: msg });
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_check_updates(&mut self, ctx: &egui::Context) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        self.update_status = "Checking GitHub Releases...".to_string();
+        let repo = self.config.update_repo.clone();
+        let current = env!("CARGO_PKG_VERSION").to_string();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.worker_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let res = check_latest_release(&repo, &current);
+            let _ = tx.send(WorkerEvent::UpdateCheckFinished(res));
+            ctx_clone.request_repaint();
+        });
+    }
+
+    fn spawn_download_and_apply_update(&mut self, ctx: &egui::Context, info: ReleaseCheckInfo) {
+        if self.is_busy {
+            return;
+        }
+        self.is_busy = true;
+        self.update_status = format!("Downloading {} & verifying SHA-256...", info.latest_version);
+        let updates_dir = self.paths.updates_dir.clone();
+        let ctx_clone = ctx.clone();
+        let (tx, rx) = mpsc::channel();
+        self.worker_rx = Some(rx);
+
+        std::thread::spawn(move || {
+            let res = download_and_stage_update(&info, &updates_dir, |_phase, _pct| {});
+            let _ = tx.send(WorkerEvent::UpdateReadyToSwap(res));
+            ctx_clone.request_repaint();
+        });
+    }
+
     fn build_desired_sync_games(&self) -> Vec<DesiredSyncGame> {
         self.games
             .iter()
@@ -352,12 +601,24 @@ impl WarpHostApp {
         if let Err(err) = self.config.save(&self.paths.config_toml) {
             self.status_banner = format!("Failed to save config.toml: {err}");
         }
+        if let Some(srv) = &self.host_server {
+            srv.update_config(self.config.clone());
+        }
+    }
+
+    fn execute_staged_update_and_exit(&mut self, staged: StagedHostUpdate, ctx: &egui::Context) {
+        if let Ok(cur_exe) = std::env::current_exe()
+            && let Some(target_dir) = cur_exe.parent()
+            && spawn_staged_apply_and_exit(&staged, target_dir, !self.window_visible).is_ok()
+        {
+            self.allow_exit = true;
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        }
     }
 }
 
 impl eframe::App for WarpHostApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        // Handle close button -> minimize to tray when enabled
         if ctx.input(|i| i.viewport().close_requested())
             && self.config.minimize_to_tray_on_close
             && !self.allow_exit
@@ -367,8 +628,24 @@ impl eframe::App for WarpHostApp {
             self.window_visible = false;
         }
 
-        // Poll System Tray clicks & menu actions
-        if let Some(tray) = &self.tray {
+        // Handle remote-triggered update restart from Android
+        if let Some(staged) = self
+            .host_server
+            .as_ref()
+            .and_then(WarpHostServer::take_pending_update_restart)
+            .or_else(|| self.pending_update_swap.take())
+        {
+            self.execute_staged_update_and_exit(staged, ctx);
+            return;
+        }
+
+        let is_streaming = self
+            .host_server
+            .as_ref()
+            .is_some_and(WarpHostServer::is_streaming);
+
+        if let Some(tray) = &mut self.tray {
+            tray.set_streaming(is_streaming);
             for action in tray.poll_actions() {
                 match action {
                     TrayAction::ShowWindow => {
@@ -376,8 +653,15 @@ impl eframe::App for WarpHostApp {
                         ctx.send_viewport_cmd(ViewportCommand::Visible(true));
                         ctx.send_viewport_cmd(ViewportCommand::Focus);
                     }
+                    TrayAction::ShowQrLink => {
+                        self.active_tab = ActiveTab::LinkQr;
+                        self.refresh_qr_payload();
+                        self.window_visible = true;
+                        ctx.send_viewport_cmd(ViewportCommand::Visible(true));
+                        ctx.send_viewport_cmd(ViewportCommand::Focus);
+                    }
                     TrayAction::SyncNow => {
-                        self.spawn_scan_and_optional_sync(ctx, true);
+                        self.spawn_scan_and_optional_sync(ctx, true, false);
                     }
                     TrayAction::Quit => {
                         self.allow_exit = true;
@@ -387,11 +671,11 @@ impl eframe::App for WarpHostApp {
             }
         }
 
-        // Poll background worker events
         if let Some(rx) = &self.worker_rx
             && let Ok(ev) = rx.try_recv()
         {
             self.is_busy = false;
+            self.sgdb_picker.is_loading = false;
             self.worker_rx = None;
             match ev {
                 WorkerEvent::ScanAndSyncFinished {
@@ -400,35 +684,13 @@ impl eframe::App for WarpHostApp {
                     backups,
                 } => {
                     self.textures.clear();
-                    if let Some(srv) = &self.host_server {
-                        let catalog = items
-                            .iter()
-                            .filter(|g| !g.hidden)
-                            .map(|g| warp_proto::control::GameEntry {
-                                game_id: g.scanned.game_id.clone(),
-                                name: g.scanned.name.clone(),
-                                long_app_id: warp_steam::vdf::compute_long_appid(g.appid_u32),
-                                compatibility: match g.scanned.pe.compatibility {
-                                    warp_win::pe::CompatibilityClass::ZeroDriverXInputReady => {
-                                        warp_proto::control::GameCompatibilityBadge::ZeroDriverXInputReady
-                                    }
-                                    warp_win::pe::CompatibilityClass::KbMouseOrDirectInput => {
-                                        warp_proto::control::GameCompatibilityBadge::KbMouseOrDirectInput
-                                    }
-                                    warp_win::pe::CompatibilityClass::AntiCheatOrUwpWarning => {
-                                        warp_proto::control::GameCompatibilityBadge::AntiCheatOrUwpWarning
-                                    }
-                                },
-                                art_sha256: None,
-                            })
-                            .collect();
-                        srv.set_game_catalog(catalog);
-                    }
+                    self.hero_textures.clear();
                     self.games = items;
                     self.backups = backups;
                     self.diff_preview = None;
+                    self.sync_server_catalog();
                     self.status_banner = sync_status
-                        .unwrap_or_else(|| format!("Found {} game(s)", self.games.len()));
+                        .unwrap_or_else(|| format!("Discovered {} game(s)", self.games.len()));
                 }
                 WorkerEvent::DiffReady(res) => match res {
                     Ok(preview) => self.diff_preview = Some(preview),
@@ -438,86 +700,282 @@ impl eframe::App for WarpHostApp {
                     self.status_banner = message;
                     self.backups = backups;
                 }
+                WorkerEvent::SgdbSearchFinished { game_id, result } => {
+                    if self.sgdb_picker.game_id == game_id {
+                        match result {
+                            Ok(matches) => {
+                                let first_id = matches.first().map(|m| m.id);
+                                self.sgdb_picker.matches = matches;
+                                if let Some(id) = first_id {
+                                    let slot = self.sgdb_picker.active_slot.clone();
+                                    self.spawn_sgdb_candidates(ctx, id, slot);
+                                } else {
+                                    self.sgdb_picker.error =
+                                        Some("No SteamGridDB matches found".into());
+                                }
+                            }
+                            Err(e) => self.sgdb_picker.error = Some(e),
+                        }
+                    }
+                }
+                WorkerEvent::SgdbCandidatesFinished {
+                    sgdb_game_id,
+                    slot,
+                    candidates,
+                    thumbs,
+                } => {
+                    self.sgdb_picker.selected_sgdb_id = Some(sgdb_game_id);
+                    self.sgdb_picker.active_slot = slot;
+                    self.sgdb_picker.candidates = candidates;
+                    for (url, bytes) in thumbs {
+                        if let Ok(img) = image::load_from_memory(&bytes) {
+                            let rgba = img.to_rgba8();
+                            let color_img = egui::ColorImage::from_rgba_unmultiplied(
+                                [rgba.width() as usize, rgba.height() as usize],
+                                rgba.as_raw(),
+                            );
+                            let tex = ctx.load_texture(
+                                format!("thumb_{url}"),
+                                color_img,
+                                egui::TextureOptions::LINEAR,
+                            );
+                            self.thumb_textures.insert(url, tex);
+                        }
+                    }
+                }
+                WorkerEvent::SgdbApplied { message } => {
+                    self.status_banner = message;
+                    self.spawn_scan_and_optional_sync(ctx, false, false);
+                }
+                WorkerEvent::UpdateCheckFinished(res) => match res {
+                    Ok(info) => {
+                        self.update_status = if info.update_available {
+                            format!("Update {} available!", info.latest_version)
+                        } else {
+                            format!("Already on latest {}", info.latest_version)
+                        };
+                        self.release_info = Some(info);
+                    }
+                    Err(e) => self.update_status = e,
+                },
+                WorkerEvent::UpdateReadyToSwap(res) => match res {
+                    Ok(staged) => self.pending_update_swap = Some(staged),
+                    Err(e) => self.update_status = e,
+                },
             }
         }
 
-        // Background directory watcher polling every 2s
+        // Auto-rotate expired QR token while viewing Link QR tab
+        if self.active_tab == ActiveTab::LinkQr
+            && self.qr_expires_at.is_some_and(|exp| Instant::now() >= exp)
+        {
+            self.refresh_qr_payload();
+        }
+
         if self.last_watch_poll.elapsed() >= Duration::from_secs(2) {
             self.last_watch_poll = Instant::now();
             if let Some(watcher) = &self.watcher
                 && watcher.poll_changed()
                 && !self.is_busy
             {
-                self.spawn_scan_and_optional_sync(ctx, self.config.auto_sync_on_startup);
+                self.spawn_scan_and_optional_sync(ctx, self.config.auto_sync_on_startup, false);
             }
         }
 
-        // Freeze GUI layout & painting when hidden in tray (0% unnecessary GPU/CPU usage)
         if !self.window_visible {
             ctx.request_repaint_after(Duration::from_secs(2));
             return;
         }
 
         let strings = ui_strings(self.config.language);
+        let paired = self
+            .host_server
+            .as_ref()
+            .map(WarpHostServer::paired_clients)
+            .unwrap_or_default();
+        let vdd_info = warp_stream::display::detect_vdd_backend();
+        let vdd_ready = vdd_info.kind != warp_stream::display::VddBackendKind::SoftFocusFallback;
+        let host_version = env!("CARGO_PKG_VERSION");
 
-        egui::TopBottomPanel::top("warp_top_bar").show(ctx, |ui| {
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                ui.label(
-                    RichText::new("WarpStation")
-                        .size(19.0)
-                        .strong()
-                        .color(ACCENT_PRIMARY),
-                );
+        // Left Orbital Navigation Rail
+        egui::SidePanel::left("orbital_nav_rail")
+            .resizable(false)
+            .exact_width(184.0)
+            .show(ctx, |ui| {
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    ui.image((self.icons.logo.id(), Vec2::splat(34.0)));
+                    ui.vertical(|ui| {
+                        ui.label(
+                            RichText::new("WARPSTATION")
+                                .size(14.5)
+                                .strong()
+                                .color(ACCENT_PRIMARY),
+                        );
+                        ui.label(RichText::new("ORBITAL HOST").size(10.0).color(TEXT_MUTED));
+                    });
+                });
+                ui.add_space(12.0);
                 ui.separator();
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ActiveTab::Library,
-                    strings.tab_library,
-                );
-                ui.selectable_value(
-                    &mut self.active_tab,
-                    ActiveTab::Settings,
-                    strings.tab_settings,
-                );
-                ui.selectable_value(&mut self.active_tab, ActiveTab::Doctor, strings.tab_doctor);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let steam_color = if self.doctor.steam_registry.steam_path.is_some() {
-                        ACCENT_OK
+                ui.add_space(6.0);
+
+                let nav_items = [
+                    (
+                        ActiveTab::Station,
+                        self.icons.station.id(),
+                        strings.tab_station,
+                    ),
+                    (
+                        ActiveTab::Library,
+                        self.icons.library.id(),
+                        strings.tab_library,
+                    ),
+                    (ActiveTab::LinkQr, self.icons.qr.id(), strings.tab_link),
+                    (
+                        ActiveTab::Settings,
+                        self.icons.settings.id(),
+                        strings.tab_settings,
+                    ),
+                    (
+                        ActiveTab::Doctor,
+                        self.icons.doctor.id(),
+                        strings.tab_doctor,
+                    ),
+                ];
+
+                for (tab, icon_id, label) in nav_items {
+                    let active = self.active_tab == tab;
+                    let fill = if active {
+                        BG_CARD
                     } else {
-                        ACCENT_WARN
+                        Color32::TRANSPARENT
                     };
-                    let steam_label = if self.doctor.steam_registry.steam_path.is_some() {
-                        format!("{}: OK", strings.steam_status)
+                    let stroke = if active {
+                        Stroke::new(1.0_f32, ACCENT_PRIMARY)
                     } else {
-                        format!("{}: Missing", strings.steam_status)
+                        Stroke::NONE
                     };
-                    ui.label(RichText::new(steam_label).color(steam_color).small());
+                    let btn = egui::Button::image_and_text(
+                        (icon_id, Vec2::splat(18.0)),
+                        RichText::new(label)
+                            .color(if active { ACCENT_PRIMARY } else { TEXT_MUTED })
+                            .strong(),
+                    )
+                    .fill(fill)
+                    .stroke(stroke)
+                    .min_size(Vec2::new(ui.available_width(), 38.0));
+                    if ui.add(btn).clicked() {
+                        if tab == ActiveTab::LinkQr && self.qr_payload.is_none() {
+                            self.refresh_qr_payload();
+                        }
+                        self.active_tab = tab;
+                        ctx.request_repaint();
+                    }
+                    ui.add_space(4.0);
+                }
+
+                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
+                    ui.add_space(8.0);
+                    pill_badge(
+                        ui,
+                        if is_streaming {
+                            "LIVE STREAM"
+                        } else if paired.is_empty() {
+                            "READY TO PAIR"
+                        } else {
+                            "DOCK READY"
+                        },
+                        if is_streaming {
+                            ACCENT_PRIMARY
+                        } else {
+                            ACCENT_OK
+                        },
+                    );
+                    ui.add_space(4.0);
+                    let steam_ok = self.doctor.steam_registry.steam_path.is_some();
+                    pill_badge(
+                        ui,
+                        if steam_ok {
+                            "STEAM LINKED"
+                        } else {
+                            "STEAM MISSING"
+                        },
+                        if steam_ok { ACCENT_OK } else { ACCENT_WARN },
+                    );
                 });
             });
-            ui.add_space(4.0);
-        });
 
-        egui::TopBottomPanel::bottom("warp_status_bar").show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                if self.is_busy {
-                    ui.spinner();
-                }
-                ui.label(RichText::new(&self.status_banner).color(TEXT_MUTED).small());
+        egui::TopBottomPanel::bottom("warp_status_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(BG_PANEL)
+                    .inner_margin(egui::Margin::symmetric(12, 6)),
+            )
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    if self.is_busy {
+                        ui.spinner();
+                    }
+                    ui.label(RichText::new(&self.status_banner).color(TEXT_MUTED).small());
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(
+                            RichText::new(format!("v{host_version} • Portable ./data/"))
+                                .color(TEXT_MUTED)
+                                .small(),
+                        );
+                    });
+                });
             });
-        });
 
         egui::CentralPanel::default().show(ctx, |ui| match self.active_tab {
+            ActiveTab::Station => {
+                let actions = render_station_home(
+                    ui,
+                    ctx,
+                    &strings,
+                    &self.icons,
+                    &self.games,
+                    &mut self.hero_textures,
+                    &paired,
+                    is_streaming,
+                    self.doctor.steam_registry.steam_path.is_some(),
+                    vdd_ready,
+                    host_version,
+                    self.is_busy,
+                );
+                for act in actions {
+                    match act {
+                        StationAction::OpenQrLinkTab => {
+                            self.refresh_qr_payload();
+                            self.active_tab = ActiveTab::LinkQr;
+                        }
+                        StationAction::OpenLibraryTab => self.active_tab = ActiveTab::Library,
+                        StationAction::SyncSteamNow => {
+                            self.spawn_scan_and_optional_sync(ctx, true, false);
+                        }
+                        StationAction::FetchAllArtwork => {
+                            self.spawn_scan_and_optional_sync(ctx, false, true);
+                        }
+                        _ => {}
+                    }
+                }
+            }
             ActiveTab::Library => {
                 let lib_actions = render_library_view(
                     ui,
                     ctx,
                     LibraryRenderCtx {
                         strings: &strings,
+                        icons: &self.icons,
                         config: &mut self.config,
                         games: &self.games,
                         textures: &mut self.textures,
+                        hero_textures: &mut self.hero_textures,
+                        thumb_textures: &mut self.thumb_textures,
+                        search_query: &mut self.search_query,
                         show_hidden: &mut self.show_hidden,
+                        selected_game_id: &mut self.selected_game_id,
+                        sgdb_picker: &mut self.sgdb_picker,
                         diff_preview: self.diff_preview.as_ref(),
                         is_busy: self.is_busy,
                     },
@@ -529,7 +987,7 @@ impl eframe::App for WarpHostApp {
                                 self.config.scan_folders.push(folder);
                                 self.save_config();
                                 self.rebuild_watcher();
-                                self.spawn_scan_and_optional_sync(ctx, false);
+                                self.spawn_scan_and_optional_sync(ctx, false, false);
                             }
                         }
                         LibraryAction::RemoveFolder(idx) => {
@@ -537,45 +995,91 @@ impl eframe::App for WarpHostApp {
                                 self.config.scan_folders.remove(idx);
                                 self.save_config();
                                 self.rebuild_watcher();
-                                self.spawn_scan_and_optional_sync(ctx, false);
+                                self.spawn_scan_and_optional_sync(ctx, false, false);
                             }
                         }
                         LibraryAction::RescanNow => {
-                            self.spawn_scan_and_optional_sync(ctx, false);
+                            self.spawn_scan_and_optional_sync(ctx, false, false);
                         }
-                        LibraryAction::PreviewDiff => {
-                            self.spawn_preview_diff(ctx);
+                        LibraryAction::FetchAllArtwork => {
+                            self.spawn_scan_and_optional_sync(ctx, false, true);
                         }
+                        LibraryAction::PreviewDiff => self.spawn_preview_diff(ctx),
                         LibraryAction::ApplySync => {
                             self.diff_preview = None;
-                            self.spawn_scan_and_optional_sync(ctx, true);
+                            self.spawn_scan_and_optional_sync(ctx, true, false);
                         }
                         LibraryAction::ConfigChanged => {
                             self.save_config();
+                            self.sync_server_catalog();
                         }
                         LibraryAction::SetCustomCover { game_id, path } => {
                             let ov = self.config.game_overrides.entry(game_id).or_default();
                             ov.custom_cover = Some(path);
+                            ov.custom_art_locked = true;
                             self.save_config();
-                            self.spawn_scan_and_optional_sync(ctx, false);
+                            self.spawn_scan_and_optional_sync(ctx, false, false);
                         }
-                        LibraryAction::CloseDiffPreview => {
-                            self.diff_preview = None;
+                        LibraryAction::SearchSteamGridDb { game_id, query } => {
+                            self.spawn_sgdb_search(ctx, game_id, query);
                         }
+                        LibraryAction::LoadSgdbCandidates { sgdb_game_id, slot } => {
+                            self.spawn_sgdb_candidates(ctx, sgdb_game_id, slot);
+                        }
+                        LibraryAction::ApplySgdbCandidate {
+                            game_id,
+                            appid_u32,
+                            slot,
+                            url,
+                            sgdb_game_id,
+                        } => {
+                            let ov = self.config.game_overrides.entry(game_id).or_default();
+                            ov.sgdb_game_id = Some(sgdb_game_id);
+                            ov.custom_art_locked = true;
+                            self.save_config();
+                            self.spawn_apply_sgdb_candidate(ctx, appid_u32, slot, url);
+                        }
+                        LibraryAction::CloseDiffPreview => self.diff_preview = None,
+                    }
+                }
+            }
+            ActiveTab::LinkQr => {
+                ctx.request_repaint_after(Duration::from_secs(1));
+                let actions = render_link_qr_view(
+                    ui,
+                    ctx,
+                    &self.icons,
+                    self.qr_payload.as_ref(),
+                    self.qr_expires_at,
+                    &mut self.qr_texture,
+                    self.active_pin.as_ref(),
+                    &paired,
+                );
+                for act in actions {
+                    match act {
+                        StationAction::RefreshQrToken => self.refresh_qr_payload(),
+                        StationAction::GenerateFallbackPin => {
+                            if let Some(srv) = &self.host_server {
+                                let pin = srv.begin_pin_pairing();
+                                self.active_pin = Some((
+                                    pin.clone(),
+                                    Instant::now() + Duration::from_secs(PIN_TTL_SECS),
+                                ));
+                                self.status_banner = format!("Fallback PIN active (60s): {pin}");
+                            }
+                        }
+                        StationAction::RevokeClient(uuid) => {
+                            if let Some(srv) = &self.host_server
+                                && srv.revoke_paired_client(&uuid)
+                            {
+                                self.status_banner = format!("Revoked paired device {uuid}");
+                            }
+                        }
+                        _ => {}
                     }
                 }
             }
             ActiveTab::Settings => {
-                let host_fp = self
-                    .host_server
-                    .as_ref()
-                    .map(WarpHostServer::cert_fingerprint_hex);
-                let paired = self
-                    .host_server
-                    .as_ref()
-                    .map(WarpHostServer::paired_clients)
-                    .unwrap_or_default();
-                let vdd_info = warp_stream::display::detect_vdd_backend();
                 let vdd_summary = format!(
                     "VDD Backend: {:?} — {}",
                     vdd_info.kind, vdd_info.description
@@ -583,17 +1087,20 @@ impl eframe::App for WarpHostApp {
                 let gpu_summary = self.doctor.streaming.hybrid_topology.summary.clone();
                 let actions = render_settings_view(
                     ui,
-                    &strings,
-                    &mut self.config,
-                    &self.doctor.steam_users,
-                    self.start_with_windows,
-                    &self.backups,
-                    host_fp,
-                    self.active_pin.as_ref(),
-                    &paired,
-                    &vdd_summary,
-                    &gpu_summary,
-                    self.is_busy,
+                    SettingsRenderCtx {
+                        strings: &strings,
+                        icons: &self.icons,
+                        config: &mut self.config,
+                        steam_users: &self.doctor.steam_users,
+                        start_with_windows: self.start_with_windows,
+                        backups: &self.backups,
+                        vdd_summary: &vdd_summary,
+                        gpu_topology_summary: &gpu_summary,
+                        host_version,
+                        release_info: self.release_info.as_ref(),
+                        update_status: &self.update_status,
+                        is_busy: self.is_busy,
+                    },
                 );
                 for act in actions {
                     match act {
@@ -609,20 +1116,9 @@ impl eframe::App for WarpHostApp {
                                 }
                             }
                         }
-                        SettingsAction::GeneratePairingPin => {
-                            if let Some(srv) = &self.host_server {
-                                let pin = srv.begin_pin_pairing();
-                                self.active_pin =
-                                    Some((pin.clone(), Instant::now() + Duration::from_secs(60)));
-                                self.status_banner = format!("Pairing PIN active (60s): {pin}");
-                            }
-                        }
-                        SettingsAction::RevokePairedClient(uuid) => {
-                            if let Some(srv) = &self.host_server {
-                                if srv.revoke_paired_client(&uuid) {
-                                    self.status_banner = format!("Revoked paired client {uuid}");
-                                }
-                            }
+                        SettingsAction::CheckForUpdates => self.spawn_check_updates(ctx),
+                        SettingsAction::InstallUpdateNow(info) => {
+                            self.spawn_download_and_apply_update(ctx, info);
                         }
                         SettingsAction::GenerateVddSettings => {
                             let gpu_name = self
@@ -637,9 +1133,7 @@ impl eframe::App for WarpHostApp {
                                 gpu_name,
                                 &[],
                             ) {
-                                Ok(out) => {
-                                    self.status_banner = out.message;
-                                }
+                                Ok(out) => self.status_banner = out.message,
                                 Err(e) => {
                                     self.status_banner =
                                         format!("Failed to write vdd_settings.xml: {e}");
@@ -661,26 +1155,20 @@ impl eframe::App for WarpHostApp {
                                         self.status_banner = msg;
                                         self.doctor = collect_doctor_report();
                                     }
-                                    Err(e) => {
-                                        self.status_banner = format!("VDD install note: {e}");
-                                    }
+                                    Err(e) => self.status_banner = format!("VDD install note: {e}"),
                                 }
                             }
                         }
-                        SettingsAction::RestoreBackup(dir) => {
-                            self.spawn_restore_backup(ctx, dir);
-                        }
+                        SettingsAction::RestoreBackup(dir) => self.spawn_restore_backup(ctx, dir),
                         SettingsAction::RefreshBackups => {
                             self.backups = list_backups(&self.paths.backups_dir);
                         }
-                        SettingsAction::RefreshDoctor => {
-                            self.doctor = collect_doctor_report();
-                        }
+                        SettingsAction::RefreshDoctor => self.doctor = collect_doctor_report(),
                     }
                 }
             }
             ActiveTab::Doctor => {
-                for act in render_doctor_view(ui, &strings, &self.doctor) {
+                for act in render_doctor_view(ui, &strings, &self.icons, &self.doctor) {
                     if matches!(act, SettingsAction::RefreshDoctor) {
                         self.doctor = collect_doctor_report();
                     }
@@ -692,11 +1180,16 @@ impl eframe::App for WarpHostApp {
 
 /// Launches the GPU-accelerated `eframe` / `egui` window and Windows System Tray.
 pub fn run_gui(paths: PortablePaths, start_minimized: bool) -> Result<(), eframe::Error> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([1180.0, 760.0])
+        .with_min_inner_size([880.0, 580.0])
+        .with_visible(!start_minimized);
+    if let Some(icon) = load_window_icon_data() {
+        viewport = viewport.with_icon(icon);
+    }
+
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([1120.0, 740.0])
-            .with_min_inner_size([840.0, 560.0])
-            .with_visible(!start_minimized),
+        viewport,
         ..Default::default()
     };
 

@@ -45,8 +45,8 @@ jobs:
           WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
           WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
         run: |
-          New-Item -ItemType Directory -Force -Path dist | Out-Null
-          $outExe = "dist/warp-station-windows-x64.exe"
+          New-Item -ItemType Directory -Force -Path dist/WarpStation/data | Out-Null
+          $outExe = "dist/WarpStation/warp-station.exe"
           Copy-Item -Force "host-rust/target/release/warp-station.exe" $outExe
 
           if ($env:WINDOWS_CERT_PFX_BASE64) {
@@ -71,17 +71,52 @@ jobs:
             "WINDOWS_SIGNING=Unsigned (SHA-256 + GitHub Provenance Attestation only)" | Out-File -Append dist/windows-sig.txt -Encoding utf8
           }
 
+          $readmeLines = @(
+            "WARP-BOY // ORBITAL CONSOLE (Windows Portable Host)",
+            "===================================================",
+            "Extract the entire WarpStation folder anywhere and launch warp-station.exe.",
+            "No terminal window is opened in GUI or tray mode.",
+            "Settings, certs, SteamGridDB cache, backups, and updates stay inside .\data\."
+          ) -join "`r`n"
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path "dist/WarpStation") "README.txt"), $readmeLines, [System.Text.UTF8Encoding]::new($false))
+          Copy-Item -Force "LICENSE" "dist/WarpStation/LICENSE"
+          Copy-Item -Force "THIRD_PARTY_NOTICES.md" "dist/WarpStation/THIRD_PARTY_NOTICES.txt"
+          Copy-Item -Force "dist/windows-sig.txt" "dist/WarpStation/windows-sig.txt"
+          $cfgLines = @(
+            'ui_language = "vi"',
+            "control_port = 48100",
+            "udp_port_start = 48101",
+            "udp_port_end = 48108",
+            "auto_fetch_artwork = true",
+            'update_repo = "Tiendat99/WarpStation"'
+          ) -join "`r`n"
+          [IO.File]::WriteAllText((Join-Path (Resolve-Path "dist/WarpStation/data") "config.toml"), $cfgLines, [System.Text.UTF8Encoding]::new($false))
+
+          Push-Location "dist/WarpStation"
+          try {
+            $innerHashes = @("warp-station.exe", "README.txt", "LICENSE", "THIRD_PARTY_NOTICES.txt", "windows-sig.txt", "data/config.toml") | ForEach-Object {
+              $h = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
+              "$h  $_"
+            }
+            [IO.File]::WriteAllLines((Join-Path (Get-Location) "SHA256SUMS.txt"), $innerHashes, [System.Text.UTF8Encoding]::new($false))
+          }
+          finally {
+            Pop-Location
+          }
+
+          Compress-Archive -Path "dist/WarpStation" -DestinationPath "dist/warp-station-windows-x64.zip" -CompressionLevel Optimal
+
       - name: Attest Windows binary provenance
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: dist/warp-station-windows-x64.exe
+          subject-path: dist/warp-station-windows-x64.zip
 
       - name: Upload Windows release artifacts
         uses: actions/upload-artifact@v4
         with:
           name: release-windows
           path: |
-            dist/warp-station-windows-x64.exe
+            dist/warp-station-windows-x64.zip
             dist/windows-sig.txt
 
   build-android:
@@ -183,11 +218,11 @@ jobs:
       - name: Compute SHA256SUMS & Release Notes
         run: |
           mkdir -p release-assets
-          cp artifacts/release-windows/warp-station-windows-x64.exe release-assets/
+          cp artifacts/release-windows/warp-station-windows-x64.zip release-assets/
           cp artifacts/release-android/WarpStation-android.apk release-assets/
 
           cd release-assets
-          sha256sum warp-station-windows-x64.exe WarpStation-android.apk > SHA256SUMS.txt
+          sha256sum warp-station-windows-x64.zip WarpStation-android.apk > SHA256SUMS.txt
           cat SHA256SUMS.txt
 
           WIN_SIG=$(cat ../artifacts/release-windows/windows-sig.txt || true)
@@ -198,8 +233,8 @@ jobs:
 
           | Platform | Artifact | Notes |
           | :--- | :--- | :--- |
-          | **Windows 10/11 (x64)** | \`warp-station-windows-x64.exe\` | Single portable binary with embedded \`x64\` & \`x86\` \`warp-xinput-shim\` DLLs |
-          | **Android 8.0+ (API 26–35)** | \`WarpStation-android.apk\` | R8-minified APK (TLS 1.3 + Hardware \`MediaCodec\` + \`AudioTrack\` Low-Latency) |
+          | **Windows 10/11 (x64)** | \`warp-station-windows-x64.zip\` | Standalone portable \`WarpStation/\` ZIP (zero-terminal \`warp-station.exe\`, \`README.txt\`, \`SHA256SUMS.txt\`, \`./data/config.toml\`, embedded XInput shims & icons) |
+          | **Android 8.0+ (API 26–35)** | \`WarpStation-android.apk\` | R8-minified APK (CameraX QR Pairing, Orbital Console UI, TLS 1.3 + Hardware \`MediaCodec\` + \`AudioTrack\` Low-Latency) |
           | **Checksums** | \`SHA256SUMS.txt\` | Verifiable SHA-256 digests + GitHub Build Provenance Attestations |
 
           ### Verification & Signatures
@@ -215,7 +250,7 @@ jobs:
 
           Verify build provenance via GitHub CLI:
           \`\`\`bash
-          gh attestation verify warp-station-windows-x64.exe --owner Tiendat99
+          gh attestation verify warp-station-windows-x64.zip --owner Tiendat99
           gh attestation verify WarpStation-android.apk --owner Tiendat99
           \`\`\`
           EOF
@@ -226,6 +261,6 @@ jobs:
         with:
           body_path: release-body.md
           files: |
-            release-assets/warp-station-windows-x64.exe
+            release-assets/warp-station-windows-x64.zip
             release-assets/WarpStation-android.apk
             release-assets/SHA256SUMS.txt

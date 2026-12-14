@@ -10,7 +10,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 authors = ["Tiendat99", "WarpStation Contributors"]
 license = "MIT"
@@ -29,6 +29,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 notify = "8.0"
 opus-static-sys = "1.5"
 pelite = "0.10"
+qrcode = { version = "0.14", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 reed-solomon-erasure = "6.0"
@@ -41,8 +42,10 @@ sha2 = "0.10"
 thiserror = "2.0"
 toml = "0.8"
 tray-icon = "0.19"
+ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 windows = "0.58"
 windows-core = "0.58"
+zip = { version = "2.2", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"

@@ -545,10 +545,5 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_CERT_FP = "cert_fp"
         const val EXTRA_GAME_ID = "game_id"
         const val EXTRA_GAME_NAME = "game_name"
-        const val EXTRA_NATIVE_W = "native_w"
-        const val EXTRA_NATIVE_H = "native_h"
-        const val EXTRA_RATES = "supported_rates"
-        const val EXTRA_HDR10 = "hdr10"
-        const val EXTRA_MAX_NITS = "max_nits"
     }
 }

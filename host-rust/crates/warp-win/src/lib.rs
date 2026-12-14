@@ -5,6 +5,7 @@
 //! atomic file replacement, and zero-data-loss session watchdog recovery.
 
 pub mod inspector;
+pub mod network;
 pub mod pe;
 pub mod power;
 pub mod process;
@@ -59,6 +60,17 @@ impl WinError {
             message: err.message(),
         }
     }
+}
+
+/// Creates a `std::process::Command` configured with `CREATE_NO_WINDOW` (`0x0800_0000`)
+/// so child processes spawned by a GUI/Tray host never flash a console/terminal window.
+#[must_use]
+pub fn command_no_window(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let mut cmd = std::process::Command::new(program);
+    cmd.creation_flags(CREATE_NO_WINDOW);
+    cmd
 }
 
 /// Computes lowercase hex SHA-256 of an in-memory byte slice.

@@ -9,9 +9,13 @@ use rcgen::{CertificateParams, DnType, KeyPair, SanType};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use serde::{Deserialize, Serialize};
-use warp_proto::control::{ControlMessage, decode_control_frame, encode_control_frame};
+#[cfg(test)]
+use warp_proto::ProtoError;
+#[cfg(test)]
+use warp_proto::control::decode_control_frame;
+use warp_proto::control::{ControlMessage, encode_control_frame};
+use warp_proto::encode_hex_lower;
 use warp_proto::pairing::CertFingerprint;
-use warp_proto::{ProtoError, encode_hex_lower};
 use warp_win::{WinError, atomic_write_bytes};
 
 /// Persistent paired Android client record stored in `./data/paired_clients.json`.
@@ -158,7 +162,6 @@ impl PairedClientStore {
     }
 
     /// Revokes a paired client by UUID (`true` if removed).
-    #[allow(dead_code)]
     pub fn revoke(&mut self, client_uuid: &str) -> bool {
         let before = self.clients.len();
         self.clients.retain(|c| c.client_uuid != client_uuid);
@@ -213,7 +216,7 @@ impl<S: Read + Write> FramedJsonStream<S> {
     }
 
     /// Reads the next complete raw JSON payload bytes (`Ok(None)` on clean EOF).
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn read_raw_payload(&mut self) -> Result<Option<Vec<u8>>, String> {
         loop {
             match self.try_read_raw_payload()? {
@@ -268,7 +271,7 @@ impl<S: Read + Write> FramedJsonStream<S> {
     }
 
     /// Reads and decodes a typed [`ControlMessage`].
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn read_control(&mut self) -> Result<Option<ControlMessage>, String> {
         let mut temp = [0u8; 4096];
         loop {

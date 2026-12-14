@@ -5,10 +5,10 @@
 //! `Virtual-Display-Driver` (`MttVDD`) packages verified by SHA-256 or pre-installed `SudoVDA`/`Parsec VDD`.
 
 use std::fmt::Write as _;
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
-use warp_win::{atomic_write_bytes, sha256_file};
+use warp_win::{atomic_write_bytes, command_no_window, sha256_file};
 
 use crate::StreamError;
 
@@ -156,21 +156,27 @@ pub fn install_vdd_driver_package(
         package_or_inf_path.to_path_buf()
     } else if ext == "zip" {
         std::fs::create_dir_all(extract_dir)?;
-        let script = format!(
-            "Expand-Archive -LiteralPath '{}' -DestinationPath '{}' -Force",
-            package_or_inf_path
-                .display()
-                .to_string()
-                .replace('\'', "''"),
-            extract_dir.display().to_string().replace('\'', "''")
-        );
-        let st = Command::new("powershell.exe")
-            .args(["-NoProfile", "-Command", &script])
-            .status()?;
-        if !st.success() {
-            return Err(StreamError::Display(format!(
-                "Failed to extract VDD zip archive (exit {st})"
-            )));
+        let zf = std::fs::File::open(package_or_inf_path)?;
+        let mut archive = zip::ZipArchive::new(zf)
+            .map_err(|e| StreamError::Display(format!("Failed to open VDD zip: {e}")))?;
+        for idx in 0..archive.len() {
+            let mut entry = archive
+                .by_index(idx)
+                .map_err(|e| StreamError::Display(format!("Failed to read VDD zip entry: {e}")))?;
+            let Some(rel) = entry.enclosed_name() else {
+                continue;
+            };
+            let dest = extract_dir.join(rel);
+            if entry.is_dir() {
+                std::fs::create_dir_all(&dest)?;
+            } else {
+                if let Some(parent) = dest.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                let mut bytes = Vec::new();
+                entry.read_to_end(&mut bytes)?;
+                atomic_write_bytes(&dest, &bytes)?;
+            }
         }
         find_first_inf(extract_dir).ok_or_else(|| {
             StreamError::Display("No .inf driver descriptor found inside extracted VDD zip".into())
@@ -181,7 +187,7 @@ pub fn install_vdd_driver_package(
         )));
     };
 
-    let output = Command::new("pnputil.exe")
+    let output = command_no_window("pnputil.exe")
         .args(["/add-driver"])
         .arg(&inf_path)
         .args(["/install"])

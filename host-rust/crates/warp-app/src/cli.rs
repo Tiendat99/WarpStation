@@ -43,6 +43,14 @@ pub enum Commands {
         #[arg(long)]
         parent_pid: u32,
     },
+    /// Internal silent self-updater worker (`PLAN.md §9.7`).
+    #[command(hide = true)]
+    ApplyUpdate {
+        #[arg(long)]
+        target_dir: PathBuf,
+        #[arg(long)]
+        parent_pid: u32,
+    },
 }
 
 /// Aggregated read-only system report emitted by `warp-station doctor`.

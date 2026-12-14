@@ -4,7 +4,11 @@ pub mod clipboard;
 pub mod session;
 pub mod tls;
 
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::collections::BTreeMap;
+#[cfg(test)]
+use std::net::SocketAddr;
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -13,12 +17,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rand_core::{OsRng, RngCore};
 use rustls::{ServerConnection, StreamOwned};
 use warp_proto::PROTOCOL_VERSION;
-use warp_proto::control::{ControlMessage, GameEntry};
+use warp_proto::control::{ArtworkKind, ControlMessage, GameEntry, UpdatePhase};
 use warp_proto::pairing::{
-    CertFingerprint, PIN_TTL_SECS, PairingMessage, generate_pairing_pin, verify_pin_proof,
+    CertFingerprint, PIN_TTL_SECS, PairingMessage, QR_TOKEN_TTL_SECS, QrPairingPayload,
+    generate_pairing_pin, generate_qr_token, verify_pairing_proof,
 };
 use warp_proto::{decode_hex, encode_hex_lower};
+use warp_steam::artwork::GeneratedArtSet;
 use warp_stream::display::{VddBackendKind, detect_vdd_backend};
+use warp_win::network::enumerate_host_network;
 
 use crate::config::{HostConfig, PortablePaths};
 use crate::server::clipboard::ClipboardSyncState;
@@ -26,6 +33,7 @@ use crate::server::session::{ActiveStreamSession, SessionStartParams};
 use crate::server::tls::{
     FramedJsonStream, HostTlsIdentity, PairedClientRecord, PairedClientStore, PolledFrame,
 };
+use crate::updater::{StagedHostUpdate, check_latest_release, download_and_stage_update};
 
 struct PairingChallengeState {
     client_uuid: String,
@@ -35,29 +43,41 @@ struct PairingChallengeState {
     client_fp: CertFingerprint,
 }
 
+/// Auxiliary host metadata per game (executable path and generated artwork files)
+/// kept server-side for `StartSession` and `GetArtwork`.
 #[derive(Debug, Clone)]
-struct PendingPin {
-    pin: String,
+pub struct ServerGameAssetMeta {
+    pub long_app_id: u64,
+    pub exe_path: PathBuf,
+    pub art_set: Option<GeneratedArtSet>,
+}
+
+#[derive(Debug, Clone)]
+struct PendingSecret {
+    secret: String,
     expires_at: Instant,
 }
 
 struct ServerSharedState {
     paths: PortablePaths,
-    config: HostConfig,
+    config: Mutex<HostConfig>,
     identity: HostTlsIdentity,
     host_uuid: String,
     host_name: String,
     paired_store: Mutex<PairedClientStore>,
-    pending_pin: Mutex<Option<PendingPin>>,
+    pending_pin: Mutex<Option<PendingSecret>>,
+    pending_qr: Mutex<Option<PendingSecret>>,
     games_catalog: Mutex<Vec<GameEntry>>,
+    game_assets: Mutex<BTreeMap<String, ServerGameAssetMeta>>,
     active_session: Mutex<Option<ActiveStreamSession>>,
     next_session_id: AtomicU32,
     clipboard: Mutex<ClipboardSyncState>,
+    pending_update_restart: Mutex<Option<StagedHostUpdate>>,
 }
 
 /// Running background TLS 1.3 control + pairing server for `warp-station.exe`.
 pub struct WarpHostServer {
-    #[allow(dead_code)]
+    #[cfg(test)]
     local_addr: SocketAddr,
     stop_flag: Arc<AtomicBool>,
     shared: Arc<ServerSharedState>,
@@ -85,22 +105,26 @@ impl WarpHostServer {
         listener
             .set_nonblocking(true)
             .map_err(|e| format!("set_nonblocking control listener: {e}"))?;
+        #[cfg(test)]
         let local_addr = listener
             .local_addr()
             .map_err(|e| format!("control local_addr: {e}"))?;
 
         let shared = Arc::new(ServerSharedState {
             paths,
-            config,
+            config: Mutex::new(config),
             identity,
             host_uuid,
             host_name,
             paired_store: Mutex::new(paired_store),
             pending_pin: Mutex::new(None),
+            pending_qr: Mutex::new(None),
             games_catalog: Mutex::new(Vec::new()),
+            game_assets: Mutex::new(BTreeMap::new()),
             active_session: Mutex::new(None),
             next_session_id: AtomicU32::new(1),
             clipboard: Mutex::new(ClipboardSyncState::default()),
+            pending_update_restart: Mutex::new(None),
         });
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -139,6 +163,7 @@ impl WarpHostServer {
             .map_err(|e| format!("spawn warp-tls-accept: {e}"))?;
 
         Ok(Self {
+            #[cfg(test)]
             local_addr,
             stop_flag,
             shared,
@@ -147,13 +172,14 @@ impl WarpHostServer {
     }
 
     /// Returns the bound TLS control socket address (`ip:port`).
-    #[allow(dead_code)]
+    #[cfg(test)]
     #[must_use]
     pub const fn local_addr(&self) -> SocketAddr {
         self.local_addr
     }
 
     /// Returns Host TLS certificate SHA-256 hex fingerprint.
+    #[cfg(test)]
     #[must_use]
     pub fn cert_fingerprint_hex(&self) -> &str {
         &self.shared.identity.cert_fingerprint_sha256
@@ -164,19 +190,82 @@ impl WarpHostServer {
     pub fn begin_pin_pairing(&self) -> String {
         let pin = generate_pairing_pin();
         if let Ok(mut guard) = self.shared.pending_pin.lock() {
-            *guard = Some(PendingPin {
-                pin: pin.clone(),
+            *guard = Some(PendingSecret {
+                secret: pin.clone(),
                 expires_at: Instant::now() + Duration::from_secs(PIN_TTL_SECS),
             });
         }
         pin
     }
 
-    /// Replaces the advertised game library returned to Android on `ListGames`.
-    pub fn set_game_catalog(&self, games: Vec<GameEntry>) {
+    /// Generates an ephemeral 128-bit QR pairing payload containing all active LAN/VPN IPv4 addresses,
+    /// TLS fingerprint, MAC address, and secret token valid for `QR_TOKEN_TTL_SECS` (120s).
+    #[must_use]
+    pub fn begin_qr_pairing(&self) -> QrPairingPayload {
+        let token = generate_qr_token();
+        if let Ok(mut guard) = self.shared.pending_qr.lock() {
+            *guard = Some(PendingSecret {
+                secret: token.clone(),
+                expires_at: Instant::now() + Duration::from_secs(QR_TOKEN_TTL_SECS),
+            });
+        }
+        let net = enumerate_host_network();
+        let control_port = self
+            .shared
+            .config
+            .lock()
+            .map(|c| c.control_port)
+            .unwrap_or(warp_proto::DEFAULT_CONTROL_PORT);
+        QrPairingPayload {
+            host_uuid: self.shared.host_uuid.clone(),
+            host_name: self.shared.host_name.clone(),
+            addresses: net.ipv4_addresses,
+            control_port,
+            host_fingerprint_hex: self.shared.identity.cert_fingerprint_sha256.clone(),
+            mac_address: net.primary_mac,
+            pairing_token: token,
+            ttl_secs: QR_TOKEN_TTL_SECS,
+        }
+    }
+
+    /// Updates cached server configuration cleanly.
+    pub fn update_config(&self, next: HostConfig) {
+        if let Ok(mut guard) = self.shared.config.lock() {
+            *guard = next;
+        }
+    }
+
+    /// Replaces the advertised game library and backing artwork/executable map.
+    pub fn set_game_catalog(
+        &self,
+        games: Vec<GameEntry>,
+        assets: BTreeMap<String, ServerGameAssetMeta>,
+    ) {
         if let Ok(mut guard) = self.shared.games_catalog.lock() {
             *guard = games;
         }
+        if let Ok(mut guard) = self.shared.game_assets.lock() {
+            *guard = assets;
+        }
+    }
+
+    /// Returns `true` when an active streaming session is running.
+    #[must_use]
+    pub fn is_streaming(&self) -> bool {
+        self.shared
+            .active_session
+            .lock()
+            .map(|g| g.is_some())
+            .unwrap_or(false)
+    }
+
+    /// Takes a staged remote-triggered update so the app can swap & relaunch cleanly.
+    pub fn take_pending_update_restart(&self) -> Option<StagedHostUpdate> {
+        self.shared
+            .pending_update_restart
+            .lock()
+            .ok()
+            .and_then(|mut g| g.take())
     }
 
     /// Returns the list of currently paired Android devices.
@@ -202,7 +291,7 @@ impl WarpHostServer {
     }
 
     /// Stops accepting connections and tears down any live stream session cleanly.
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn stop(mut self) {
         self.stop_inner();
     }
@@ -346,20 +435,25 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                         continue;
                     }
 
-                    let pin_opt = shared
-                        .pending_pin
-                        .lock()
-                        .ok()
-                        .and_then(|mut g| g.take())
-                        .filter(|p| Instant::now() <= p.expires_at);
+                    let now = Instant::now();
+                    let pin_secret = shared.pending_pin.lock().ok().and_then(|g| {
+                        g.as_ref()
+                            .filter(|p| now <= p.expires_at)
+                            .map(|p| p.secret.clone())
+                    });
+                    let qr_secret = shared.pending_qr.lock().ok().and_then(|g| {
+                        g.as_ref()
+                            .filter(|p| now <= p.expires_at)
+                            .map(|p| p.secret.clone())
+                    });
 
-                    let Some(pending) = pin_opt else {
+                    if pin_secret.is_none() && qr_secret.is_none() {
                         stream.write_json(&PairingMessage::Result {
                             paired: false,
-                            reason: Some("pairing PIN expired or not active".into()),
+                            reason: Some("pairing PIN/QR expired or not active".into()),
                         })?;
                         continue;
-                    };
+                    }
 
                     let proof_bytes = decode_hex(&proof_hex).map_err(|e| e.to_string())?;
                     if proof_bytes.len() != 32 {
@@ -372,15 +466,37 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     let mut proof = [0u8; 32];
                     proof.copy_from_slice(&proof_bytes);
 
-                    let verified = verify_pin_proof(
-                        &pending.pin,
-                        &c_nonce,
-                        &h_nonce,
-                        &client_fp,
-                        &shared.identity.cert_fingerprint,
-                        &proof,
-                    )
-                    .unwrap_or(false);
+                    let matched_pin = pin_secret.as_deref().is_some_and(|sec| {
+                        verify_pairing_proof(
+                            sec,
+                            &c_nonce,
+                            &h_nonce,
+                            &client_fp,
+                            &shared.identity.cert_fingerprint,
+                            &proof,
+                        )
+                        .unwrap_or(false)
+                    });
+                    let matched_qr = !matched_pin
+                        && qr_secret.as_deref().is_some_and(|sec| {
+                            verify_pairing_proof(
+                                sec,
+                                &c_nonce,
+                                &h_nonce,
+                                &client_fp,
+                                &shared.identity.cert_fingerprint,
+                                &proof,
+                            )
+                            .unwrap_or(false)
+                        });
+                    let verified = matched_pin || matched_qr;
+
+                    if matched_pin && let Ok(mut g) = shared.pending_pin.lock() {
+                        *g = None;
+                    }
+                    if matched_qr && let Ok(mut g) = shared.pending_qr.lock() {
+                        *g = None;
+                    }
 
                     if verified {
                         let now_ms = SystemTime::now()
@@ -435,6 +551,7 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     host_name: shared.host_name.clone(),
                     host_uuid: shared.host_uuid.clone(),
                     focus_vdd_available,
+                    host_version: env!("CARGO_PKG_VERSION").to_string(),
                 })?;
             }
             ControlMessage::ListGames => {
@@ -444,6 +561,165 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     .map(|g| g.clone())
                     .unwrap_or_default();
                 stream.write_control(&ControlMessage::GameLibrary { games })?;
+            }
+            ControlMessage::GetArtwork { game_id, kind } => {
+                let art_path = shared.game_assets.lock().ok().and_then(|map| {
+                    let meta = map.get(&game_id)?;
+                    let art = meta.art_set.as_ref()?;
+                    Some(match kind {
+                        ArtworkKind::Poster => art.poster_path.clone(),
+                        ArtworkKind::Grid => art.grid_path.clone(),
+                        ArtworkKind::Hero => art.hero_path.clone(),
+                        ArtworkKind::Logo => art.logo_path.clone(),
+                        ArtworkKind::Icon => art.icon_path.clone(),
+                    })
+                });
+                match art_path.and_then(|p| std::fs::read(p).ok()) {
+                    Some(bytes) => {
+                        stream.write_control(&ControlMessage::ArtworkData {
+                            game_id,
+                            kind,
+                            mime_type: "image/png".to_string(),
+                            data_base64: encode_base64_std(&bytes),
+                        })?;
+                    }
+                    None => {
+                        stream.write_control(&ControlMessage::Error {
+                            code: "ARTWORK_NOT_FOUND".into(),
+                            message: format!("Artwork {kind:?} unavailable for {game_id}"),
+                        })?;
+                    }
+                }
+            }
+            ControlMessage::CheckHostUpdate => {
+                let current_version = env!("CARGO_PKG_VERSION").to_string();
+                let repo = shared
+                    .config
+                    .lock()
+                    .map(|c| c.update_repo.clone())
+                    .unwrap_or_else(|_| "Tiendat99/WarpStation".to_string());
+                let msg = match check_latest_release(&repo, &current_version) {
+                    Ok(info) => ControlMessage::HostUpdateStatus {
+                        current_version: info.current_version,
+                        latest_version: Some(info.latest_version),
+                        update_available: info.update_available,
+                        phase: if info.update_available {
+                            UpdatePhase::Idle
+                        } else {
+                            UpdatePhase::UpToDate
+                        },
+                        progress_pct: 100,
+                        changelog: Some(info.changelog),
+                        error: None,
+                    },
+                    Err(err) => ControlMessage::HostUpdateStatus {
+                        current_version,
+                        latest_version: None,
+                        update_available: false,
+                        phase: UpdatePhase::Failed,
+                        progress_pct: 0,
+                        changelog: None,
+                        error: Some(err),
+                    },
+                };
+                stream.write_control(&msg)?;
+            }
+            ControlMessage::TriggerHostUpdate { .. } => {
+                let current_version = env!("CARGO_PKG_VERSION").to_string();
+                let is_busy = shared
+                    .active_session
+                    .lock()
+                    .map(|g| g.is_some())
+                    .unwrap_or(false);
+                if is_busy {
+                    stream.write_control(&ControlMessage::HostUpdateStatus {
+                        current_version,
+                        latest_version: None,
+                        update_available: false,
+                        phase: UpdatePhase::Failed,
+                        progress_pct: 0,
+                        changelog: None,
+                        error: Some(
+                            "Cannot update Windows Host while a game stream is active".into(),
+                        ),
+                    })?;
+                    continue;
+                }
+                let repo = shared
+                    .config
+                    .lock()
+                    .map(|c| c.update_repo.clone())
+                    .unwrap_or_else(|_| "Tiendat99/WarpStation".to_string());
+                match check_latest_release(&repo, &current_version) {
+                    Ok(info) if !info.update_available => {
+                        stream.write_control(&ControlMessage::HostUpdateStatus {
+                            current_version: info.current_version,
+                            latest_version: Some(info.latest_version),
+                            update_available: false,
+                            phase: UpdatePhase::UpToDate,
+                            progress_pct: 100,
+                            changelog: Some(info.changelog),
+                            error: None,
+                        })?;
+                    }
+                    Ok(info) => {
+                        let latest_tag = info.latest_version.clone();
+                        let changelog = info.changelog.clone();
+                        let stage_res = download_and_stage_update(
+                            &info,
+                            &shared.paths.updates_dir,
+                            |phase, pct| {
+                                let _ = stream.write_control(&ControlMessage::HostUpdateStatus {
+                                    current_version: current_version.clone(),
+                                    latest_version: Some(latest_tag.clone()),
+                                    update_available: true,
+                                    phase,
+                                    progress_pct: pct,
+                                    changelog: Some(changelog.clone()),
+                                    error: None,
+                                });
+                            },
+                        );
+                        match stage_res {
+                            Ok(staged) => {
+                                if let Ok(mut guard) = shared.pending_update_restart.lock() {
+                                    *guard = Some(staged);
+                                }
+                                stream.write_control(&ControlMessage::HostUpdateStatus {
+                                    current_version,
+                                    latest_version: Some(info.latest_version),
+                                    update_available: true,
+                                    phase: UpdatePhase::Restarting,
+                                    progress_pct: 100,
+                                    changelog: Some(info.changelog),
+                                    error: None,
+                                })?;
+                            }
+                            Err(err) => {
+                                stream.write_control(&ControlMessage::HostUpdateStatus {
+                                    current_version,
+                                    latest_version: Some(info.latest_version),
+                                    update_available: true,
+                                    phase: UpdatePhase::Failed,
+                                    progress_pct: 0,
+                                    changelog: None,
+                                    error: Some(err),
+                                })?;
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        stream.write_control(&ControlMessage::HostUpdateStatus {
+                            current_version,
+                            latest_version: None,
+                            update_available: false,
+                            phase: UpdatePhase::Failed,
+                            progress_pct: 0,
+                            changelog: None,
+                            error: Some(err),
+                        })?;
+                    }
+                }
             }
             ControlMessage::StartSession {
                 game_id,
@@ -457,15 +733,25 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
             } => {
                 let session_id = shared.next_session_id.fetch_add(1, Ordering::Relaxed);
                 let client_uuid = display_profile.client_uuid.clone();
+                let (default_bitrate, media_port) = shared
+                    .config
+                    .lock()
+                    .map(|c| (c.default_bitrate_kbps, c.media_port))
+                    .unwrap_or((30_000, warp_proto::DEFAULT_MEDIA_PORT));
+                let asset_meta = shared
+                    .game_assets
+                    .lock()
+                    .ok()
+                    .and_then(|m| m.get(&game_id).cloned());
                 let params = SessionStartParams {
                     session_id,
                     client_uuid,
-                    game_id,
-                    game_exe: None,
+                    game_id: game_id.clone(),
+                    game_exe: asset_meta.as_ref().map(|m| m.exe_path.clone()),
                     display_profile,
                     focus_mode,
                     initial_bitrate_kbps: if bitrate_kbps == 0 {
-                        shared.config.default_bitrate_kbps
+                        default_bitrate
                     } else {
                         bitrate_kbps
                     },
@@ -474,16 +760,15 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     controller_mode,
                     enable_power_plan_tweak: false,
                     opt_in_vigem: false,
-                    udp_bind_port: shared.config.media_port,
+                    udp_bind_port: media_port,
                 };
 
-                if let Ok(app_id) = params.game_id.parse::<u64>() {
-                    if app_id > 0 {
-                        let _ =
-                            crate::server::session::NativeProcessTracker::launch_steam_rungameid(
-                                app_id,
-                            );
-                    }
+                if let Some(meta) = asset_meta.as_ref()
+                    && meta.long_app_id > 0
+                {
+                    let _ = crate::server::session::NativeProcessTracker::launch_steam_rungameid(
+                        meta.long_app_id,
+                    );
                 }
                 match ActiveStreamSession::start(&shared.paths, params) {
                     Ok(session) => {
@@ -569,15 +854,41 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
     Ok(())
 }
 
+fn encode_base64_std(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = u32::from(chunk[0]);
+        let b1 = u32::from(*chunk.get(1).unwrap_or(&0));
+        let b2 = u32::from(*chunk.get(2).unwrap_or(&0));
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 0x3F) as usize] as char);
+        out.push(TABLE[((n >> 12) & 0x3F) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 0x3F) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
     use rustls::pki_types::{CertificateDer, ServerName};
     use rustls::{
         ClientConfig, ClientConnection, DigitallySignedStruct, Error as TlsError, SignatureScheme,
         StreamOwned,
     };
-    use warp_proto::pairing::compute_pin_proof;
+    use warp_proto::pairing::{compute_pairing_proof, compute_pin_proof};
     use warp_win::watchdog::{ActiveShimEntry, record_active_shim, run_guardian_loop};
 
     use super::*;
@@ -699,6 +1010,141 @@ mod tests {
 
         let saved = PairedClientStore::load_or_default(&paths.paired_clients_json);
         assert!(saved.contains_uuid("pixel-9-pro"));
+
+        server.stop();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn server_qr_pairing_and_get_artwork_roundtrip() {
+        let root = std::env::temp_dir().join(format!("warp_srv_qr_art_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = PortablePaths::resolve(Some(&root));
+        paths.ensure_dirs().unwrap();
+
+        let server =
+            WarpHostServer::start(paths.clone(), HostConfig::default(), 0).expect("start server");
+        let qr_payload = server.begin_qr_pairing();
+        let qr_uri = qr_payload.to_uri();
+        let parsed_qr = QrPairingPayload::from_uri(&qr_uri).expect("parse QR URI");
+
+        // Prepare cached game artwork and register catalog
+        let art = warp_steam::artwork::ensure_game_artwork(
+            2_147_483_700,
+            "Orbital Quest",
+            Path::new("nonexistent.exe"),
+            None,
+            &warp_steam::scanner::LocalArtworkCandidates::default(),
+            &paths.cache_art_dir,
+        )
+        .unwrap();
+        let mut asset_map = BTreeMap::new();
+        asset_map.insert(
+            "orbital_quest".to_string(),
+            ServerGameAssetMeta {
+                long_app_id: 0,
+                exe_path: PathBuf::from("OrbitalQuest.exe"),
+                art_set: Some(art.clone()),
+            },
+        );
+        server.set_game_catalog(
+            vec![GameEntry {
+                game_id: "orbital_quest".into(),
+                name: "Orbital Quest".into(),
+                long_app_id: 0,
+                compatibility: warp_proto::control::GameCompatibilityBadge::ZeroDriverXInputReady,
+                art_sha256: Some(art.art_sha256.clone()),
+            }],
+            asset_map,
+        );
+
+        let client_fp = CertFingerprint([0x55; 32]);
+        let client_nonce = [0x22; 16];
+        let provider = crate::server::tls::ring_crypto_provider();
+        let client_cfg = Arc::new(
+            ClientConfig::builder_with_provider(provider)
+                .with_safe_default_protocol_versions()
+                .unwrap()
+                .dangerous()
+                .with_custom_certificate_verifier(Arc::new(AcceptPinnedCert(
+                    parsed_qr.host_fingerprint_hex.clone(),
+                )))
+                .with_no_client_auth(),
+        );
+
+        let connect_addr = SocketAddr::from(([127, 0, 0, 1], server.local_addr().port()));
+        let tcp = TcpStream::connect(connect_addr).unwrap();
+        let conn =
+            ClientConnection::new(client_cfg, ServerName::try_from("localhost").unwrap()).unwrap();
+        let mut client = FramedJsonStream::new(StreamOwned::new(conn, tcp));
+
+        client
+            .write_json(&PairingMessage::Request {
+                client_uuid: "odin-2".into(),
+                device_name: "AYN Odin 2".into(),
+                client_nonce_hex: encode_hex_lower(&client_nonce),
+                client_cert_fingerprint: encode_hex_lower(&client_fp.0),
+            })
+            .unwrap();
+        let challenge_raw = client.read_raw_payload().unwrap().unwrap();
+        let PairingMessage::Challenge {
+            host_nonce_hex,
+            host_cert_fingerprint,
+            ..
+        } = serde_json::from_slice::<PairingMessage>(&challenge_raw).unwrap()
+        else {
+            panic!("expected Challenge");
+        };
+        let host_nonce: [u8; 16] = decode_hex(&host_nonce_hex).unwrap().try_into().unwrap();
+        let host_fp = CertFingerprint::from_hex_str(&host_cert_fingerprint).unwrap();
+        let proof = compute_pairing_proof(
+            &parsed_qr.pairing_token,
+            &client_nonce,
+            &host_nonce,
+            &client_fp,
+            &host_fp,
+        )
+        .unwrap();
+        client
+            .write_json(&PairingMessage::verify_from_bytes("odin-2", &proof))
+            .unwrap();
+        let res_raw = client.read_raw_payload().unwrap().unwrap();
+        let PairingMessage::Result { paired, .. } = serde_json::from_slice(&res_raw).unwrap()
+        else {
+            panic!("expected Result");
+        };
+        assert!(paired);
+
+        client
+            .write_control(&ControlMessage::Hello {
+                protocol_version: PROTOCOL_VERSION,
+                peer_name: "AYN Odin 2".into(),
+                peer_uuid: "odin-2".into(),
+            })
+            .unwrap();
+        assert!(matches!(
+            client.read_control().unwrap().unwrap(),
+            ControlMessage::HelloAck { .. }
+        ));
+
+        client
+            .write_control(&ControlMessage::GetArtwork {
+                game_id: "orbital_quest".into(),
+                kind: ArtworkKind::Hero,
+            })
+            .unwrap();
+        let ControlMessage::ArtworkData {
+            game_id,
+            kind,
+            data_base64,
+            ..
+        } = client.read_control().unwrap().unwrap()
+        else {
+            panic!("expected ArtworkData");
+        };
+        assert_eq!(game_id, "orbital_quest");
+        assert_eq!(kind, ArtworkKind::Hero);
+        assert!(!data_base64.is_empty());
 
         server.stop();
         let _ = std::fs::remove_dir_all(&root);

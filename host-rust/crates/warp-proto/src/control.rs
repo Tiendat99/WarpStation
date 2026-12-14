@@ -132,6 +132,25 @@ pub enum ArtworkKind {
     Icon,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HelloAckMeta {
+    pub host_version: String,
+}
+
+/// Update phase reported by the Windows Host during remote/self-update.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdatePhase {
+    Idle,
+    Checking,
+    Downloading,
+    Verifying,
+    Applying,
+    Restarting,
+    UpToDate,
+    Failed,
+}
+
 /// Control messages transmitted as `[u32 BE len][UTF-8 JSON]` frames over TLS 1.3.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -146,6 +165,8 @@ pub enum ControlMessage {
         host_name: String,
         host_uuid: String,
         focus_vdd_available: bool,
+        #[serde(default)]
+        host_version: String,
     },
     ListGames,
     GameLibrary {
@@ -220,6 +241,19 @@ pub enum ControlMessage {
         session_id: u32,
         game_id: String,
         udp_port: u16,
+    },
+    CheckHostUpdate,
+    TriggerHostUpdate {
+        target_version: Option<String>,
+    },
+    HostUpdateStatus {
+        current_version: String,
+        latest_version: Option<String>,
+        update_available: bool,
+        phase: UpdatePhase,
+        progress_pct: u8,
+        changelog: Option<String>,
+        error: Option<String>,
     },
     Error {
         code: String,

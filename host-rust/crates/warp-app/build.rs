@@ -9,6 +9,22 @@ fn main() {
     println!("cargo:rerun-if-changed=../warp-xinput-shim/xinput.def");
     println!("cargo:rerun-if-env-changed=WARP_SKIP_SHIM_BUILD");
     println!("cargo:rerun-if-env-changed=DEP_OPUS_LIB");
+    println!("cargo:rerun-if-changed=../../../assets/icons/warpstation.ico");
+
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
+        let ico_path = Path::new("../../../assets/icons/warpstation.ico");
+        if ico_path.is_file() {
+            let mut res = winresource::WindowsResource::new();
+            res.set_icon(ico_path.to_str().expect("utf8 ico path"));
+            res.set("ProductName", "WarpStation");
+            res.set(
+                "FileDescription",
+                "WarpStation Portable Game Streaming Host",
+            );
+            res.compile()
+                .expect("embed warpstation.ico Windows resource");
+        }
+    }
 
     if let Ok(opus_lib) = env::var("DEP_OPUS_LIB") {
         println!("cargo:rustc-link-arg={opus_lib}");

@@ -48,15 +48,15 @@ WarpStation is a **100% clean-room implementation** licensed under the **MIT Lic
 | **Blueprint & Spec** | [PLAN.md](PLAN.md) | System specification, edge-case mitigations, protocol rules |
 | **Shared Vectors** | [shared/test-vectors/](shared/test-vectors/) | Golden Rust <-> Kotlin JSON/binary vectors for crypto, FEC, framing |
 | **Protocol (Rust)** | `host-rust/crates/warp-proto` | Wire framing, PIN HMAC-SHA256, ChaCha20-Poly1305 AEAD, Reed-Solomon FEC, micro-pacing, qWave QoS |
-| **Windows OS Layer** | `host-rust/crates/warp-win` | Registry, PE32/PE32+ & icon extractor, `OsPerfTunerGuard`, `--guardian` watchdog, atomic writes |
-| **Steam & Art Engine** | `host-rust/crates/warp-steam` | Game scanner, `notify` watcher, lossless binary/text VDF parser, procedural Steam Grid art, 20-backup sync |
+| **Windows OS Layer** | `host-rust/crates/warp-win` | Registry, LAN/VPN IP & MAC enum, PE32/PE32+ & icon extractor, `OsPerfTunerGuard`, `--guardian` watchdog, silent spawn (`CREATE_NO_WINDOW`) |
+| **Steam & Art Engine** | `host-rust/crates/warp-steam` | Game scanner, `notify` watcher, lossless VDF parser, SteamGridDB API v2 + Store CDN + procedural art, 20-backup sync |
 | **XInput Proxy DLL** | `host-rust/crates/warp-xinput-shim` | User-mode `x64`/`x86` XInput proxy + `@100..@103` ordinals + `Local\WarpStationPad_<slot>` Shared Memory |
 | **Streaming Engine** | `host-rust/crates/warp-stream` | DXGI `DuplicateOutput1` / WGC, D3D11 NV12/P010, MF HW MFT, WASAPI + static Opus, `FocusDisplaySession`, `vdd_settings.xml`, `SendInput` |
-| **Host Binary & UI** | `host-rust/crates/warp-app` | Single portable `warp-station.exe`: `egui` GUI, Tray, `doctor`/`guardian` CLI, TLS 1.3 + UDP server |
-| **Protocol (Kotlin)** | `client-android/core-proto` | Pure JVM: mDNS TXT, WoL, TLS 1.3 pairing/control client, AEAD + replay filter, GF(2^8) FEC |
+| **Host Binary & UI** | `host-rust/crates/warp-app` | Silent portable `warp-station.exe`: Orbital `egui` UI, QR terminal, Tray, `doctor`/`guardian`/`apply-update` CLI, TLS 1.3 + UDP server, GitHub Releases updater |
+| **Protocol (Kotlin)** | `client-android/core-proto` | Pure JVM: mDNS TXT, WoL, QR URI (`QrPairingPayload`), TLS 1.3 pairing/control/update client, AEAD + replay filter, GF(2^8) FEC |
 | **Media (Kotlin)** | `client-android/core-media` | HW `MediaCodec` (`FEATURE_LowLatency`, 500ms stall ladder), `AudioTrack` low-latency, UDP media loop |
 | **Input (Kotlin)** | `client-android/core-input` | Unbuffered `GamepadInputMapper`, `GyroAimController`, `HapticsController`, `TouchTrackpadHandler` |
-| **Android App** | `client-android/app` | Jetpack Compose Material 3 screens, `NsdManager`, `DisplayProfileProbe`, `StreamActivity`, Quick Menu |
+| **Android App** | `client-android/app` | Orbital Console Compose UI (`ConsoleShell`), CameraX + ZXing QR scanner, `GitHubReleaseUpdater`, `DisplayProfileProbe`, `StreamActivity`, Quick Menu |
 
 ---
 
@@ -82,7 +82,7 @@ When editing code, always preserve these project invariants:
 # Full Android check + :core-proto + Debug/Release unit tests + APK build
 .\scripts\build-android.ps1 -Release
 
-# Bundle dist/warp-station-windows-x64.exe, dist/WarpStation-android.apk, dist/SHA256SUMS.txt
+# Bundle dist/warp-station-windows-x64.zip (WarpStation/ portable folder), dist/WarpStation-android.apk, dist/SHA256SUMS.txt
 .\scripts\package-release.ps1
 ```
 

@@ -2,7 +2,7 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -20,10 +20,13 @@ use windows::Win32::System::Threading::{
     CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
 };
+use windows::Win32::UI::WindowsAndMessaging::{
+    FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
+};
 use windows::core::{PCWSTR, PWSTR};
 
 use crate::registry::{inspect_steam_registry, read_reg_string};
-use crate::{WinError, from_wide_nul, to_wide};
+use crate::{WinError, command_no_window, from_wide_nul, to_wide};
 
 const STARTUP_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_VALUE_NAME: &str = "WarpStation";
@@ -69,6 +72,45 @@ impl Drop for SyncMutexGuard {
             let _ = unsafe { CloseHandle(self.handle) };
         }
     }
+}
+
+/// Holds the single-instance Windows mutex for the GUI host process.
+pub struct SingleInstanceGuard(HANDLE);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if !self.0.is_invalid() {
+            // SAFETY: `self.0` is an owned Win32 mutex handle.
+            let _ = unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+/// Acquires `Local\WarpStationInstanceMutex`. If another instance is already running
+/// (possibly minimized to the System Tray), brings its window to the foreground and returns `None`.
+#[must_use]
+pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
+    let name_w = to_wide(r"Local\WarpStationInstanceMutex");
+    // SAFETY: Creating or opening a user-session named mutex for single-instance enforcement.
+    let Ok(handle) = (unsafe { CreateMutexW(None, true, PCWSTR(name_w.as_ptr())) }) else {
+        return None;
+    };
+    // SAFETY: Immediate `GetLastError` check after `CreateMutexW`.
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        let _ = unsafe { CloseHandle(handle) };
+        let title_w = to_wide("WarpStation");
+        // SAFETY: Finds an existing top-level WarpStation window by title and restores it.
+        if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())) }
+            && !hwnd.is_invalid()
+        {
+            unsafe {
+                let _ = ShowWindow(hwnd, SW_RESTORE);
+                let _ = SetForegroundWindow(hwnd);
+            }
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard(handle))
 }
 
 /// Attempts non-blocking acquisition of `Local\WarpStationSyncMutex`.
@@ -245,7 +287,7 @@ pub fn shutdown_steam_gracefully(steam_path: &Path, timeout: Duration) -> Result
         return Ok(());
     }
 
-    let _ = Command::new(&steam_exe)
+    let _ = command_no_window(&steam_exe)
         .arg("-shutdown")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -276,7 +318,7 @@ pub fn shutdown_steam_gracefully(steam_path: &Path, timeout: Duration) -> Result
 /// Launches Steam silently into the system tray (`steam.exe -silent`).
 pub fn launch_steam_silent(steam_path: &Path) -> Result<(), WinError> {
     let steam_exe = steam_path.join("steam.exe");
-    Command::new(&steam_exe)
+    command_no_window(&steam_exe)
         .arg("-silent")
         .stdin(Stdio::null())
         .stdout(Stdio::null())

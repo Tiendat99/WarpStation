@@ -21,6 +21,26 @@ pub struct LocalArtworkCandidates {
     pub icon: Option<PathBuf>,
 }
 
+impl LocalArtworkCandidates {
+    fn merge_missing(&mut self, fallback: Self) {
+        if self.poster_or_cover.is_none() {
+            self.poster_or_cover = fallback.poster_or_cover;
+        }
+        if self.banner_or_grid.is_none() {
+            self.banner_or_grid = fallback.banner_or_grid;
+        }
+        if self.hero.is_none() {
+            self.hero = fallback.hero;
+        }
+        if self.logo.is_none() {
+            self.logo = fallback.logo;
+        }
+        if self.icon.is_none() {
+            self.icon = fallback.icon;
+        }
+    }
+}
+
 /// Discovered PC game executable and its inspected metadata.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ScannedGame {
@@ -54,7 +74,6 @@ pub fn is_auxiliary_executable(file_name: &str) -> bool {
         || stem.starts_with("dotnet")
         || stem.starts_with("easyanticheat")
         || stem.starts_with("battleye")
-        || stem == "launcher" && false
 }
 
 /// Scans configured root folders for games, filtering auxiliary executables and inspecting PE/IAT metadata.
@@ -159,22 +178,7 @@ fn scan_single_game_folder(game_dir: &Path) -> Option<ScannedGame> {
     let game_id = slugify_id(&display_name, &best_exe);
     let mut local_art = find_local_artwork(game_dir);
     if start_dir != game_dir {
-        let sub_art = find_local_artwork(&start_dir);
-        if local_art.poster_or_cover.is_none() {
-            local_art.poster_or_cover = sub_art.poster_or_cover;
-        }
-        if local_art.banner_or_grid.is_none() {
-            local_art.banner_or_grid = sub_art.banner_or_grid;
-        }
-        if local_art.hero.is_none() {
-            local_art.hero = sub_art.hero;
-        }
-        if local_art.logo.is_none() {
-            local_art.logo = sub_art.logo;
-        }
-        if local_art.icon.is_none() {
-            local_art.icon = sub_art.icon;
-        }
+        local_art.merge_missing(find_local_artwork(&start_dir));
     }
 
     Some(ScannedGame {

@@ -1,9 +1,10 @@
 <#
 .SYNOPSIS
-    Local release bundler producing Windows EXE, Android APK, and `SHA256SUMS.txt` under `./dist/`.
+    Local release bundler producing portable `warp-station-windows-x64.zip`, `WarpStation-android.apk`, and `SHA256SUMS.txt` under `./dist/`.
 .DESCRIPTION
-    Optionally performs Windows Authenticode signing if `WARP_WINDOWS_PFX` is set, and Android APK v2/v3
-    signing if `WARP_KEYSTORE_PATH` + password/alias environment variables are configured.
+    Packages the silent zero-terminal Windows Host (`warp-station.exe`) inside a standalone `WarpStation/` ZIP bundle
+    with README.txt, LICENSE, THIRD_PARTY_NOTICES.txt, windows-sig.txt, inner SHA256SUMS.txt, and default `./data/config.toml`.
+    Optionally performs Windows Authenticode signing if `WARP_WINDOWS_PFX` is set, and Android APK v2/v3 signing if `WARP_KEYSTORE_PATH` is set.
 #>
 
 param(
@@ -25,10 +26,18 @@ $androidArgs = @("-Release")
 if ($SkipTests) { $androidArgs += "-SkipTests" }
 & (Join-Path $PSScriptRoot "build-android.ps1") @androidArgs
 
+$stageRoot = Join-Path $distDir "WarpStation"
+if (Test-Path $stageRoot) {
+    Remove-Item -Recurse -Force $stageRoot
+}
+$stageData = Join-Path $stageRoot "data"
+New-Item -ItemType Directory -Force -Path $stageRoot, $stageData | Out-Null
+
 $exeSrc = Join-Path $repoRoot "host-rust\target\release\warp-station.exe"
-$exeDst = Join-Path $distDir "warp-station-windows-x64.exe"
+$exeDst = Join-Path $stageRoot "warp-station.exe"
 Copy-Item -Force $exeSrc $exeDst
 
+$sigText = "WINDOWS_SIGNING=Unsigned (SHA-256 checksum verified)"
 if ($env:WARP_WINDOWS_PFX -and (Test-Path $env:WARP_WINDOWS_PFX)) {
     $signtool = Get-Command signtool.exe -ErrorAction SilentlyContinue
     if ($signtool) {
@@ -37,10 +46,78 @@ if ($env:WARP_WINDOWS_PFX -and (Test-Path $env:WARP_WINDOWS_PFX)) {
         $stArgs += $exeDst
         & $signtool.Source @stArgs
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        $sigText = "WINDOWS_SIGNING=Authenticode (SHA-256 Timestamped)"
     } else {
         Write-Warning "signtool.exe not found in PATH; skipping Authenticode signature."
     }
 }
+
+$readmeTxt = @(
+    "WARP-BOY // ORBITAL CONSOLE (Windows Portable Host)",
+    "===================================================",
+    "",
+    "1. PORTABLE QUICK START",
+    "   - Extract the entire WarpStation folder anywhere (e.g. D:\WarpStation\).",
+    "   - Run warp-station.exe directly -- NO terminal window is opened in GUI or tray mode.",
+    "   - All settings, backups, certificates, SteamGridDB cache, and staged updates stay inside .\data\.",
+    "   - Run from PowerShell for CLI diagnostics: .\warp-station.exe doctor",
+    "",
+    "2. INSTANT QR PAIRING",
+    "   - Open Link QR in the left Orbital rail.",
+    "   - Open WarpStation on Android -> Scan QR Code (or select LAN mDNS / enter PIN fallback).",
+    "",
+    "3. STEAMGRIDDB AUTO-ARTWORK & STEAM SYNC",
+    "   - Add your game folders in Vault / Settings.",
+    "   - Optional: paste your free SteamGridDB API key in Settings to enable 600x900 / 920x430 / 1920x620 / logo artwork search; keyless fallback uses Steam CDN + Orbital procedural covers.",
+    "",
+    "4. SELF-UPDATE",
+    "   - Update directly in Settings -> Updates, or trigger host updates remotely from your paired Android client.",
+    "   - Your .\data\ folder is always preserved across updates.",
+    "",
+    "5. VERIFY CHECKSUMS",
+    "   - Compare SHA256SUMS.txt inside this folder against your local files via PowerShell:",
+    "     Get-FileHash .\warp-station.exe -Algorithm SHA256"
+) -join "`r`n"
+[IO.File]::WriteAllText((Join-Path $stageRoot "README.txt"), $readmeTxt, [System.Text.UTF8Encoding]::new($false))
+Copy-Item -Force (Join-Path $repoRoot "LICENSE") (Join-Path $stageRoot "LICENSE")
+Copy-Item -Force (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") (Join-Path $stageRoot "THIRD_PARTY_NOTICES.txt")
+[IO.File]::WriteAllText((Join-Path $stageRoot "windows-sig.txt"), $sigText, [System.Text.UTF8Encoding]::new($false))
+
+$defaultConfigToml = @(
+    "# WarpStation Portable Host Configuration",
+    "# Stored cleanly inside .\data\config.toml alongside warp-station.exe",
+    'ui_language = "vi"',
+    "control_port = 48100",
+    "udp_port_start = 48101",
+    "udp_port_end = 48108",
+    "auto_fetch_artwork = true",
+    'update_repo = "Tiendat99/WarpStation"'
+) -join "`r`n"
+[IO.File]::WriteAllText((Join-Path $stageData "config.toml"), $defaultConfigToml, [System.Text.UTF8Encoding]::new($false))
+
+Push-Location $stageRoot
+try {
+    $innerFiles = @(
+        "warp-station.exe",
+        "README.txt",
+        "LICENSE",
+        "THIRD_PARTY_NOTICES.txt",
+        "windows-sig.txt",
+        "data/config.toml"
+    )
+    $innerHashes = $innerFiles | ForEach-Object {
+        $h = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
+        "$h  $_"
+    }
+    [IO.File]::WriteAllLines((Join-Path $stageRoot "SHA256SUMS.txt"), $innerHashes, [System.Text.UTF8Encoding]::new($false))
+}
+finally {
+    Pop-Location
+}
+
+$zipDst = Join-Path $distDir "warp-station-windows-x64.zip"
+if (Test-Path $zipDst) { Remove-Item -Force $zipDst }
+Compress-Archive -Path $stageRoot -DestinationPath $zipDst -CompressionLevel Optimal
 
 $apkSigned = Join-Path $repoRoot "client-android\app\build\outputs\apk\release\app-release.apk"
 $apkUnsigned = Join-Path $repoRoot "client-android\app\build\outputs\apk\release\app-release-unsigned.apk"
@@ -54,7 +131,9 @@ if (Test-Path $apkSigned) {
 
 Push-Location $distDir
 try {
-    $hashes = @("warp-station-windows-x64.exe", "WarpStation-android.apk") | ForEach-Object {
+    $assets = @("warp-station-windows-x64.zip")
+    if (Test-Path $apkDst) { $assets += "WarpStation-android.apk" }
+    $hashes = $assets | ForEach-Object {
         $h = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
         "$h  $_"
     }

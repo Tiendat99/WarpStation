@@ -5,11 +5,13 @@ use std::path::{Path, PathBuf};
 use ab_glyph::{Font, FontRef, PxScale, ScaleFont};
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageFormat, Rgba, RgbaImage};
+use serde::{Deserialize, Serialize};
 use warp_win::pe::{ExtractedIcon, extract_best_pe_icon};
 use warp_win::sha256_hex;
 
 use crate::SteamError;
 use crate::scanner::LocalArtworkCandidates;
+use crate::steamgriddb::{RemoteArtworkBundle, SteamGridDbClient};
 
 /// Embedded SIL Open Font License Vietnamese-capable font (`BeVietnamPro-Medium.ttf`).
 pub const EMBEDDED_FONT_BYTES: &[u8] =
@@ -40,6 +42,22 @@ impl GeneratedArtSet {
     }
 }
 
+/// Options controlling SteamGridDB / Steam Store online lookup for [`ensure_game_artwork_with_options`].
+#[derive(Debug, Clone, Default)]
+pub struct ArtworkFetchOptions<'a> {
+    pub steamgriddb_api_key: Option<&'a str>,
+    pub auto_fetch_online: bool,
+    pub force_refresh: bool,
+    pub preferred_sgdb_game_id: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct CachedArtMeta {
+    source_label: String,
+    is_remote_or_custom: bool,
+    sgdb_game_id: Option<u64>,
+}
+
 /// Ensures all 5 Steam Grid PNG assets exist in `cache_art_dir` using local covers + PE icon + procedural rendering.
 pub fn ensure_game_artwork(
     appid_u32: u32,
@@ -49,6 +67,28 @@ pub fn ensure_game_artwork(
     local_art: &LocalArtworkCandidates,
     cache_art_dir: &Path,
 ) -> Result<GeneratedArtSet, SteamError> {
+    ensure_game_artwork_with_options(
+        appid_u32,
+        game_name,
+        exe_path,
+        custom_cover,
+        local_art,
+        cache_art_dir,
+        &ArtworkFetchOptions::default(),
+    )
+}
+
+/// Ensures all 5 Steam Grid PNG assets exist in `cache_art_dir`, fetching from SteamGridDB (`sdgboob`)
+/// or keyless Steam Store CDN when enabled and missing locally.
+pub fn ensure_game_artwork_with_options(
+    appid_u32: u32,
+    game_name: &str,
+    exe_path: &Path,
+    custom_cover: Option<&Path>,
+    local_art: &LocalArtworkCandidates,
+    cache_art_dir: &Path,
+    opts: &ArtworkFetchOptions<'_>,
+) -> Result<GeneratedArtSet, SteamError> {
     std::fs::create_dir_all(cache_art_dir)?;
 
     let poster_path = cache_art_dir.join(format!("{appid_u32}p.png"));
@@ -56,69 +96,222 @@ pub fn ensure_game_artwork(
     let hero_path = cache_art_dir.join(format!("{appid_u32}_hero.png"));
     let logo_path = cache_art_dir.join(format!("{appid_u32}_logo.png"));
     let icon_path = cache_art_dir.join(format!("{appid_u32}_icon.png"));
+    let meta_path = cache_art_dir.join(format!("{appid_u32}_meta.json"));
+
+    let all_exist = [&poster_path, &grid_path, &hero_path, &logo_path, &icon_path]
+        .iter()
+        .all(|p| p.is_file());
+    let prev_meta = std::fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<CachedArtMeta>(&s).ok());
+
+    if all_exist
+        && !opts.force_refresh
+        && custom_cover.is_none()
+        && let Some(meta) = &prev_meta
+        && (meta.is_remote_or_custom || !opts.auto_fetch_online)
+    {
+        return compute_art_set_hash(poster_path, grid_path, hero_path, logo_path, icon_path);
+    }
 
     let icon_opt = load_preferred_icon(local_art.icon.as_deref(), exe_path);
     let accent = icon_opt
         .as_ref()
         .map(extract_dominant_accent)
-        .unwrap_or([62, 114, 232]);
+        .unwrap_or([56, 189, 248]);
     let font = FontRef::try_from_slice(EMBEDDED_FONT_BYTES)
         .map_err(|e| SteamError::Sync(format!("embedded font load failed: {e}")))?;
 
-    // 1. Poster (`600x900`)
-    let poster_img = if let Some(cover) = custom_cover.or(local_art.poster_or_cover.as_deref()) {
-        load_and_cover_crop(cover, 600, 900).unwrap_or_else(|| {
-            render_procedural_poster(600, 900, accent, icon_opt.as_ref(), game_name, &font)
-        })
+    let mut remote_bundle: Option<RemoteArtworkBundle> = None;
+    let needs_online = opts.auto_fetch_online
+        && custom_cover.is_none()
+        && (local_art.poster_or_cover.is_none() || local_art.hero.is_none());
+    let client = if needs_online {
+        let c = SteamGridDbClient::new(opts.steamgriddb_api_key.map(str::to_string));
+        remote_bundle = c.resolve_best_bundle(game_name, opts.preferred_sgdb_game_id);
+        Some(c)
     } else {
-        render_procedural_poster(600, 900, accent, icon_opt.as_ref(), game_name, &font)
+        None
     };
+
+    let fetch_remote = |url_opt: Option<&str>| -> Option<Vec<u8>> {
+        let url = url_opt?;
+        client.as_ref()?.download_image_bytes(url).ok()
+    };
+
+    let mut got_remote_or_custom =
+        custom_cover.is_some() || local_art.poster_or_cover.is_some() || local_art.hero.is_some();
+
+    let remote_poster = fetch_remote(remote_bundle.as_ref().and_then(|b| b.poster_url.as_deref()));
+    let remote_grid = fetch_remote(remote_bundle.as_ref().and_then(|b| b.grid_url.as_deref()));
+    let remote_hero = fetch_remote(remote_bundle.as_ref().and_then(|b| b.hero_url.as_deref()));
+    let remote_logo = fetch_remote(remote_bundle.as_ref().and_then(|b| b.logo_url.as_deref()));
+    let remote_icon = fetch_remote(remote_bundle.as_ref().and_then(|b| b.icon_url.as_deref()));
+    if remote_poster.is_some() || remote_grid.is_some() || remote_hero.is_some() {
+        got_remote_or_custom = true;
+    }
+
+    // 1. Poster (`600x900`)
+    let poster_img = custom_cover
+        .or(local_art.poster_or_cover.as_deref())
+        .and_then(|p| load_and_cover_crop(p, 600, 900))
+        .or_else(|| {
+            remote_poster
+                .as_deref()
+                .and_then(|b| cover_crop_bytes(b, 600, 900))
+        })
+        .or_else(|| {
+            remote_grid
+                .as_deref()
+                .and_then(|b| cover_crop_bytes(b, 600, 900))
+        })
+        .unwrap_or_else(|| {
+            render_procedural_poster(600, 900, accent, icon_opt.as_ref(), game_name, &font)
+        });
     save_png(&poster_path, &poster_img)?;
 
     // 2. Horizontal Grid (`920x430`)
-    let grid_img = if let Some(grid_src) = local_art.banner_or_grid.as_deref().or(custom_cover) {
-        load_and_cover_crop(grid_src, 920, 430).unwrap_or_else(|| {
-            render_procedural_wide(920, 430, accent, icon_opt.as_ref(), game_name, &font)
+    let grid_img = local_art
+        .banner_or_grid
+        .as_deref()
+        .or(custom_cover)
+        .and_then(|p| load_and_cover_crop(p, 920, 430))
+        .or_else(|| {
+            remote_grid
+                .as_deref()
+                .and_then(|b| cover_crop_bytes(b, 920, 430))
         })
-    } else {
-        render_procedural_wide(920, 430, accent, icon_opt.as_ref(), game_name, &font)
-    };
+        .or_else(|| {
+            remote_hero
+                .as_deref()
+                .and_then(|b| cover_crop_bytes(b, 920, 430))
+        })
+        .unwrap_or_else(|| {
+            render_procedural_wide(920, 430, accent, icon_opt.as_ref(), game_name, &font)
+        });
     save_png(&grid_path, &grid_img)?;
 
     // 3. Hero Banner (`1920x620`)
-    let hero_img = if let Some(hero_src) = local_art
+    let hero_img = local_art
         .hero
         .as_deref()
         .or(local_art.banner_or_grid.as_deref())
-    {
-        load_and_cover_crop(hero_src, 1920, 620).unwrap_or_else(|| {
-            render_procedural_hero(1920, 620, accent, icon_opt.as_ref(), &font, game_name)
+        .and_then(|p| load_and_cover_crop(p, 1920, 620))
+        .or_else(|| {
+            remote_hero
+                .as_deref()
+                .and_then(|b| cover_crop_bytes(b, 1920, 620))
         })
-    } else {
-        render_procedural_hero(1920, 620, accent, icon_opt.as_ref(), &font, game_name)
-    };
+        .or_else(|| {
+            remote_grid
+                .as_deref()
+                .and_then(|b| cover_crop_bytes(b, 1920, 620))
+        })
+        .unwrap_or_else(|| {
+            render_procedural_hero(1920, 620, accent, icon_opt.as_ref(), &font, game_name)
+        });
     save_png(&hero_path, &hero_img)?;
 
     // 4. Transparent Logo (`640x240`)
-    let logo_img = if let Some(logo_src) = local_art.logo.as_deref() {
-        load_and_fit_contain(logo_src, 640, 240).unwrap_or_else(|| {
-            render_procedural_logo(640, 240, accent, icon_opt.as_ref(), game_name, &font)
+    let logo_img = local_art
+        .logo
+        .as_deref()
+        .and_then(|src| load_and_fit_contain(src, 640, 240))
+        .or_else(|| {
+            remote_logo
+                .as_deref()
+                .and_then(|b| fit_contain_bytes(b, 640, 240))
         })
-    } else {
-        render_procedural_logo(640, 240, accent, icon_opt.as_ref(), game_name, &font)
-    };
+        .unwrap_or_else(|| {
+            render_procedural_logo(640, 240, accent, icon_opt.as_ref(), game_name, &font)
+        });
     save_png(&logo_path, &logo_img)?;
 
     // 5. High-Res Icon (`256x256`)
-    let icon_img = render_icon_256(icon_opt.as_ref(), accent, game_name, &font);
+    let icon_img = remote_icon
+        .as_deref()
+        .and_then(|b| fit_contain_bytes(b, 256, 256))
+        .unwrap_or_else(|| render_icon_256(icon_opt.as_ref(), accent, game_name, &font));
     save_png(&icon_path, &icon_img)?;
 
+    let meta = CachedArtMeta {
+        source_label: remote_bundle
+            .as_ref()
+            .map_or_else(|| "Local/Orbital".to_string(), |b| b.source_label.clone()),
+        is_remote_or_custom: got_remote_or_custom,
+        sgdb_game_id: remote_bundle
+            .as_ref()
+            .and_then(|b| b.remote_game_id)
+            .or(opts.preferred_sgdb_game_id),
+    };
+    if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
+        let _ = warp_win::atomic_write_bytes(&meta_path, &meta_bytes);
+    }
+
+    compute_art_set_hash(poster_path, grid_path, hero_path, logo_path, icon_path)
+}
+
+/// Applies a user-selected SteamGridDB image slot (`poster`, `grid`, `hero`, `logo`, `icon`) to cache.
+pub fn apply_artwork_bytes_for_slot(
+    appid_u32: u32,
+    slot: &str,
+    raw_bytes: &[u8],
+    cache_art_dir: &Path,
+) -> Result<PathBuf, SteamError> {
+    std::fs::create_dir_all(cache_art_dir)?;
+    let (dest, img) = match slot {
+        "poster" => (
+            cache_art_dir.join(format!("{appid_u32}p.png")),
+            cover_crop_bytes(raw_bytes, 600, 900)
+                .ok_or_else(|| SteamError::Sync("invalid poster image".into()))?,
+        ),
+        "grid" => (
+            cache_art_dir.join(format!("{appid_u32}.png")),
+            cover_crop_bytes(raw_bytes, 920, 430)
+                .ok_or_else(|| SteamError::Sync("invalid grid image".into()))?,
+        ),
+        "hero" => (
+            cache_art_dir.join(format!("{appid_u32}_hero.png")),
+            cover_crop_bytes(raw_bytes, 1920, 620)
+                .ok_or_else(|| SteamError::Sync("invalid hero image".into()))?,
+        ),
+        "logo" => (
+            cache_art_dir.join(format!("{appid_u32}_logo.png")),
+            fit_contain_bytes(raw_bytes, 640, 240)
+                .ok_or_else(|| SteamError::Sync("invalid logo image".into()))?,
+        ),
+        _ => (
+            cache_art_dir.join(format!("{appid_u32}_icon.png")),
+            fit_contain_bytes(raw_bytes, 256, 256)
+                .ok_or_else(|| SteamError::Sync("invalid icon image".into()))?,
+        ),
+    };
+    save_png(&dest, &img)?;
+
+    let meta_path = cache_art_dir.join(format!("{appid_u32}_meta.json"));
+    let meta = CachedArtMeta {
+        source_label: "SteamGridDB Selected".to_string(),
+        is_remote_or_custom: true,
+        sgdb_game_id: None,
+    };
+    if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
+        let _ = warp_win::atomic_write_bytes(&meta_path, &meta_bytes);
+    }
+    Ok(dest)
+}
+
+fn compute_art_set_hash(
+    poster_path: PathBuf,
+    grid_path: PathBuf,
+    hero_path: PathBuf,
+    logo_path: PathBuf,
+    icon_path: PathBuf,
+) -> Result<GeneratedArtSet, SteamError> {
     let mut hash_input = Vec::new();
     for p in [&poster_path, &grid_path, &hero_path, &logo_path, &icon_path] {
         hash_input.extend_from_slice(&std::fs::read(p)?);
     }
     let art_sha256 = sha256_hex(&hash_input);
-
     Ok(GeneratedArtSet {
         poster_path,
         grid_path,
@@ -127,6 +320,16 @@ pub fn ensure_game_artwork(
         icon_path,
         art_sha256,
     })
+}
+
+fn cover_crop_bytes(bytes: &[u8], target_w: u32, target_h: u32) -> Option<RgbaImage> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    cover_crop_rgba(&img, target_w, target_h)
+}
+
+fn fit_contain_bytes(bytes: &[u8], max_w: u32, max_h: u32) -> Option<RgbaImage> {
+    let img = image::load_from_memory(bytes).ok()?.to_rgba8();
+    fit_contain_rgba(&img, max_w, max_h)
 }
 
 fn load_preferred_icon(local_icon: Option<&Path>, exe_path: &Path) -> Option<ExtractedIcon> {
@@ -148,6 +351,10 @@ fn load_preferred_icon(local_icon: Option<&Path>, exe_path: &Path) -> Option<Ext
 
 fn load_and_cover_crop(path: &Path, target_w: u32, target_h: u32) -> Option<RgbaImage> {
     let img = image::open(path).ok()?.to_rgba8();
+    cover_crop_rgba(&img, target_w, target_h)
+}
+
+fn cover_crop_rgba(img: &RgbaImage, target_w: u32, target_h: u32) -> Option<RgbaImage> {
     let (sw, sh) = img.dimensions();
     if sw == 0 || sh == 0 {
         return None;
@@ -155,7 +362,7 @@ fn load_and_cover_crop(path: &Path, target_w: u32, target_h: u32) -> Option<Rgba
     let scale = (target_w as f32 / sw as f32).max(target_h as f32 / sh as f32);
     let rw = ((sw as f32 * scale).round() as u32).max(target_w);
     let rh = ((sh as f32 * scale).round() as u32).max(target_h);
-    let resized = imageops::resize(&img, rw, rh, FilterType::CatmullRom);
+    let resized = imageops::resize(img, rw, rh, FilterType::CatmullRom);
     let cx = (rw - target_w) / 2;
     let cy = (rh - target_h) / 2;
     Some(imageops::crop_imm(&resized, cx, cy, target_w, target_h).to_image())
@@ -163,6 +370,10 @@ fn load_and_cover_crop(path: &Path, target_w: u32, target_h: u32) -> Option<Rgba
 
 fn load_and_fit_contain(path: &Path, max_w: u32, max_h: u32) -> Option<RgbaImage> {
     let img = image::open(path).ok()?.to_rgba8();
+    fit_contain_rgba(&img, max_w, max_h)
+}
+
+fn fit_contain_rgba(img: &RgbaImage, max_w: u32, max_h: u32) -> Option<RgbaImage> {
     let (sw, sh) = img.dimensions();
     if sw == 0 || sh == 0 {
         return None;
@@ -170,7 +381,7 @@ fn load_and_fit_contain(path: &Path, max_w: u32, max_h: u32) -> Option<RgbaImage
     let scale = (max_w as f32 / sw as f32).min(max_h as f32 / sh as f32);
     let rw = ((sw as f32 * scale).round() as u32).max(1);
     let rh = ((sh as f32 * scale).round() as u32).max(1);
-    let resized = imageops::resize(&img, rw, rh, FilterType::Lanczos3);
+    let resized = imageops::resize(img, rw, rh, FilterType::Lanczos3);
     let mut canvas = RgbaImage::from_pixel(max_w, max_h, Rgba([0, 0, 0, 0]));
     imageops::overlay(
         &mut canvas,
@@ -298,14 +509,17 @@ fn render_procedural_poster(
             240,
         );
     }
-    draw_centered_wrapped_text(
+    draw_text_block(
         &mut canvas,
         font,
         title,
-        52.0,
-        w as f32 * 0.84,
-        (h as f32 * 0.72) as i32,
-        Rgba([245, 247, 252, 255]),
+        TextBlockStyle {
+            font_px: 52.0,
+            x: None,
+            max_width: w as f32 * 0.84,
+            start_y: (h as f32 * 0.72) as i32,
+            color: Rgba([245, 247, 252, 255]),
+        },
     );
     canvas
 }
@@ -327,25 +541,30 @@ fn render_procedural_wide(
             i64::from(h / 2),
             200,
         );
-        draw_left_wrapped_text(
+        draw_text_block(
             &mut canvas,
             font,
             title,
-            52.0,
-            (w as f32 * 0.36) as i32,
-            w as f32 * 0.56,
-            (h as f32 * 0.42) as i32,
-            Rgba([245, 247, 252, 255]),
+            TextBlockStyle {
+                font_px: 52.0,
+                x: Some((w as f32 * 0.36) as i32),
+                max_width: w as f32 * 0.56,
+                start_y: (h as f32 * 0.42) as i32,
+                color: Rgba([245, 247, 252, 255]),
+            },
         );
     } else {
-        draw_centered_wrapped_text(
+        draw_text_block(
             &mut canvas,
             font,
             title,
-            56.0,
-            w as f32 * 0.84,
-            (h as f32 * 0.44) as i32,
-            Rgba([245, 247, 252, 255]),
+            TextBlockStyle {
+                font_px: 56.0,
+                x: None,
+                max_width: w as f32 * 0.84,
+                start_y: (h as f32 * 0.44) as i32,
+                color: Rgba([245, 247, 252, 255]),
+            },
         );
     }
     canvas
@@ -369,15 +588,17 @@ fn render_procedural_hero(
             260,
         );
     }
-    draw_left_wrapped_text(
+    draw_text_block(
         &mut canvas,
         font,
         title,
-        74.0,
-        140,
-        w as f32 * 0.54,
-        (h as f32 * 0.42) as i32,
-        Rgba([245, 247, 252, 240]),
+        TextBlockStyle {
+            font_px: 74.0,
+            x: Some(140),
+            max_width: w as f32 * 0.54,
+            start_y: (h as f32 * 0.42) as i32,
+            color: Rgba([245, 247, 252, 240]),
+        },
     );
     canvas
 }
@@ -399,25 +620,30 @@ fn render_procedural_logo(
     ]);
     if let Some(ic) = icon {
         overlay_icon_with_shadow(&mut canvas, ic, 96, i64::from(h / 2), 120);
-        draw_left_wrapped_text(
+        draw_text_block(
             &mut canvas,
             font,
             title,
-            42.0,
-            180,
-            (w - 200) as f32,
-            (h as f32 * 0.42) as i32,
-            text_color,
+            TextBlockStyle {
+                font_px: 42.0,
+                x: Some(180),
+                max_width: (w - 200) as f32,
+                start_y: (h as f32 * 0.42) as i32,
+                color: text_color,
+            },
         );
     } else {
-        draw_centered_wrapped_text(
+        draw_text_block(
             &mut canvas,
             font,
             title,
-            46.0,
-            w as f32 * 0.9,
-            (h as f32 * 0.44) as i32,
-            text_color,
+            TextBlockStyle {
+                font_px: 46.0,
+                x: None,
+                max_width: w as f32 * 0.9,
+                start_y: (h as f32 * 0.44) as i32,
+                color: text_color,
+            },
         );
     }
     canvas
@@ -441,14 +667,17 @@ fn render_icon_256(
         .unwrap_or('W')
         .to_uppercase()
         .to_string();
-    draw_centered_wrapped_text(
+    draw_text_block(
         &mut canvas,
         font,
         &initial,
-        120.0,
-        220.0,
-        82,
-        Rgba([255, 255, 255, 255]),
+        TextBlockStyle {
+            font_px: 120.0,
+            x: None,
+            max_width: 220.0,
+            start_y: 82,
+            color: Rgba([255, 255, 255, 255]),
+        },
     );
     canvas
 }
@@ -493,23 +722,24 @@ fn measure_line_width(scaled: &ab_glyph::PxScaleFont<&FontRef<'_>>, text: &str) 
     width
 }
 
-fn draw_centered_wrapped_text(
-    canvas: &mut RgbaImage,
-    font: &FontRef<'_>,
-    text: &str,
+struct TextBlockStyle {
     font_px: f32,
+    x: Option<i32>,
     max_width: f32,
     start_y: i32,
     color: Rgba<u8>,
-) {
-    let scale = PxScale::from(font_px);
+}
+
+fn draw_text_block(canvas: &mut RgbaImage, font: &FontRef<'_>, text: &str, style: TextBlockStyle) {
+    let scale = PxScale::from(style.font_px);
     let scaled = font.as_scaled(scale);
-    let lines = wrap_lines(font, text, scale, max_width);
-    let line_height = (font_px * 1.2) as i32;
+    let lines = wrap_lines(font, text, scale, style.max_width);
+    let line_height = (style.font_px * 1.2) as i32;
     for (idx, line) in lines.iter().enumerate() {
-        let w = measure_line_width(&scaled, line);
-        let x = ((canvas.width() as f32 - w) * 0.5) as i32;
-        let y = start_y + (idx as i32) * line_height;
+        let x = style.x.unwrap_or_else(|| {
+            ((canvas.width() as f32 - measure_line_width(&scaled, line)) * 0.5) as i32
+        });
+        let y = style.start_y + (idx as i32) * line_height;
         draw_text_line(
             canvas,
             font,
@@ -519,36 +749,7 @@ fn draw_centered_wrapped_text(
             y + 3,
             Rgba([0, 0, 0, 160]),
         );
-        draw_text_line(canvas, font, scale, line, x, y, color);
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_left_wrapped_text(
-    canvas: &mut RgbaImage,
-    font: &FontRef<'_>,
-    text: &str,
-    font_px: f32,
-    start_x: i32,
-    max_width: f32,
-    start_y: i32,
-    color: Rgba<u8>,
-) {
-    let scale = PxScale::from(font_px);
-    let lines = wrap_lines(font, text, scale, max_width);
-    let line_height = (font_px * 1.2) as i32;
-    for (idx, line) in lines.iter().enumerate() {
-        let y = start_y + (idx as i32) * line_height;
-        draw_text_line(
-            canvas,
-            font,
-            scale,
-            line,
-            start_x + 2,
-            y + 3,
-            Rgba([0, 0, 0, 160]),
-        );
-        draw_text_line(canvas, font, scale, line, start_x, y, color);
+        draw_text_line(canvas, font, scale, line, x, y, style.color);
     }
 }
 

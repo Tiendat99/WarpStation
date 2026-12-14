@@ -8,12 +8,13 @@ Specification derived from [PLAN.md §2.2](../PLAN.md#22-kiến-trúc-giao-thứ
    - mDNS TXT keys: `ver`, `uuid`, `name`, `ctrl`, `media`, `mac`, `busy` (`DiscoveredHost`).
    - Wake-on-LAN: 102-byte magic packet (`6 x 0xFF` + `16 x MAC`) targeting UDP port `9`.
 
-2. **Pairing (`PairingPinProof` / `warp-proto::pairing`):**
-   - 6-digit PIN (`PIN_TTL_SECS = 60`), SHA-256 X.509 DER certificate fingerprints (`CertFingerprint`), and HMAC-SHA256 proof binding `"warpstation-pair-v1" || client_nonce(16) || host_nonce(16) || client_fp(32) || host_fp(32)`.
+2. **Pairing (`PairingPinProof` / `QrPairingPayload` / `warp-proto::pairing`):**
+   - **Instant QR Pairing (`warpstation://pair/v1`):** Encodes `host_uuid`, `host_name`, multi-IP `addrs` (LAN + VPN), `control_port`, `hostFingerprintHex`, `mac`, `pairingToken` (`QR_TOKEN_TTL_SECS = 120`), and `ttl`.
+   - **Fallback 6-digit PIN (`PIN_TTL_SECS = 60`):** SHA-256 X.509 DER certificate fingerprints (`CertFingerprint`) and HMAC-SHA256 proof binding `"warpstation-pair-v1" || client_nonce(16) || host_nonce(16) || client_fp(32) || host_fp(32)` (shared between QR token and PIN secrets).
 
 3. **Control Channel (`TCP + TLS 1.3`, default port `48100`):**
    - Frame layout: `[u32 BE payload_len][UTF-8 JSON]` (`MAX_CONTROL_FRAME_BYTES = 4 MiB`).
-   - Tagged JSON (`"type"` discriminator, `snake_case`) covering `Hello` / `HelloAck`, `ListGames` / `GameLibrary`, `GetArtwork` / `ArtworkData`, `StartSession` (carrying `ClientDisplayProfile` and `FocusModeConfig`), `StartSessionAck` (delivering the 256-bit `aead_session_key_hex`), `StopSession`, `RequestIdr`, `Heartbeat` / `HeartbeatAck`, `ClipboardSync`, `HostTelemetry`, `RumbleEvent`, `SessionResumeCheck` / `SessionResumeAvailable`, and `Error`.
+   - Tagged JSON (`"type"` discriminator, `snake_case`) covering `Hello` / `HelloAck` (includes `host_version`), `ListGames` / `GameLibrary` (includes `art_sha256`), `GetArtwork` / `ArtworkData`, `StartSession` (carrying `ClientDisplayProfile` and `FocusModeConfig`), `StartSessionAck` (delivering the 256-bit `aead_session_key_hex`), `StopSession`, `RequestIdr`, `Heartbeat` / `HeartbeatAck`, `ClipboardSync`, `HostTelemetry`, `RumbleEvent`, `SessionResumeCheck` / `SessionResumeAvailable`, `CheckHostUpdate` / `TriggerHostUpdate` / `HostUpdateStatus` (`UpdatePhase`), and `Error`.
 
 4. **Media & Input Channel (`UDP + ChaCha20-Poly1305 AEAD`, default port `48101`):**
    - **16-byte Big-Endian UDP Header (also used as AEAD AAD):**

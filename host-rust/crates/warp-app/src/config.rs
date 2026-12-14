@@ -19,6 +19,7 @@ pub struct PortablePaths {
     pub backups_dir: PathBuf,
     pub cache_art_dir: PathBuf,
     pub drivers_dir: PathBuf,
+    pub updates_dir: PathBuf,
     pub logs_dir: PathBuf,
 }
 
@@ -47,6 +48,7 @@ impl PortablePaths {
             backups_dir: data_dir.join("backups"),
             cache_art_dir: data_dir.join("cache").join("art"),
             drivers_dir: data_dir.join("drivers"),
+            updates_dir: data_dir.join("updates"),
             logs_dir: data_dir.join("logs"),
             root_data_dir: data_dir,
         }
@@ -60,6 +62,7 @@ impl PortablePaths {
             &self.backups_dir,
             &self.cache_art_dir,
             &self.drivers_dir,
+            &self.updates_dir,
             &self.logs_dir,
         ] {
             std::fs::create_dir_all(dir)?;
@@ -79,12 +82,15 @@ pub enum UiLanguage {
 
 /// User overrides per discovered game (`PLAN.md §4.1`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct GameOverride {
     pub custom_name: Option<String>,
     pub launch_options: String,
     pub hidden: bool,
     pub disable_steam_input: bool,
     pub custom_cover: Option<PathBuf>,
+    pub sgdb_game_id: Option<u64>,
+    pub custom_art_locked: bool,
 }
 
 /// Persistent portable configuration saved to `./data/config.toml`.
@@ -99,6 +105,10 @@ pub struct HostConfig {
     pub control_port: u16,
     pub media_port: u16,
     pub default_bitrate_kbps: u32,
+    pub steamgriddb_api_key: Option<String>,
+    pub auto_fetch_artwork: bool,
+    pub update_repo: String,
+    pub auto_check_updates: bool,
     pub game_overrides: BTreeMap<String, GameOverride>,
 }
 
@@ -113,6 +123,10 @@ impl Default for HostConfig {
             control_port: warp_proto::DEFAULT_CONTROL_PORT,
             media_port: warp_proto::DEFAULT_MEDIA_PORT,
             default_bitrate_kbps: 30_000,
+            steamgriddb_api_key: None,
+            auto_fetch_artwork: true,
+            update_repo: "Tiendat99/WarpStation".to_string(),
+            auto_check_updates: true,
             game_overrides: BTreeMap::new(),
         }
     }

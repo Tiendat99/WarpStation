@@ -176,6 +176,33 @@ enum class ArtworkKind {
 }
 
 @Serializable
+enum class UpdatePhase {
+    @SerialName("idle")
+    Idle,
+
+    @SerialName("checking")
+    Checking,
+
+    @SerialName("downloading")
+    Downloading,
+
+    @SerialName("verifying")
+    Verifying,
+
+    @SerialName("applying")
+    Applying,
+
+    @SerialName("restarting")
+    Restarting,
+
+    @SerialName("up_to_date")
+    UpToDate,
+
+    @SerialName("failed")
+    Failed,
+}
+
+@Serializable
 sealed class ControlMessage {
     @Serializable
     @SerialName("hello")
@@ -199,6 +226,8 @@ sealed class ControlMessage {
         val hostUuid: String,
         @SerialName("focus_vdd_available")
         val focusVddAvailable: Boolean,
+        @SerialName("host_version")
+        val hostVersion: String = "",
     ) : ControlMessage()
 
     @Serializable
@@ -357,6 +386,33 @@ sealed class ControlMessage {
     ) : ControlMessage()
 
     @Serializable
+    @SerialName("check_host_update")
+    data object CheckHostUpdate : ControlMessage()
+
+    @Serializable
+    @SerialName("trigger_host_update")
+    data class TriggerHostUpdate(
+        @SerialName("target_version")
+        val targetVersion: String? = null,
+    ) : ControlMessage()
+
+    @Serializable
+    @SerialName("host_update_status")
+    data class HostUpdateStatus(
+        @SerialName("current_version")
+        val currentVersion: String,
+        @SerialName("latest_version")
+        val latestVersion: String? = null,
+        @SerialName("update_available")
+        val updateAvailable: Boolean,
+        val phase: UpdatePhase,
+        @SerialName("progress_pct")
+        val progressPct: Int,
+        val changelog: String? = null,
+        val error: String? = null,
+    ) : ControlMessage()
+
+    @Serializable
     @SerialName("error")
     data class Error(
         val code: String,
@@ -434,12 +490,35 @@ object PairingPinProof {
         require(pin.length == PIN_DIGITS && pin.all { it in '0'..'9' }) {
             "PIN must be 6 ASCII digits"
         }
+        return computeSecretProof(pin, clientNonce, hostNonce, clientCertFp, hostCertFp)
+    }
+
+    fun computeTokenProof(
+        secret: String,
+        clientNonce: ByteArray,
+        hostNonce: ByteArray,
+        clientCertFp: ByteArray,
+        hostCertFp: ByteArray,
+    ): ByteArray {
+        require(secret.length >= PIN_DIGITS && secret.all { it.isLetterOrDigit() }) {
+            "Pairing secret must be >= 6 ASCII alphanumeric chars"
+        }
+        return computeSecretProof(secret, clientNonce, hostNonce, clientCertFp, hostCertFp)
+    }
+
+    private fun computeSecretProof(
+        secret: String,
+        clientNonce: ByteArray,
+        hostNonce: ByteArray,
+        clientCertFp: ByteArray,
+        hostCertFp: ByteArray,
+    ): ByteArray {
         require(clientNonce.size == 16 && hostNonce.size == 16) { "Nonces must be 16 bytes" }
         require(clientCertFp.size == 32 && hostCertFp.size == 32) {
             "Cert fingerprints must be 32 bytes"
         }
         val mac = Mac.getInstance("HmacSHA256")
-        mac.init(SecretKeySpec(pin.toByteArray(Charsets.US_ASCII), "HmacSHA256"))
+        mac.init(SecretKeySpec(secret.toByteArray(Charsets.US_ASCII), "HmacSHA256"))
         mac.update("warpstation-pair-v1".toByteArray(Charsets.US_ASCII))
         mac.update(clientNonce)
         mac.update(hostNonce)
@@ -458,9 +537,26 @@ object PairingPinProof {
     ): Boolean {
         if (presentedProof.size != 32) return false
         val expected = computeProof(pin, clientNonce, hostNonce, clientCertFp, hostCertFp)
+        return constantTimeEquals32(expected, presentedProof)
+    }
+
+    fun verifyTokenProof(
+        secret: String,
+        clientNonce: ByteArray,
+        hostNonce: ByteArray,
+        clientCertFp: ByteArray,
+        hostCertFp: ByteArray,
+        presentedProof: ByteArray,
+    ): Boolean {
+        if (presentedProof.size != 32) return false
+        val expected = computeTokenProof(secret, clientNonce, hostNonce, clientCertFp, hostCertFp)
+        return constantTimeEquals32(expected, presentedProof)
+    }
+
+    private fun constantTimeEquals32(expected: ByteArray, presented: ByteArray): Boolean {
         var diff = 0
         for (i in 0 until 32) {
-            diff = diff or ((expected[i].toInt() xor presentedProof[i].toInt()) and 0xFF)
+            diff = diff or ((expected[i].toInt() xor presented[i].toInt()) and 0xFF)
         }
         return diff == 0
     }

@@ -5,8 +5,12 @@
 WarpStation ([github.com/Tiendat99/WarpStation](https://github.com/Tiendat99/WarpStation)) is engineered for LAN and private VPN (e.g., WireGuard / Tailscale) game streaming:
 
 - **Authenticated Encrypted Control Channel (TLS 1.3):**
-  - Ephemeral 6-digit PIN pairing (`60s` TTL) binds client & host nonces and TLS certificate SHA-256 fingerprints using HMAC-SHA256 (`warpstation-pair-v1`).
+  - Ephemeral QR pairing (`warpstation://pair/v1`, `120s` TTL 128-bit token) and 6-digit PIN fallback (`60s` TTL) bind client & host nonces and TLS certificate SHA-256 fingerprints using HMAC-SHA256 (`warpstation-pair-v1`).
   - Paired sessions pin the remote X.509 SHA-256 fingerprint in `./data/paired_clients.json` (Windows) and `ClientPrefsStore` (Android).
+- **Release & Self-Update Verification:**
+  - Windows (`updater.rs`) and Android (`GitHubReleaseUpdater.kt`) verify downloaded release artifacts against `SHA256SUMS.txt` before extraction or installation.
+  - Windows ZIP extraction uses `ZipFile::enclosed_name()` path traversal sanitization and skips `./data/` so local configs, certificates, and backups are never overwritten.
+  - Optional SteamGridDB API keys stay strictly local inside `./data/config.toml` and are only sent to `steamgriddb.com` over TLS.
 - **Encrypted Media & Input Channel (UDP AEAD):**
   - Every datagram (`VideoShard`, `AudioFrame`, `InputEvent`, `TelemetryFeedback`) is encrypted and authenticated with **ChaCha20-Poly1305** using a fresh per-session 256-bit key, directional nonces, and a 64-packet sliding-window anti-replay filter.
 - **Host Filesystem & OS Safety:**

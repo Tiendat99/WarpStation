@@ -16,6 +16,7 @@ opus-static-sys = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }
 windows-core = { workspace = true }
+zip = { workspace = true }
 warp-proto = { path = "../warp-proto" }
 warp-win = { path = "../warp-win" }
 warp-xinput-shim = { path = "../warp-xinput-shim" }

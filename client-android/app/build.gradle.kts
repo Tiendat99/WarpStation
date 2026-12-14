@@ -14,8 +14,8 @@ android {
         applicationId = "com.warpstation.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("WARP_VERSION_CODE")?.toIntOrNull()) ?: 1
-        versionName = System.getenv("WARP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.1.0"
+        versionCode = (System.getenv("WARP_VERSION_CODE")?.toIntOrNull()) ?: 2
+        versionName = System.getenv("WARP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
     }
 
     val keystorePath = System.getenv("WARP_KEYSTORE_PATH")
@@ -63,6 +63,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
@@ -81,6 +82,11 @@ dependencies {
     implementation(libs.androidx.ui.graphics)
     implementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
+    implementation(libs.androidx.camera.core)
+    implementation(libs.androidx.camera.camera2)
+    implementation(libs.androidx.camera.lifecycle)
+    implementation(libs.androidx.camera.view)
+    implementation(libs.zxing.core)
 
     testImplementation(libs.junit)
 }

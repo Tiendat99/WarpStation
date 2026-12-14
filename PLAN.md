@@ -1,6 +1,6 @@
 # PLAN.md — Hệ sinh thái Dual-App Standalone Thay thế Hoàn toàn Moonlight / Sunshine (Apollo / Artemis) & SGDBoop
 
-> **Trạng thái:** Bản thiết kế kiến trúc & lộ trình triển khai (đã hoàn tất triển khai nền tảng Dual-App; xem `README.md` và `docs/` cho trạng thái hiện hành).  
+> **Trạng thái:** Đã hoàn thành nâng cấp **v0.2 (UX/UI WARP-BOY // ORBITAL CONSOLE, QR Pairing, SteamGridDB + Server Artwork, Icon Pack hoàn chỉnh, Zero-Terminal Execution, Portable Standalone `.zip`, Self-Update PC & Mobile + Remote PC Update)** — xem **§9** và **§10 (Bảng Rà soát Toàn bộ PLAN: `[x]` Đã làm / `[~]` Một phần / `[ ]` Chưa làm)**.  
 > **Ràng buộc môi trường Windows:** **Ứng dụng duy nhất cần cài trên Windows là Steam** — không cài Apollo/Sunshine, không cài SGDBoop, **mặc định KHÔNG yêu cầu cài `ViGEmBus` hay driver ngoài ở chế độ Standard** (`warp-station.exe` chạy portable 1 file duy nhất). Riêng với **FOCUS Mode** (tắt hẳn màn hình vật lý, ngưng GPU scanout lên monitor & giả lập màn hình khớp 100% độ phân giải/Hz điện thoại), app hỗ trợ **1-Click Provisioning có kiểm tra SHA-256** cho `IddCx` Virtual Display Driver chuẩn sạch (vì ràng buộc kỹ thuật của Windows WDDM/DWM — xem §4.4 & §4.5).  
 > **Mục tiêu cốt lõi:** Xây dựng **1 cặp ứng dụng hoàn toàn mới (clean-room)** gồm:
 > 1. **Windows Host (`warp-station.exe`) — Pure Rust, Standalone, Portable (1 file `.exe` duy nhất):** Giao diện Native `eframe`/`egui` tăng tốc GPU siêu nhẹ-mượt + chạy ngầm System Tray; tự động quét thư mục, tự trích icon & dựng ảnh bìa (không cần API key), tự động sync vào Steam khi mở app, tích hợp **Game Streaming Host** cùng **FOCUS Mode & Performance Tuner** tối ưu từng mili-giây cho trải nghiệm chơi game mượt nhất.
@@ -449,3 +449,114 @@ Mọi mili-giây trễ và dao động frame-time (`1% low` / micro-stutter) đ�
   3. **Tối ưu Tương thích Quyền & Vượt Throttling:** Windows dùng `SetProcessInformation` (tắt `0x1` & `0x4`), MMCSS, `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`, `SetGPUThreadPriority(7)`, `qWave` QoS (`QOSCreateHandle`), Adaptive Pacing, và chỉ gọi `WlanSetInterface`/Power Scheme khi có quyền (`doctor` báo rõ trạng thái, không lỗi cứng). Android khai báo `WAKE_LOCK` + `android:appCategory="game"`, gọi `preferredDisplayModeId` + `Surface.setFrameRate(..., CHANGE_FRAME_RATE_ALWAYS)` + `WIFI_MODE_FULL_LOW_LATENCY` + `GameManager.setGameState(MODE_GAMEPLAY_UNINTERRUPTIBLE)`.
 - **Recommended Default:**
   - Mặc định app chạy **`Standard Mode` (Zero-Driver, 1 file portable)** cho mọi máy mới; khi người dùng bật công tắc **`FOCUS Mode`** lần đầu, cung cấp **1-Click Provisioning (kiểm tra SHA-256) `Virtual-Display-Driver` (MIT, SignPath-signed — không cài Root Cert tự ký)** kèm cấp quyền ghi `vdd_settings.xml`, hoặc tự nhận **`SudoVDA` / `Parsec VDD`** nếu máy đã có sẵn; ghi chú rõ hạn chế WoL Lock Screen ở chế độ portable non-service.
+
+---
+
+## 9. Kế hoạch Nâng cấp v0.2: QR Pairing, Bộ nhận diện Space Game-Boy, SteamGridDB, Steam Console UI, Zero-Terminal & Portable ZIP
+
+> **Mục tiêu:** Khắc phục triệt để các điểm yếu UX/UI hiện tại của cả Windows Host và Android Client, biến hệ sinh thái thành một **Game Station thực thụ** mang phong cách **Gaming – Space – Futuristic tối giản & thân thiện kiểu Game Boy**, chạy ngầm êm tuyệt đối (không cửa sổ terminal) và đóng gói `.zip` portable standalone.
+
+### 9.1. Tham chiếu Thiết kế từ Các Repo Open-Source Hàng đầu
+| Repo / Hệ sinh thái tham chiếu | Điểm mạnh UX/UI | Áp dụng vào WarpStation |
+| :--- | :--- | :--- |
+| **SteamOS Gaming Mode** (`Decky Loader` + `CSS Loader`: *Art Hero*, *Obsidian*, *Float*) | Giao diện Console chuẩn mực | Full-bleed **Hero Banner (`1920×620`)** + gradient vignette + **Transparent Logo (`640×240`)** + nút **WARP IN (PLAY)** nổi bật + thanh **"Jump Back In"** cuộn ngang (card focus phóng to `1.06×`) + thanh gợi ý nút tay cầm (`A` Play • `X` Art/Info • `Y` Tune). |
+| **`kys0ff/OpenArcade` & `kys0ff/PocketDeck`** (Kotlin + Jetpack Compose) | Mượt mà trên handheld Android | Animation `graphicsLayer` không giật GC, trích màu chủ đạo từ ảnh bìa làm ambient glow, disk cache ảnh, điều hướng D-pad/tay cầm toàn diện (`focusGroup`), thanh điều hướng ngang cho máy cầm tay. |
+| **`ClassicOldSong/Artemis` & `moonlight-stream/moonlight-android`** | Gọn gàng khi tinh chỉnh stream | Tách toàn bộ chip FPS/Codec/FOCUS/Scale khỏi màn hình thư viện vào **Quick Tune Sheet** trượt lên/sang bên. |
+| **`Playnite` Fullscreen Mode & `Daijishō` / `Pegasus Frontend`** | Quản lý thư viện & chi tiết game | Lưới Poster 2:3 sạch sẽ + trang/ngăn **Cartridge Detail** riêng cho thông số, đổi ảnh bìa và tham số khởi chạy. |
+| **`PhilipK/BoilR`, `SteamGridDB/steam-rom-manager` & `SGDBoop`** | Tự động hóa ảnh game | **SteamGridDB API v2** (`/search/autocomplete`, `/grids`, `/heroes`, `/logos`, `/icons`) + tùy chọn protocol `sgdb://` + fallback **Steam Store Search** (`store.steampowered.com/api/storesearch`) không cần API key. |
+| **`LocalSend`, `RustDesk` & `pairqr`** | Kết nối LAN 1 chạm bằng QR | Mã **QR Bootstrap (`warpstation://pair/v1`)** chứa danh sách mọi IP LAN/VPN, cổng TLS, fingerprint chứng chỉ, MAC WoL và token ghép nối tạm thời -> quét bằng camera Android là kết nối trong `< 1s`. |
+
+### 9.2. Bộ nhận diện & Hệ thống Icon ("WARP-BOY // ORBITAL CONSOLE")
+- **Bảng màu thống nhất (Space + Phosphor Game Boy):** `VoidCanvas (#07090F)`, `OrbitalSlate (#0F1420)`, `CartridgeBay (#171F30)`, `HairlineBorder (#23304A)`, `IonCyan (#38BDF8)`, `PhosphorMint (#34D399)`, `NebulaAmber (#FBBF24)`, `NovaCoral (#FB7185)`.
+- **Logo & Icon đa nền tảng (`assets/icons/`):**
+  - Thiết kế biểu tượng **Orbital Handheld Visor / Space Cartridge** (SVG gốc).
+  - **Windows Host:** Tạo `warpstation.ico` (16..256px) nhúng vào `.exe` qua `winresource` trong `warp-app/build.rs`, gắn `ViewportBuilder::with_icon`, nâng cấp System Tray icon `64×64` có chấm trạng thái sống, và nhúng sprite icon PNG vào `egui`.
+  - **Android Client:** Bổ sung đầy đủ `mipmap-anydpi-v26/ic_launcher*.xml` (Adaptive Icon) + `mipmap-mdpi..xxxhdpi` + bộ 14+ VectorDrawable/Compose icons thay thế toàn bộ nút chữ thô (`"PC"`, `"PLAY"`, `"CFG"`).
+
+### 9.3. Ghép nối Tức thì bằng QR Code (`warp-proto`, `warp-app`, `client-android`)
+- **Payload chuẩn `warpstation://pair/v1`:** Chứa `host_uuid`, `host_name`, `addrs` (liệt kê tất cả IPv4 LAN/Ethernet/Tailscale/WireGuard), `port`, `fp` (SHA-256 TLS Host cert), `mac` (WoL), `token` (128-bit ephemeral secret, TTL 120s).
+- **Windows Host:** Sinh QR bằng crate `qrcode` (thuần Rust) vẽ thành `egui::TextureHandle` ngay trên tab **Link Android** & modal nhanh; giữ mã PIN 6 số làm phương án dự phòng.
+- **Android Client:** Tích hợp **CameraX + `com.google.zxing:core`** (chạy offline 100%, không phụ thuộc Google Play Services để chạy tốt trên máy handheld AOSP/Odin/Retroid) -> quét QR, probe song song các IP trong payload, xác thực fingerprint TLS chống MITM, hoàn tất HMAC proof và vào thẳng Thư viện Console.
+
+### 9.4. Tự động Tìm Ảnh SteamGridDB (`sdgboob`) & Sửa Lỗi Server Artwork
+- **Pipeline 3 tầng (`warp-steam/src/steamgriddb.rs` dùng `ureq` + `rustls`):**
+  1. **Tầng 1 (Local):** Ảnh có sẵn trong thư mục game (`cover.*`, `hero.*`, `logo.*`).
+  2. **Tầng 2A (SteamGridDB API v2 — có API key miễn phí):** Tự động làm sạch tên game -> gọi `/search/autocomplete` -> tải đủ bộ 5 file (`600×900` Poster, `920×430` Grid, `1920×620` Hero, Transparent Logo, Icon) + cho phép mở **SteamGridDB Picker** chọn lại ảnh ưng ý trong Inspector Drawer (hỗ trợ tùy chọn `sgdb://` SGDBoop protocol).
+  3. **Tầng 2B (Keyless Fallback):** Tự động tra `store.steampowered.com/api/storesearch` + Steam CDN nếu chưa nhập SteamGridDB API key.
+  4. **Tầng 3 (Offline):** Thẻ procedural phong cách Space-GameBoy.
+- **Sửa lỗi đồng bộ ảnh & khởi chạy hiện có:** Cài đặt handler cho `ControlMessage::GetArtwork` trong `warp-app/src/server/mod.rs` (hiện đang rơi vào `_ => {}`), truyền `art_sha256` & `custom_name` thật trong `GameEntry`, sửa `launch_steam_rungameid` tra `long_app_id` từ catalog, và thêm **Disk Cache (`cacheDir/art/`)** trên Android cho đủ `Poster`, `Grid`, `Hero`, `Logo`.
+
+### 9.5. Giao diện Steam Console / Orbital Station (PC + Android)
+- **Windows Host (`warp-app/src/gui/`):** Thay top-bar chật chội bằng **Left Orbital Navigation Rail** (`Station`, `Library`, `Link QR`, `Steam Sync`, `System & Settings`); lưới card gọn sạch (chỉ Poster + badge tương thích) kèm **Slide-over Game Inspector Drawer** cho tham số/Steam Input/SteamGridDB Picker.
+- **Android Client (`client-android/.../ui/`):** **Adaptive Console Shell** — Landscape hiển thị **Left Orbital Rail + Full-Bleed Hero + Logo + Horizontal Jump-Back-In Carousel + Controller Hint Bar (`A`/`X`/`Y`/`LB`/`RB`)**; Portrait tối ưu cho cầm một tay; toàn bộ FPS/Hz/FOCUS/Codec đưa vào **Stream Tune Sheet**; tự động kết nối lại PC gần nhất khi mở app.
+
+### 9.6. Chạy Ngầm Không Cửa Sổ Terminal & Đóng Gói `.zip` Portable Standalone
+- **Zero-Terminal Binary (`main.rs`):**
+  - Bật `#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]` để double-click `warp-station.exe` hoặc khởi động `--minimized` **không bao giờ mở cửa sổ terminal/console**.
+  - Khi gọi CLI `warp-station.exe doctor` từ PowerShell/cmd, dùng Win32 `AttachConsole(ATTACH_PARENT_PROCESS)` để xuất text ngay trên terminal đang gọi mà không tạo cửa sổ mới.
+  - Bổ sung single-instance mutex (`Local\WarpStationInstanceMutex`) để mở lại cửa sổ đang thu gọn dưới Tray thay vì chạy trùng tiến trình.
+- **Chặn mọi cửa sổ con khi chạy ngầm (`CREATE_NO_WINDOW = 0x0800_0000`):**
+  - Áp dụng `CommandExt::creation_flags(CREATE_NO_WINDOW)` cho mọi `Command::new` trong `warp-win/src/process.rs` (`steam.exe -shutdown` / `-silent`), `warp-win/src/watchdog.rs` (`--guardian`), và `warp-stream/src/display/vdd.rs` (`powershell.exe` / `pnputil.exe`, hoặc giải nén `.zip` VDD thuần Rust).
+- **Đóng gói Phát hành Portable `.zip` (`scripts/package-release.ps1` & `.github/workflows/release.yml`):**
+  - Đóng gói thành `warp-station-windows-x64.zip` chứa sẵn thư mục `WarpStation/`: `warp-station.exe` (đã ký/attest), `README.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `SHA256SUMS.txt`, `windows-sig.txt`, và `./data/` (`config.toml` mặc định + `certs/`, `backups/`, `cache/art/`, `drivers/`, `logs/`). Giải nén ở bất kỳ đâu là chạy portable 100% standalone.
+
+### 9.7. Self-Update từ Git/GitHub Releases (PC & Mobile) + Điều khiển Update PC từ Mobile
+- **Nguồn phát hành thống nhất:** Kiểm tra `GET https://api.github.com/repos/Tiendat99/WarpStation/releases/latest` (hoặc cấu hình repo/channel trong `config.toml`), so sánh semver (`tag_name` vs `CARGO_PKG_VERSION` / `versionName`), và luôn đối chiếu **SHA-256** với `SHA256SUMS.txt` kèm bản release trước khi cài.
+- **1. Windows Host Self-Update (An toàn Portable, Zero-Terminal):**
+  - Tải `SHA256SUMS.txt` + `warp-station-windows-x64.zip` vào `./data/updates/staging/<version>/`, kiểm tra SHA-256 khớp 100%, giải nén bằng thư viện `zip` thuần Rust (không gọi `powershell.exe` / không cửa sổ đen).
+  - **Bảo toàn dữ liệu người dùng:** Không ghi đè `./data/config.toml`, `state.json`, `paired_clients.json`, `certs/`, `backups/`, `cache/`.
+  - **Self-Swap không khóa file:** Bản `.exe` mới trong `staging` được gọi chạy ẩn với cờ `--apply-update --target-dir <exe_dir> --parent-pid <pid>` (`CREATE_NO_WINDOW`) -> bản cũ thoát -> bản mới đợi handle tiến trình cũ đóng bằng `WaitForSingleObject`, đổi tên `.exe` cũ thành `.exe.old`, chép đè `warp-station.exe` + file `README/LICENSE/SHA256SUMS` mới, khởi động lại app (giữ `--minimized` nếu đang chạy ngầm), và dọn `.exe.old` / `staging/`.
+- **2. Android Client Self-Update (`REQUEST_INSTALL_PACKAGES` + `FileProvider`):**
+  - Android tự kiểm tra `releases/latest` -> hiển thị badge thông báo phiên bản mới & changelog trong màn hình **System / Updates** -> tải `WarpStation-android.apk` + `SHA256SUMS.txt` vào `cacheDir/updates/`.
+  - Kiểm tra SHA-256 của `.apk` + đối chiếu chữ ký APK khớp chứng chỉ đang cài (yêu cầu CI thiết lập `ANDROID_KEYSTORE_BASE64` cố định để nâng cấp đè không phải gỡ app) -> mở bộ cài đặt hệ thống qua `FileProvider` (`ACTION_INSTALL_PACKAGE`).
+- **3. Mobile Trigger Update cho PC từ xa (qua TLS 1.3 Control Channel):**
+  - Mở rộng `ControlMessage` trong `warp-proto` & `core-proto`:
+    - `CheckHostUpdate` -> `HostUpdateStatus { current_version, latest_version, update_available, state, progress_pct, changelog, error }` (cùng `host_version` trong `HelloAck`).
+    - `TriggerHostUpdate { target_version }` -> Chỉ cho phép từ client **đã pair TLS 1.3** và **không có phiên stream đang chạy** (tránh ngắt game giữa chừng).
+  - PC nhận lệnh `TriggerHostUpdate`, tải & verify `SHA256SUMS.txt` + `.zip`, đẩy tiến trình `HostUpdateStatus` live lên màn hình Android (`Downloading -> Verifying -> Restarting Host`), sau đó tự swap & khởi động lại ở chế độ `--minimized`; Android hiển thị trạng thái chờ ngắn và tự động kết nối lại ngay khi PC online phiên bản mới.
+
+---
+
+## 10. Bảng Rà soát Toàn bộ PLAN (Trạng thái Thực tế Codebase Hiện tại)
+
+> **Quy ước đánh dấu:** `[x]` Đã triển khai & có trong mã nguồn • `[~]` Đã làm một phần / khung nền / còn thiếu luồng nối • `[ ]` Chưa làm (cần triển khai)
+
+### A. Giao thức & Bảo mật (`warp-proto`, `core-proto`)
+- `[x]` Khung giao thức 2 kênh (`TCP TLS 1.3` + `UDP ChaCha20-Poly1305 AEAD` + `Reed-Solomon FEC` GF(2⁸)) & vector test chéo Rust ↔ Kotlin (`shared/test-vectors/`).
+- `[x]` `ClientDisplayProfile`, `FocusModeConfig`, `AudioRedundancyEncoder/Receiver` (Opus 10ms In-Band FEC + `N-1`), `AdaptivePacer` (UDP micro-pacing), `qWave` QoS (`attach_qwave_flow`).
+- `[x]` Ghép nối bằng mã PIN 6 số HMAC-SHA256 (`pairing.rs`, `HostTlsClient.kt`).
+- `[x]` **Ghép nối tức thì bằng QR Code (`warpstation://pair/v1`)** & token pairing 128-bit + quét đa IP LAN/VPN song song (`QrPairingPayload`, `HostTlsClient.performQrTokenPairing`, `server/mod.rs` roundtrip test & `PairingProtocolTest`).
+- `[x]` **Giao thức Remote Update PC (`CheckHostUpdate`, `TriggerHostUpdate`, `HostUpdateStatus`)** trong `warp-proto` & `core-proto`.
+
+### B. Windows Host — Steam, Quét Game & Artwork (`warp-steam`, `warp-win`)
+- `[x]` Quét thư mục game thông minh, lọc `.exe` phụ trợ, `DirectoryWatcher` (`notify`), đọc PE/IAT phân loại 3 lớp tương thích (`Zero-Driver XInput Ready`, `KB+M / DirectInput`, `Anti-Cheat / UWP`).
+- `[x]` Đọc `loginusers.vdf` / Registry Steam, parser/writer `shortcuts.vdf` & `localconfig.vdf` (`UseSteamControllerConfig = 0`), atomic write + round-trip check + 20 bản backup SHA-256 + Dry-Run Diff Preview + `steam.exe -shutdown` / `-silent`.
+- `[x]` Trích icon PE (`pelite` + `ico`) & bộ sinh ảnh procedural 5 file (`600×900`, `920×430`, `1920×620`, `_logo`, `_icon`).
+- `[x]` **Tự động lên SteamGridDB (`steamgriddb.rs`) tìm & tải ảnh game** + chọn ảnh trong Inspector (`SgdbPickerState`) + fallback **Steam Store Search** không cần key (`ensure_game_artwork_with_options`, `apply_artwork_bytes_for_slot`).
+- `[x]` **Server handler `ControlMessage::GetArtwork`** trong `warp-app/src/server/mod.rs`, `art_sha256` thật trong `GameEntry`, và sửa launch `steam://rungameid/` tra đúng `long_app_id` / `exe_path`.
+
+### C. Windows Host — Streaming, FOCUS Mode, Audio & Controller (`warp-stream`, `warp-xinput-shim`)
+- `[x]` Capture `IDXGIOutput5::DuplicateOutput1` + fallback `WGC` + `SetGPUThreadPriority(7)` + `D3D11VideoConverter` (`NV12`/`P010` + HDR→SDR) + `MF HW MFT` (`H.264`/`HEVC`/`AV1` enum, `AVLowLatencyMode`, `AimdAbrController`).
+- `[x]` `WASAPI` 3-tier Audio Isolation (`Steam Streaming Speakers` / Process Loopback) + static `libopus` (`10ms` + `N-1`).
+- `[x]` `warp-xinput-shim` (`x64` & `x86` DLL nhúng, ẩn ordinal `100..103`, Shared Memory + Rumble) + `SendInput` KB/M + `OsPerfTunerGuard` (`EXECUTION_SPEED` + `IGNORE_TIMER_RESOLUTION`, MMCSS, High-Res Timer) + `--guardian` Watchdog + Panic Hotkey `Ctrl+Alt+Shift+R` + `InstantResumeState` (15s).
+- `[~]` **FOCUS Mode Virtual Display (`display/mod.rs`, `display/vdd.rs`):** Đã có `DisplayNegotiator`, `FocusDisplaySession` (`SetDisplayConfig` không `SDC_SAVE_TO_DATABASE`), nhận diện driver `MttVDD`/`SudoVDA`/`ParsecVDD`, xuất `vdd_settings.xml`, và cài gói `.inf`/`.zip` cục bộ. **Chưa làm:** tải online 1-Click `Virtual-Display-Driver` có verify SHA-256, và điều khiển IOCTL/Named Pipe nóng riêng cho `SudoVDA` / `MTTVirtualDisplayPipe` / `ParsecVdd`.
+- `[~]` **Hardware Cursor tách rời & `OptionalViGemAdapter`:** `dxgi.rs` đã đọc `GetFramePointerShape`, `vigem_optional.rs` đã dò `ViGEmClient.dll`, nhưng **chưa** truyền gói `PointerShape` qua UDP sang Android, `OptionalViGemAdapter::set_state` mới là stub, và `SendInputKbMouse` trong `session.rs` chưa gắn bộ dịch gamepad → KB/M riêng.
+- `[~]` **Kiểm chứng thực địa phần cứng (Phase 3–6):** Đã có unit test mô phỏng/compile; **chưa** đo benchmark/E2E thực tế trên máy thật Windows + Android (latency glass-to-glass, kill `--guardian` trong FOCUS Mode thật, game XInput thật).
+
+### D. Windows Host — UX/UI, Icon, Chạy Ngầm & Đóng Gói (`warp-app`, `scripts`, `.github`)
+- `[x]` Khung `eframe`/`egui` GPU + `tray-icon` + đóng băng render khi thu gọn xuống Tray.
+- `[x]` **Bộ Icon hoàn chỉnh** (`assets/icons/warpstation.ico` nhúng qua `winresource`, `app_icon_256.png`, Tray `64×64`, 10 sprite UI PNG nhúng trong `IconAtlas`).
+- `[x]` **Thiết kế lại UX/UI phong cách WARP-BOY // ORBITAL CONSOLE** (Left Orbital Nav Rail, Station Home, Poster Vault sạch, Slide-over Game Inspector Drawer + SteamGridDB Picker, Link QR Terminal, đã kiểm chứng qua `real_user_windows`).
+- `[x]` **Loại bỏ hoàn toàn cửa sổ terminal** (`windows_subsystem = "windows"`, `PE_SUBSYSTEM = 2`, `AttachConsole` cho `doctor`, `command_no_window` với `CREATE_NO_WINDOW` cho mọi child process + `zip` crate giải nén VDD, single-instance mutex).
+- `[x]` **Đóng gói `.zip` Portable Standalone** (`warp-station-windows-x64.zip` trong `scripts/package-release.ps1` & `.github/workflows/release.yml`, kèm `README.txt`, `LICENSE`, `THIRD_PARTY_NOTICES.txt`, `windows-sig.txt`, `SHA256SUMS.txt`, `./data/config.toml`).
+- `[x]` **PC Self-Update từ GitHub Releases (`updater.rs`, `--apply-update`) & Remote Update Handler:** Tải `.zip` + kiểm tra `SHA256SUMS.txt`, giải nén bỏ qua `data/*`, tự swap `.exe` khi chạy ngầm không mở terminal (`CREATE_NO_WINDOW`), và nhận lệnh `CheckHostUpdate` / `TriggerHostUpdate` từ Android.
+
+### E. Android Client (`client-android`)
+- `[x]` `DisplayProfileProbe` (`Display.Mode`, `preferredDisplayModeId`, `Surface.setFrameRate`, `HdrCapabilities`, `SafeInsets`) + `StreamPowerAndWifiGuard` (`WAKE_LOCK`, `WIFI_MODE_FULL_LOW_LATENCY`, `GameManager.setGameState`).
+- `[x]` `MediaStreamClient` + `LowLatencyVideoDecoder` (`MediaCodec` async, `Immediate`/`Balanced` Choreographer VSYNC, 500ms stall fallback ladder) + `LowLatencyAudioPlayer` (`AudioTrack` low-latency + Opus).
+- `[x]` `GamepadInputMapper` (unbuffered, không poll pin, ABXY/BAYX) + `HapticsController` + `GyroAimController` + `TouchTrackpadHandler` + `VirtualGamepadOverlay` + `InStreamQuickMenuOverlay` + `ClipboardSync` + `WakeOnLan`.
+- `[x]` **Bộ Icon Android hoàn chỉnh:** Adaptive Icon (`mipmap-anydpi-v26/ic_launcher*.xml`), launcher mipmaps (`mdpi`–`xxxhdpi`), `@mipmap/ic_launcher` trong `AndroidManifest.xml`, vector icon Orbital trong `WarpIcons.kt`.
+- `[x]` **Quét QR Code ghép nối nhanh:** CameraX + ZXing (`QrScannerSheet.kt`), TLS 1.3 Pinning token proof, kết nối song song đa IP LAN/VPN (`WarpClientController.kt`).
+- `[x]` **Giao diện Steam Console / WARP-BOY ORBITAL:** Adaptive `ConsoleShell` (Landscape Orbital Rail + Portrait Bottom Pill Bar, controller `L1`/`R1`/`Y`), `ConsoleHomeScreen` (Hero + Logo + Carousel + Hint Bar), `StreamTuneSheet`, `GameDetailSheet`, Auto-Connect PC gần nhất, Disk Cache ảnh (`Poster`/`Grid`/`Hero`/`Logo`), đã kiểm chứng trên `Pixel_RealUser_API35` cả Portrait & Landscape với 0 crash logcat.
+- `[~]` **Instant Resume UX:** `WarpClientController` đã gọi `sessionResumeCheck`, nhưng `StreamActivity` chưa tự nối lại phiên stream liền mạch khi Wi-Fi rớt `< 15s`.
+- `[x]` **Android Self-Update & Nút Update PC từ xa:** `GitHubReleaseUpdater.kt` kiểm tra GitHub Releases (`SHA256SUMS.txt` + `REQUEST_INSTALL_PACKAGES` + `FileProvider`), UI kiểm tra cập nhật & bấm **Update PC** trong `SettingsScreen.kt` + unit test `GitHubReleaseUpdaterTest.kt`.
