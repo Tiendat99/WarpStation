@@ -31,7 +31,7 @@ opus-static-sys = "1.5"
 pelite = "0.10"
 qrcode = { version = "0.14", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
-rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
+rcgen = { version = "0.14", default-features = false, features = ["crypto", "pem", "ring"] }
 reed-solomon-erasure = "6.0"
 rfd = "0.15"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
