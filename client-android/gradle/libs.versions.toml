@@ -11,7 +11,7 @@ activityCompose = "1.9.3"
 composeBom = "2024.12.01"
 kotlinxSerializationJson = "1.7.3"
 camerax = "1.4.1"
-zxing = "3.5.3"
+zxing = "3.5.4"
 junit = "4.13.2"
 
 [libraries]
