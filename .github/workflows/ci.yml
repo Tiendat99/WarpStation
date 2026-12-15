@@ -39,7 +39,7 @@ jobs:
         run: .\host-rust\target\release\warp-station.exe --help
 
       - name: Upload Windows Host CI artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: warp-station-windows-x64
           path: host-rust/target/release/warp-station.exe
@@ -67,7 +67,7 @@ jobs:
           ./gradlew :core-proto:test testDebugUnitTest lintDebug assembleDebug --no-daemon
 
       - name: Upload Android Debug APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: WarpStation-android-debug
           path: client-android/app/build/outputs/apk/debug/app-debug.apk
