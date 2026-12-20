@@ -3,26 +3,58 @@ package com.warpstation.app.network
 import android.content.Context
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Build
+import com.warpstation.proto.ProtoConstants
 import com.warpstation.proto.discovery.DiscoveredHost
+import com.warpstation.proto.discovery.LAN_DISCOVERY_PROBE_MAGIC
+import com.warpstation.proto.discovery.LanDiscoveryBeacon
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.Inet4Address
+import java.net.InetAddress
+import java.net.NetworkInterface
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.serialization.json.Json
 
 /**
- * Discovers Windows WarpStation hosts over LAN via Android `NsdManager` (`_warpstation._udp.`).
+ * Discovers Windows WarpStation hosts over LAN via both Android `NsdManager` (`_warpstation._udp.`)
+ * and instant UDP LAN broadcast probe (`48102`), so hosts appear in <1s without Bonjour installed.
  */
 class MdnsDiscoveryManager(context: Context) {
-    private val nsdManager = context.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val appContext = context.applicationContext
+    private val nsdManager = appContext.getSystemService(Context.NSD_SERVICE) as? NsdManager
+    private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val _hosts = MutableStateFlow<List<DiscoveredHost>>(emptyList())
     val hosts: StateFlow<List<DiscoveredHost>> = _hosts.asStateFlow()
 
-    private val discoveredByKey = LinkedHashMap<String, DiscoveredHost>()
+    private val discoveredByUuid = LinkedHashMap<String, DiscoveredHost>()
     private var discoveryListener: NsdManager.DiscoveryListener? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var udpProbeJob: Job? = null
+    private val json = Json { ignoreUnknownKeys = true }
 
     fun start() {
+        startUdpLanProbe()
         val mgr = nsdManager ?: return
         if (discoveryListener != null) return
+
+        runCatching {
+            multicastLock = wifiManager?.createMulticastLock("warpstation_mdns")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        }
 
         val listener = object : NsdManager.DiscoveryListener {
             override fun onDiscoveryStarted(serviceType: String) = Unit
@@ -32,16 +64,21 @@ class MdnsDiscoveryManager(context: Context) {
             }
 
             override fun onServiceLost(serviceInfo: NsdServiceInfo) {
-                synchronized(discoveredByKey) {
-                    discoveredByKey.remove(serviceInfo.serviceName)
-                    _hosts.value = discoveredByKey.values.toList()
+                synchronized(discoveredByUuid) {
+                    val toRemove = discoveredByUuid.entries
+                        .firstOrNull { it.value.hostName == serviceInfo.serviceName || it.key == serviceInfo.serviceName }
+                        ?.key
+                    if (toRemove != null) {
+                        discoveredByUuid.remove(toRemove)
+                        _hosts.value = discoveredByUuid.values.toList()
+                    }
                 }
             }
 
             override fun onDiscoveryStopped(serviceType: String) = Unit
 
             override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                stop()
+                stopNsdOnly()
             }
 
             override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) = Unit
@@ -50,6 +87,80 @@ class MdnsDiscoveryManager(context: Context) {
         discoveryListener = listener
         runCatching {
             mgr.discoverServices(NSD_SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+        }
+    }
+
+    fun probeNow() {
+        scope.launch {
+            sendUdpBroadcastProbeOnce()
+        }
+    }
+
+    private fun startUdpLanProbe() {
+        if (udpProbeJob?.isActive == true) return
+        udpProbeJob = scope.launch {
+            while (isActive) {
+                sendUdpBroadcastProbeOnce()
+                delay(2500)
+            }
+        }
+    }
+
+    private fun sendUdpBroadcastProbeOnce() {
+        runCatching {
+            DatagramSocket().use { sock ->
+                sock.broadcast = true
+                sock.soTimeout = 600
+                val payload = LAN_DISCOVERY_PROBE_MAGIC.toByteArray(Charsets.UTF_8)
+                val targets = collectBroadcastTargets()
+                for (addr in targets) {
+                    runCatching {
+                        sock.send(DatagramPacket(payload, payload.size, addr, ProtoConstants.DEFAULT_DISCOVERY_PORT))
+                    }
+                }
+                val buf = ByteArray(2048)
+                val deadline = System.currentTimeMillis() + 550
+                while (System.currentTimeMillis() < deadline) {
+                    val pkt = DatagramPacket(buf, buf.size)
+                    try {
+                        sock.receive(pkt)
+                    } catch (_: Exception) {
+                        break
+                    }
+                    val text = String(pkt.data, pkt.offset, pkt.length, Charsets.UTF_8)
+                    val beacon = runCatching { json.decodeFromString<LanDiscoveryBeacon>(text) }.getOrNull()
+                        ?: continue
+                    val senderIp = pkt.address?.hostAddress
+                    val host = beacon.toDiscoveredHost(senderIp)
+                    upsertDiscovered(host)
+                }
+            }
+        }
+    }
+
+    private fun collectBroadcastTargets(): List<InetAddress> {
+        val out = LinkedHashSet<InetAddress>()
+        runCatching { out.add(InetAddress.getByName("255.255.255.255")) }
+        runCatching {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            while (ifaces.hasMoreElements()) {
+                val nif = ifaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                for (ia in nif.interfaceAddresses) {
+                    val addr = ia.address
+                    if (addr is Inet4Address) {
+                        ia.broadcast?.let { out.add(it) }
+                    }
+                }
+            }
+        }
+        return out.toList()
+    }
+
+    private fun upsertDiscovered(host: DiscoveredHost) {
+        synchronized(discoveredByUuid) {
+            discoveredByUuid[host.hostUuid] = host
+            _hosts.value = discoveredByUuid.values.toList()
         }
     }
 
@@ -86,20 +197,29 @@ class MdnsDiscoveryManager(context: Context) {
                         }
                     }.getOrNull() ?: return
 
-                    synchronized(discoveredByKey) {
-                        discoveredByKey[resolved.serviceName] = parsed
-                        _hosts.value = discoveredByKey.values.toList()
-                    }
+                    upsertDiscovered(parsed)
                 }
             },
         )
     }
 
-    fun stop() {
+    private fun stopNsdOnly() {
         val mgr = nsdManager ?: return
         val listener = discoveryListener ?: return
         discoveryListener = null
         runCatching { mgr.stopServiceDiscovery(listener) }
+    }
+
+    fun stop() {
+        udpProbeJob?.cancel()
+        udpProbeJob = null
+        stopNsdOnly()
+        runCatching {
+            if (multicastLock?.isHeld == true) {
+                multicastLock?.release()
+            }
+        }
+        multicastLock = null
     }
 
     companion object {

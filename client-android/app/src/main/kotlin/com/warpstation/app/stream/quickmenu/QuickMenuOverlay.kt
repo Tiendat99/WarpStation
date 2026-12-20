@@ -33,6 +33,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -266,140 +267,151 @@ fun InStreamQuickMenuOverlay(
     onDisconnect: (quitGame: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isVi = settings.language == com.warpstation.app.data.AppLanguage.VI
+    var showAdvanced by remember { mutableStateOf(false) }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(Color(0xB807090F))
+            .background(Color(0xC20E141B))
             .padding(20.dp),
         contentAlignment = Alignment.Center,
     ) {
         Card(
             modifier = Modifier
-                .widthIn(max = 560.dp)
+                .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(16.dp)),
+                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(14.dp)),
             colors = CardDefaults.cardColors(containerColor = WarpColors.Surface),
-            shape = RoundedCornerShape(16.dp),
+            shape = RoundedCornerShape(14.dp),
         ) {
             Column(
                 modifier = Modifier
-                    .padding(16.dp)
+                    .padding(18.dp)
                     .verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Column {
-                        Text(gameName, color = WarpColors.Primary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(gameName, color = WarpColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         Text(
-                            text = "${stats.fps} FPS • ${stats.rxBitrateKbps / 1000f} Mbps • Dec ${stats.avgDecodeTimeUs / 1000f}ms • FEC ${stats.fecRecoveredShards} • ${if (focusActive) "FOCUS ON" else "Standard"}",
+                            text = "${stats.fps} FPS • ${"%.1f".format(stats.rxBitrateKbps / 1000f)} Mbps",
                             color = WarpColors.TextMuted,
                             fontSize = 11.sp,
                         )
                     }
-                    OutlinedButton(onClick = onDismiss) { Text("Resume") }
+                    Button(
+                        onClick = onDismiss,
+                        colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(if (isVi) "Tiếp tục" else "Resume", color = WarpColors.Background, fontWeight = FontWeight.Bold)
+                    }
                 }
 
-                // Quick shortcuts
+                // Essential Quick Shortcuts
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ALT_TAB) }) { Text("Alt+Tab", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }) { Text("Esc", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.WIN_D) }) { Text("Win+D", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.SYNC_CLIPBOARD) }) { Text("Clip", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.REQUEST_IDR) }) { Text("Req IDR", fontSize = 11.sp) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ALT_TAB) }, shape = RoundedCornerShape(8.dp)) { Text("Alt+Tab", fontSize = 11.sp) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }, shape = RoundedCornerShape(8.dp)) { Text("Esc", fontSize = 11.sp) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.WIN_D) }, shape = RoundedCornerShape(8.dp)) { Text("Win+D", fontSize = 11.sp) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.SYNC_CLIPBOARD) }, shape = RoundedCornerShape(8.dp)) { Text(if (isVi) "Dán" else "Paste", fontSize = 11.sp) }
                 }
 
-                // Framing & Pacing
-                Text("Display Framing & Frame Pacing", color = WarpColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                // Touch Mode quick switcher
+                Text(if (isVi) "Cảm ứng màn hình" else "Touch Control", color = WarpColors.TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     listOf(
-                        DisplayFramingMode.FIT to "Fit",
-                        DisplayFramingMode.FILL to "Fill",
-                        DisplayFramingMode.STRETCH to "Stretch",
+                        TouchInputMode.TRACKPAD to (if (isVi) "Chạm chuột" else "Trackpad"),
+                        TouchInputMode.VIRTUAL_PAD to (if (isVi) "Tay cầm ảo" else "On-Screen Pad"),
+                        TouchInputMode.OFF to (if (isVi) "Tắt" else "Off"),
                     ).forEach { (m, lbl) ->
-                        FilterChip(selected = settings.framingMode == m, onClick = { onUpdateSettings { it.copy(framingMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
-                    }
-                    FilterChip(
-                        selected = settings.pacingMode == FramePacingMode.IMMEDIATE,
-                        onClick = { onUpdateSettings { it.copy(pacingMode = FramePacingMode.IMMEDIATE) } },
-                        label = { Text("Immediate", fontSize = 11.sp) },
-                    )
-                    FilterChip(
-                        selected = settings.pacingMode == FramePacingMode.BALANCED,
-                        onClick = { onUpdateSettings { it.copy(pacingMode = FramePacingMode.BALANCED) } },
-                        label = { Text("VSYNC", fontSize = 11.sp) },
-                    )
-                }
-
-                // Touch Mode & Virtual Gamepad editor
-                Text("Touch Mode & On-Screen Pad", color = WarpColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        TouchInputMode.OFF to "Off",
-                        TouchInputMode.TRACKPAD to "Trackpad",
-                        TouchInputMode.VIRTUAL_PAD to "Virtual Pad",
-                    ).forEach { (m, lbl) ->
-                        FilterChip(selected = settings.touchMode == m, onClick = { onUpdateSettings { it.copy(touchMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
+                        FilterChip(
+                            selected = settings.touchMode == m,
+                            onClick = { onUpdateSettings { it.copy(touchMode = m) } },
+                            label = { Text(lbl, fontSize = 12.sp) },
+                        )
                     }
                 }
-                if (settings.touchMode == TouchInputMode.VIRTUAL_PAD) {
-                    Text("Pad Opacity: ${(settings.virtualPadOpacity * 100).roundToInt()}% | Scale: ${(settings.virtualPadScale * 100).roundToInt()}%", color = WarpColors.TextMuted, fontSize = 11.sp)
-                    Slider(value = settings.virtualPadOpacity, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadOpacity = v) } }, valueRange = 0.25f..1.0f)
-                    Slider(value = settings.virtualPadScale, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadScale = v) } }, valueRange = 0.7f..1.4f)
+
+                androidx.compose.material3.TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                    Text(
+                        text = if (showAdvanced) {
+                            if (isVi) "Thu gọn tuỳ chỉnh" else "Hide Advanced"
+                        } else {
+                            if (isVi) "Tuỳ chỉnh thêm..." else "More Options..."
+                        },
+                        color = WarpColors.Primary,
+                        fontSize = 12.sp,
+                    )
                 }
 
-                // Gyroscope ADS & Controller Layout
-                Text("Gyroscope ADS & Controller Layout", color = WarpColors.TextPrimary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(
-                        GyroActivationMode.OFF to "Gyro Off",
-                        GyroActivationMode.ADS_L2_HOLD to "Gyro L2/ADS",
-                        GyroActivationMode.ALWAYS_ON to "Gyro Always",
-                    ).forEach { (m, lbl) ->
-                        FilterChip(selected = settings.gyroMode == m, onClick = { onUpdateSettings { it.copy(gyroMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
+                if (showAdvanced) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            DisplayFramingMode.FIT to (if (isVi) "Vừa khung" else "Fit"),
+                            DisplayFramingMode.FILL to (if (isVi) "Phủ kín" else "Fill"),
+                            DisplayFramingMode.STRETCH to (if (isVi) "Kéo giãn" else "Stretch"),
+                        ).forEach { (m, lbl) ->
+                            FilterChip(selected = settings.framingMode == m, onClick = { onUpdateSettings { it.copy(framingMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                        OutlinedButton(onClick = { onShortcut(QuickShortcutAction.REQUEST_IDR) }) { Text(if (isVi) "Làm nét" else "Refresh", fontSize = 11.sp) }
+                    }
+                    if (settings.touchMode == TouchInputMode.VIRTUAL_PAD) {
+                        Text(
+                            text = if (isVi) "Độ rõ nút bấm: ${(settings.virtualPadOpacity * 100).roundToInt()}%" else "Button Opacity: ${(settings.virtualPadOpacity * 100).roundToInt()}%",
+                            color = WarpColors.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                        Slider(value = settings.virtualPadOpacity, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadOpacity = v) } }, valueRange = 0.25f..1.0f)
+                        Slider(value = settings.virtualPadScale, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadScale = v) } }, valueRange = 0.7f..1.4f)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        listOf(
+                            GyroActivationMode.OFF to (if (isVi) "Tắt nghiêng" else "Tilt Off"),
+                            GyroActivationMode.ADS_L2_HOLD to (if (isVi) "Ngắm (L2)" else "Aim (L2)"),
+                            GyroActivationMode.ALWAYS_ON to (if (isVi) "Luôn bật" else "Always On"),
+                        ).forEach { (m, lbl) ->
+                            FilterChip(selected = settings.gyroMode == m, onClick = { onUpdateSettings { it.copy(gyroMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
+                        }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(
+                            selected = settings.faceButtonLayout == FaceButtonLayout.XBOX,
+                            onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.XBOX) } },
+                            label = { Text("Xbox", fontSize = 11.sp) },
+                        )
+                        FilterChip(
+                            selected = settings.faceButtonLayout == FaceButtonLayout.NINTENDO,
+                            onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.NINTENDO) } },
+                            label = { Text("Switch", fontSize = 11.sp) },
+                        )
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (isVi) "Hiện FPS" else "Show FPS", color = WarpColors.TextPrimary, fontSize = 13.sp)
+                        Switch(checked = settings.showTelemetryPill, onCheckedChange = { c -> onUpdateSettings { it.copy(showTelemetryPill = c) } })
+                    }
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (isVi) "Rung phản hồi" else "Rumble", color = WarpColors.TextPrimary, fontSize = 13.sp)
+                        Switch(checked = settings.hapticsEnabled, onCheckedChange = { c -> onUpdateSettings { it.copy(hapticsEnabled = c) } })
                     }
                 }
-                if (settings.gyroMode != GyroActivationMode.OFF) {
-                    Text("Gyro Sensitivity: ${"%.1f".format(settings.gyroSensitivity)}x", color = WarpColors.TextMuted, fontSize = 11.sp)
-                    Slider(value = settings.gyroSensitivity, onValueChange = { v -> onUpdateSettings { it.copy(gyroSensitivity = v) } }, valueRange = 0.2f..3.0f)
-                }
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilterChip(
-                        selected = settings.faceButtonLayout == FaceButtonLayout.XBOX,
-                        onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.XBOX) } },
-                        label = { Text("Xbox ABXY", fontSize = 11.sp) },
-                    )
-                    FilterChip(
-                        selected = settings.faceButtonLayout == FaceButtonLayout.NINTENDO,
-                        onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.NINTENDO) } },
-                        label = { Text("Switch BAYX", fontSize = 11.sp) },
-                    )
-                }
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Live Telemetry Pill", color = WarpColors.TextPrimary, fontSize = 13.sp)
-                    Switch(checked = settings.showTelemetryPill, onCheckedChange = { c -> onUpdateSettings { it.copy(showTelemetryPill = c) } })
-                }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Haptic Rumble Feedback", color = WarpColors.TextPrimary, fontSize = 13.sp)
-                    Switch(checked = settings.hapticsEnabled, onCheckedChange = { c -> onUpdateSettings { it.copy(hapticsEnabled = c) } })
-                }
-
-                Spacer(Modifier.height(4.dp))
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.fillMaxWidth()) {
                     OutlinedButton(
                         modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(8.dp),
                         onClick = { onDisconnect(false) },
-                    ) { Text("Disconnect (Keep Game)") }
+                    ) { Text(if (isVi) "Tạm thoát" else "Leave", fontSize = 12.sp) }
                     Button(
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Error),
+                        shape = RoundedCornerShape(8.dp),
                         onClick = { onDisconnect(true) },
-                    ) { Text("Quit & Restore PC") }
+                    ) { Text(if (isVi) "Thoát game" else "Quit Game", color = WarpColors.Background, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
                 }
             }
         }

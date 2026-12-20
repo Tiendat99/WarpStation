@@ -7,6 +7,7 @@ object ProtoConstants {
     const val PROTOCOL_VERSION: Int = 1
     const val DEFAULT_CONTROL_PORT: Int = 48100
     const val DEFAULT_MEDIA_PORT: Int = 48101
+    const val DEFAULT_DISCOVERY_PORT: Int = 48102
     const val WOL_PORT: Int = 9
     const val MAX_CONTROL_FRAME_BYTES: Int = 4 * 1024 * 1024
     const val DEFAULT_MAX_SHARD_BYTES: Int = 1152

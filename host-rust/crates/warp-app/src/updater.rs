@@ -12,6 +12,9 @@ use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
 
 const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
 
+/// Built-in official GitHub repository for 1-click self-updates (never prompted from user).
+pub const OFFICIAL_UPDATE_REPO: &str = "Tiendat99/WarpStation";
+
 const MAX_RELEASE_ZIP_BYTES: usize = 128 * 1024 * 1024;
 const WINDOWS_ZIP_ASSET_NAME: &str = "warp-station-windows-x64.zip";
 

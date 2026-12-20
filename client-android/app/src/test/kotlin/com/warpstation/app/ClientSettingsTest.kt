@@ -1,7 +1,9 @@
 package com.warpstation.app
 
+import com.warpstation.app.data.AppLanguage
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.data.DisplayFramingMode
+import com.warpstation.app.data.QualityPreset
 import com.warpstation.input.gamepad.FaceButtonLayout
 import com.warpstation.input.gyro.GyroActivationMode
 import com.warpstation.input.touch.TouchInputMode
@@ -42,5 +44,20 @@ class ClientSettingsTest {
         assertEquals(144, decoded.fpsTier)
         assertEquals(TouchInputMode.VIRTUAL_PAD, decoded.touchMode)
         assertEquals(FaceButtonLayout.NINTENDO, decoded.faceButtonLayout)
+    }
+
+    @Test
+    fun qualityPresetsConfigureRecommendedSettingsInOneClick() {
+        val base = ClientSettings()
+        val rec = base.withPreset(QualityPreset.RECOMMENDED, maxDeviceHz = 120, supportsHevc = true)
+        assertEquals(AppLanguage.VI, rec.language)
+        assertEquals(QualityPreset.RECOMMENDED, rec.preset)
+        assertEquals(90, rec.fpsTier)
+        assertEquals(VideoCodec.Hevc, rec.codec)
+
+        val battery = base.withPreset(QualityPreset.BATTERY_SAVER, maxDeviceHz = 120, supportsHevc = false)
+        assertEquals(60, battery.fpsTier)
+        assertEquals(VideoCodec.H264, battery.codec)
+        assertEquals(FramePacingMode.BALANCED, battery.pacingMode)
     }
 }

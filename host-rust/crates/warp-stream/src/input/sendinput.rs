@@ -1,6 +1,6 @@
 //! Low-latency Windows `SendInput` keyboard/mouse/gyro injector & cursor state tracker (`PLAN.md §4.6`).
 
-use warp_proto::input::InputEventKind;
+use warp_proto::input::{GamepadState, InputEventKind, xinput_buttons};
 use windows::Win32::Foundation::RECT;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 use crate::StreamError;
+use crate::input::gamepad::{GamepadBackend, GamepadRumble};
 
 /// Host OS cursor state snapshot pushed only on change when client cursor rendering is active.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -220,5 +221,166 @@ mod tests {
     #[test]
     fn query_cursor_returns_valid_struct_or_none_headlessly() {
         let _ = query_host_cursor_snapshot();
+    }
+
+    #[test]
+    fn gamepad_to_kbm_mapper_tracks_state_transitions_and_deadzone() {
+        let mut mapper = GamepadToKbMouseMapper::default();
+        let gp = GamepadState {
+            controller_index: 0,
+            buttons: xinput_buttons::A,
+            left_trigger: 0,
+            right_trigger: 200,
+            thumb_lx: 0,
+            thumb_ly: 28_000,
+            thumb_rx: 18_000,
+            thumb_ry: 0,
+        };
+        let events = mapper.compute_delta_events(&gp);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEventKind::KeyboardKey {
+                scan_code: 0x11,
+                pressed: true,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEventKind::MouseButton {
+                button: 1,
+                pressed: true
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEventKind::MouseMove { dx, .. } if *dx > 0
+        )));
+    }
+}
+
+/// Zero-driver `GamepadBackend` translating Android `GamepadState` into `SendInput` WASD + Mouse
+/// for keyboard-only PC games and Steam Big Picture navigation (`PLAN.md §4.2`).
+#[derive(Debug, Default)]
+pub struct GamepadToKbMouseMapper {
+    injector: SendInputInjector,
+    held_keys: [bool; 12],
+    held_lmb: bool,
+    held_rmb: bool,
+    rx_rem: f32,
+    ry_rem: f32,
+}
+
+impl GamepadToKbMouseMapper {
+    const KEY_MAP: [(u16, bool); 12] = [
+        (0x11, false),
+        (0x1F, false),
+        (0x1E, false),
+        (0x20, false),
+        (0x39, false),
+        (0x01, false),
+        (0x13, false),
+        (0x12, false),
+        (0x2A, false),
+        (0x1D, false),
+        (0x0F, false),
+        (0x1C, false),
+    ];
+
+    /// Computes edge-triggered keyboard/mouse `InputEventKind` transitions without dispatching.
+    pub fn compute_delta_events(&mut self, state: &GamepadState) -> Vec<InputEventKind> {
+        let mut out = Vec::new();
+        let desired_keys = [
+            state.thumb_ly > 11_000 || (state.buttons & xinput_buttons::DPAD_UP) != 0,
+            state.thumb_ly < -11_000 || (state.buttons & xinput_buttons::DPAD_DOWN) != 0,
+            state.thumb_lx < -11_000 || (state.buttons & xinput_buttons::DPAD_LEFT) != 0,
+            state.thumb_lx > 11_000 || (state.buttons & xinput_buttons::DPAD_RIGHT) != 0,
+            (state.buttons & xinput_buttons::A) != 0,
+            (state.buttons & (xinput_buttons::B | xinput_buttons::START)) != 0,
+            (state.buttons & xinput_buttons::X) != 0,
+            (state.buttons & xinput_buttons::Y) != 0,
+            (state.buttons & xinput_buttons::LEFT_SHOULDER) != 0,
+            (state.buttons & xinput_buttons::RIGHT_SHOULDER) != 0,
+            (state.buttons & xinput_buttons::BACK) != 0,
+            (state.buttons & xinput_buttons::RIGHT_THUMB) != 0,
+        ];
+
+        for (idx, &want) in desired_keys.iter().enumerate() {
+            if self.held_keys[idx] != want {
+                self.held_keys[idx] = want;
+                let (scan_code, extended) = Self::KEY_MAP[idx];
+                out.push(InputEventKind::KeyboardKey {
+                    scan_code,
+                    extended,
+                    pressed: want,
+                });
+            }
+        }
+
+        let want_lmb = state.right_trigger >= 96;
+        if self.held_lmb != want_lmb {
+            self.held_lmb = want_lmb;
+            out.push(InputEventKind::MouseButton {
+                button: 1,
+                pressed: want_lmb,
+            });
+        }
+        let want_rmb = state.left_trigger >= 96;
+        if self.held_rmb != want_rmb {
+            self.held_rmb = want_rmb;
+            out.push(InputEventKind::MouseButton {
+                button: 2,
+                pressed: want_rmb,
+            });
+        }
+
+        let rx = if state.thumb_rx.abs() > 4_000 {
+            f32::from(state.thumb_rx) / 32767.0 * 14.0
+        } else {
+            0.0
+        };
+        let ry = if state.thumb_ry.abs() > 4_000 {
+            -f32::from(state.thumb_ry) / 32767.0 * 14.0
+        } else {
+            0.0
+        };
+        self.rx_rem += rx;
+        self.ry_rem += ry;
+        let dx = self.rx_rem.trunc() as i16;
+        let dy = self.ry_rem.trunc() as i16;
+        self.rx_rem -= f32::from(dx);
+        self.ry_rem -= f32::from(dy);
+        if dx != 0 || dy != 0 {
+            out.push(InputEventKind::MouseMove {
+                dx,
+                dy,
+                abs_x: 0,
+                abs_y: 0,
+                is_absolute: false,
+            });
+        }
+        out
+    }
+}
+
+impl GamepadBackend for GamepadToKbMouseMapper {
+    fn backend_name(&self) -> &'static str {
+        "sendinput-kbm-mapper"
+    }
+
+    fn set_state(&mut self, state: &GamepadState) -> Result<(), StreamError> {
+        for ev in self.compute_delta_events(state) {
+            let _ = self.injector.inject(&ev);
+        }
+        Ok(())
+    }
+
+    fn poll_rumble(&mut self) -> Vec<GamepadRumble> {
+        Vec::new()
+    }
+
+    fn disconnect_slot(&mut self, _slot: u8) -> Result<(), StreamError> {
+        let zero = GamepadState::default();
+        self.set_state(&zero)
     }
 }

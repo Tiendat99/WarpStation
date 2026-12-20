@@ -23,6 +23,9 @@ pub const DEFAULT_CONTROL_PORT: u16 = 48100;
 /// Default UDP AEAD media + input channel port.
 pub const DEFAULT_MEDIA_PORT: u16 = 48101;
 
+/// Default UDP LAN discovery probe/beacon port.
+pub const DEFAULT_DISCOVERY_PORT: u16 = 48102;
+
 /// Standard Wake-on-LAN magic packet UDP port.
 pub const WOL_PORT: u16 = 9;
 

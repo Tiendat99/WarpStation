@@ -17,12 +17,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
@@ -32,26 +30,30 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.warpstation.app.ui.theme.OrbitalPill
+import com.warpstation.app.data.AppLanguage
 import com.warpstation.app.ui.theme.SpaceGridBackdrop
 import com.warpstation.app.ui.theme.WarpColors
 
-enum class ConsoleTab(val label: String, val icon: ImageVector) {
-    Station("Station", WarpIcons.Station),
-    Vault("Vault", WarpIcons.Vault),
-    Dock("Link PC", WarpIcons.DockLink),
-    Settings("System", WarpIcons.Settings),
+enum class ConsoleTab(
+    val labelVi: String,
+    val labelEn: String,
+    val icon: ImageVector,
+) {
+    Station("Trang chủ", "Home", WarpIcons.Station),
+    Vault("Thư viện", "Library", WarpIcons.Vault),
+    Dock("Kết nối", "Link PC", WarpIcons.DockLink),
+    Settings("Cài đặt", "System", WarpIcons.Settings),
 }
 
 /**
- * Adaptive Steam-Console navigation shell:
- * - Landscape / Tablet (`screenWidthDp >= 600`): Left Orbital Rail + Fullscreen Content + Controller Hint Bar
- * - Portrait Handheld: Top Telemetry Strip + Floating Bottom Pill Navigation
+ * Steam Console Mode shell (SteamOS Big Picture top navigation bar + clean full-bleed canvas).
  */
 @Composable
 fun ConsoleShell(
+    language: AppLanguage,
     selectedTab: ConsoleTab,
     onSelectTab: (ConsoleTab) -> Unit,
     hostName: String?,
@@ -61,278 +63,297 @@ fun ConsoleShell(
     onOpenQr: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val config = LocalConfiguration.current
-    val isLandscapeConsole = config.screenWidthDp >= 600
+    val isVi = language == AppLanguage.VI
+    val isWide = LocalConfiguration.current.screenWidthDp >= 600
 
     SpaceGridBackdrop(modifier = Modifier.fillMaxSize()) {
-        if (isLandscapeConsole) {
-            Row(modifier = Modifier.fillMaxSize()) {
-                // Left Orbital Rail
-                Column(
-                    modifier = Modifier
-                        .width(96.dp)
-                        .fillMaxHeight()
-                        .background(WarpColors.Surface.copy(alpha = 0.94f))
-                        .border(1.dp, WarpColors.Hairline)
-                        .statusBarsPadding()
-                        .navigationBarsPadding()
-                        .verticalScroll(rememberScrollState())
-                        .padding(vertical = 8.dp, horizontal = 8.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.SpaceBetween,
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding(),
+        ) {
+            // Space Console Top Status Header Bar
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(WarpColors.Surface.copy(alpha = 0.94f))
+                    .border(1.dp, WarpColors.Hairline.copy(alpha = 0.55f))
+                    .padding(horizontal = if (isWide) 18.dp else 12.dp, vertical = 9.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    modifier = Modifier.weight(1f),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        OrbitalPill(
-                            text = if (hostName != null) "ONLINE" else "OFFLINE",
-                            accent = if (hostName != null) WarpColors.Success else WarpColors.Warning,
+                    Box(
+                        modifier = Modifier
+                            .size(9.dp)
+                            .clip(CircleShape)
+                            .background(if (hostName != null) WarpColors.Success else WarpColors.Warning),
+                    )
+                    Column {
+                        Text(
+                            text = if (hostName != null) "WarpStation • $hostName" else "WarpStation",
+                            color = WarpColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
-                        Spacer(Modifier.height(4.dp))
-                        for (tab in ConsoleTab.entries) {
-                            RailNavButton(
-                                tab = tab,
-                                selected = selectedTab == tab,
-                                onClick = { onSelectTab(tab) },
+                        if (!isWide) {
+                            Text(
+                                text = statusMessage,
+                                color = WarpColors.TextMuted,
+                                fontSize = 11.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                    }
+                }
+
+                // Right-side status pill + 1-tap QR & Tune buttons
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    if (isWide) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(WarpColors.SurfaceVariant)
+                                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(999.dp))
+                                .clickable { onSelectTab(ConsoleTab.Dock) }
+                                .padding(horizontal = 10.dp, vertical = 5.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(7.dp)
+                                    .clip(CircleShape)
+                                    .background(if (hostName != null) WarpColors.Primary else WarpColors.Warning),
+                            )
+                            Text(
+                                text = hostName?.let { if (isVi) "ĐÃ KẾT NỐI" else "LINKED" }
+                                    ?: if (isVi) "CHỜ QUÉT QR" else "QR READY",
+                                color = if (hostName != null) WarpColors.Primary else WarpColors.Warning,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
                             )
                         }
                     }
 
-                    Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        IconChipButton(
-                            icon = WarpIcons.QrScan,
-                            accent = WarpColors.Primary,
-                            onClick = onOpenQr,
-                            modifier = Modifier.weight(1f),
-                            contentDescription = "QR Link",
-                        )
-                        IconChipButton(
-                            icon = WarpIcons.Tune,
-                            accent = WarpColors.Success,
-                            onClick = onOpenTune,
-                            modifier = Modifier.weight(1f),
-                            contentDescription = "Stream Tune",
-                        )
-                    }
-                }
-
-                Column(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxHeight()
-                        .statusBarsPadding()
-                        .navigationBarsPadding(),
-                ) {
-                    if (isBusy) {
-                        LinearProgressIndicator(
-                            modifier = Modifier.fillMaxWidth().height(2.dp),
-                            color = WarpColors.Primary,
-                        )
-                    }
-                    Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                        content()
-                    }
-                    ControllerHintBar(
-                        hostName = hostName,
-                        statusMessage = statusMessage,
-                        onOpenTune = onOpenTune,
+                    TopActionIcon(
+                        icon = WarpIcons.QrScan,
+                        contentDescription = "QR",
+                        tint = WarpColors.Primary,
+                        onClick = onOpenQr,
+                    )
+                    TopActionIcon(
+                        icon = WarpIcons.Tune,
+                        contentDescription = "Preset",
+                        tint = WarpColors.Secondary,
+                        onClick = onOpenTune,
                     )
                 }
             }
-        } else {
-            // Portrait Handheld Mode
-            Column(
+
+            if (isBusy) {
+                LinearProgressIndicator(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(2.dp),
+                    color = WarpColors.Primary,
+                    trackColor = WarpColors.Surface,
+                )
+            }
+
+            Row(
                 modifier = Modifier
-                    .fillMaxSize()
-                    .statusBarsPadding()
-                    .navigationBarsPadding(),
+                    .weight(1f)
+                    .fillMaxWidth(),
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(WarpColors.Surface.copy(alpha = 0.92f))
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "WARPSTATION",
-                            color = WarpColors.Primary,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 1.sp,
-                        )
-                        Text(
-                            text = statusMessage,
-                            color = WarpColors.TextMuted,
-                            fontSize = 11.sp,
-                            maxLines = 1,
-                        )
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        IconChipButton(
-                            icon = WarpIcons.QrScan,
-                            accent = WarpColors.Primary,
-                            onClick = onOpenQr,
-                        )
-                        IconChipButton(
-                            icon = WarpIcons.Tune,
-                            accent = WarpColors.Success,
-                            onClick = onOpenTune,
-                        )
-                    }
-                }
-                if (isBusy) {
-                    LinearProgressIndicator(
-                        modifier = Modifier.fillMaxWidth().height(2.dp),
-                        color = WarpColors.Primary,
-                    )
-                }
-
-                Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                    content()
-                }
-
-                // Floating Space Pill Bottom Nav
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                    shape = RoundedCornerShape(18.dp),
-                    color = WarpColors.Surface.copy(alpha = 0.96f),
-                    border = androidx.compose.foundation.BorderStroke(1.dp, WarpColors.Hairline),
-                ) {
-                    Row(
+                // Wide/Handheld Landscape: Left Orbital Navigation Rail (1:1 parity with PC GPUI)
+                if (isWide) {
+                    Column(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 8.dp, vertical = 6.dp),
-                        horizontalArrangement = Arrangement.SpaceEvenly,
+                            .width(172.dp)
+                            .fillMaxHeight()
+                            .background(WarpColors.Surface.copy(alpha = 0.94f))
+                            .border(1.dp, WarpColors.Hairline.copy(alpha = 0.55f))
+                            .padding(horizontal = 10.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.SpaceBetween,
                     ) {
-                        for (tab in ConsoleTab.entries) {
-                            val active = selectedTab == tab
-                            val tint = if (active) WarpColors.Primary else WarpColors.TextMuted
-                            Column(
-                                modifier = Modifier
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(if (active) WarpColors.SurfaceVariant else Color.Transparent)
-                                    .clickable { onSelectTab(tab) }
-                                    .padding(horizontal = 14.dp, vertical = 6.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally,
-                            ) {
-                                Icon(tab.icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(20.dp))
-                                Spacer(Modifier.height(2.dp))
-                                Text(tab.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            for (tab in ConsoleTab.entries) {
+                                val active = selectedTab == tab
+                                val label = if (isVi) tab.labelVi else tab.labelEn
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(10.dp))
+                                        .background(if (active) WarpColors.SurfaceVariant else Color.Transparent)
+                                        .border(
+                                            width = 1.dp,
+                                            color = if (active) WarpColors.Primary else Color.Transparent,
+                                            shape = RoundedCornerShape(10.dp),
+                                        )
+                                        .clickable { onSelectTab(tab) }
+                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .width(3.dp)
+                                            .height(15.dp)
+                                            .clip(RoundedCornerShape(99.dp))
+                                            .background(if (active) WarpColors.Primary else Color.Transparent),
+                                    )
+                                    Icon(
+                                        tab.icon,
+                                        contentDescription = label,
+                                        tint = if (active) WarpColors.Primary else WarpColors.TextMuted,
+                                        modifier = Modifier.size(16.dp),
+                                    )
+                                    Text(
+                                        text = label,
+                                        color = if (active) WarpColors.TextPrimary else WarpColors.TextMuted,
+                                        fontSize = 12.sp,
+                                        fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                        maxLines = 1,
+                                    )
+                                }
                             }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(WarpColors.SurfaceVariant.copy(alpha = 0.7f))
+                                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(10.dp))
+                                .padding(10.dp),
+                        ) {
+                            Text(
+                                text = if (isVi) "Quét QR là chơi" else "Scan QR & Play",
+                                color = WarpColors.Primary,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
                         }
                     }
                 }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxHeight(),
+                ) {
+                    content()
+                }
+            }
+
+            if (!isWide) {
+                // Clean SteamOS Bottom Navigation Bar on Portrait Phones
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(WarpColors.Surface.copy(alpha = 0.96f))
+                        .border(1.dp, WarpColors.Hairline.copy(alpha = 0.4f))
+                        .padding(horizontal = 8.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                ) {
+                    for (tab in ConsoleTab.entries) {
+                        val active = selectedTab == tab
+                        val tint = if (active) WarpColors.Primary else WarpColors.TextMuted
+                        val label = if (isVi) tab.labelVi else tab.labelEn
+                        Column(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(if (active) WarpColors.SurfaceVariant else Color.Transparent)
+                                .clickable { onSelectTab(tab) }
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                        ) {
+                            Icon(tab.icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                text = label,
+                                color = tint,
+                                fontSize = 11.sp,
+                                fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                            )
+                        }
+                    }
+                }
+            } else {
+                // Subtle SteamOS Footer Bar on Wide / Handheld Devices
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(WarpColors.Surface.copy(alpha = 0.85f))
+                        .padding(horizontal = 20.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = statusMessage,
+                        color = WarpColors.TextMuted,
+                        fontSize = 11.sp,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        KeyLegend("A", if (isVi) "Chơi" else "Play")
+                        KeyLegend("X", if (isVi) "Chi tiết" else "Details")
+                        KeyLegend("Y", if (isVi) "Chất lượng" else "Quality")
+                        KeyLegend("LB / RB", if (isVi) "Chuyển mục" else "Switch Tab")
+                    }
+                }
             }
         }
     }
 }
 
 @Composable
-private fun RailNavButton(
-    tab: ConsoleTab,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    val bg = if (selected) WarpColors.SurfaceVariant else Color.Transparent
-    val border = if (selected) WarpColors.Primary else Color.Transparent
-    val tint = if (selected) WarpColors.Primary else WarpColors.TextMuted
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .background(bg)
-            .border(1.dp, border, RoundedCornerShape(12.dp))
-            .clickable(onClick = onClick)
-            .padding(vertical = 7.dp, horizontal = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-    ) {
-        Icon(tab.icon, contentDescription = tab.label, tint = tint, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.height(2.dp))
-        Text(tab.label, color = tint, fontSize = 10.sp, fontWeight = FontWeight.SemiBold)
-    }
-}
-
-@Composable
-private fun IconChipButton(
+private fun TopActionIcon(
     icon: ImageVector,
-    accent: Color,
+    contentDescription: String,
+    tint: Color,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier,
-    contentDescription: String? = null,
 ) {
     Box(
-        modifier = modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(accent.copy(alpha = 0.14f))
-            .border(1.dp, accent.copy(alpha = 0.45f), RoundedCornerShape(10.dp))
+        modifier = Modifier
+            .size(34.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(WarpColors.SurfaceVariant)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = accent, modifier = Modifier.size(18.dp))
+        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
     }
 }
 
 @Composable
-private fun ControllerHintBar(
-    hostName: String?,
-    statusMessage: String,
-    onOpenTune: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .background(WarpColors.Surface.copy(alpha = 0.90f))
-            .border(1.dp, WarpColors.Hairline)
-            .padding(horizontal = 16.dp, vertical = 6.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = hostName?.let { "$it  •  $statusMessage" } ?: statusMessage,
-            color = WarpColors.TextMuted,
-            fontSize = 11.sp,
-            maxLines = 1,
-        )
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            GlyphHint("A", "Play", WarpColors.Success)
-            GlyphHint("X", "Details", WarpColors.Primary)
-            Row(modifier = Modifier.clickable(onClick = onOpenTune)) {
-                GlyphHint("Y", "Tune", WarpColors.Warning)
-            }
-            GlyphHint("LB/RB", "Tab", WarpColors.TextMuted)
-        }
-    }
-}
-
-@Composable
-private fun GlyphHint(key: String, action: String, color: Color) {
+private fun KeyLegend(key: String, action: String) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
     ) {
         Box(
             modifier = Modifier
-                .background(color.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
-                .border(1.dp, color.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
-                .padding(horizontal = 6.dp, vertical = 1.dp),
+                .background(WarpColors.SurfaceVariant, RoundedCornerShape(5.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp),
         ) {
-            Text(key, color = color, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Text(key, color = WarpColors.TextPrimary, fontSize = 10.sp, fontWeight = FontWeight.Bold)
         }
-        Text(action, color = WarpColors.TextMuted, fontSize = 11.sp)
+        Text(action, color = WarpColors.TextMuted, fontSize = 11.sp, maxLines = 1, softWrap = false)
     }
 }

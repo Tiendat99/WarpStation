@@ -14,6 +14,7 @@ import com.warpstation.proto.udp.InputEventKind
 import com.warpstation.proto.udp.InputPacket
 import com.warpstation.proto.udp.PacketDirection
 import com.warpstation.proto.udp.PacketType
+import com.warpstation.proto.udp.PointerUpdate
 import com.warpstation.proto.udp.ReplayWindow
 import com.warpstation.proto.udp.TelemetryFeedback
 import com.warpstation.proto.udp.UdpAeadTransport
@@ -331,5 +332,38 @@ class ProtocolVectorsTest {
 
         val host = DiscoveredHost("u1", "PC", 1, 48100, 48101, "AA:BB:CC:DD:EE:FF", false, listOf("192.168.1.50"))
         assertEquals(host, DiscoveredHost.fromTxtProperties(host.toTxtProperties(), host.addresses))
+    }
+
+    @Test
+    fun pointerUpdateRoundtripMatchesRustWireLayout() {
+        val ptr = PointerUpdate(
+            visible = true,
+            x = 960,
+            y = 540,
+            hotspotX = 4,
+            hotspotY = 2,
+            shapeId = 77L,
+            width = 2,
+            height = 2,
+            bgraPixels = ByteArray(16) { it.toByte() },
+        )
+        val encoded = ptr.encode()
+        assertEquals(21 + 16, encoded.size)
+        val decoded = PointerUpdate.decode(encoded)
+        assertEquals(ptr.visible, decoded.visible)
+        assertEquals(ptr.x, decoded.x)
+        assertEquals(ptr.y, decoded.y)
+        assertEquals(ptr.shapeId, decoded.shapeId)
+        assertArrayEquals(ptr.bgraPixels, decoded.bgraPixels)
+    }
+
+    @Test
+    fun gameLibraryWithHighBitLongAppIdDecodesCleanly() {
+        val rawJson = """{"type":"game_library","games":[{"game_id":"elden","name":"ELDEN RING","long_app_id":14791227700167344128,"compatibility":"zero_driver_x_input_ready","art_sha256":null}]}"""
+        val msg = Json.decodeFromString<ControlMessage>(rawJson)
+        assertTrue(msg is ControlMessage.GameLibrary)
+        val entry = (msg as ControlMessage.GameLibrary).games.single()
+        assertEquals("elden", entry.gameId)
+        assertEquals(14791227700167344128UL, entry.longAppId.toULong())
     }
 }

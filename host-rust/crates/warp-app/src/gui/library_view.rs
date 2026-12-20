@@ -1,22 +1,25 @@
-//! Orbital Cartridge Vault (clean poster grid) + Slide-Over Game Inspector & SteamGridDB Artwork Picker.
+//! GPUI Library Vault (`2:3` Poster Grid) + Slide-over Cartridge Inspector Drawer + SteamGridDB Picker.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, RichText, Stroke, TextureHandle, Vec2};
+use gpui::{
+    AnyElement, FontWeight, InteractiveElement, IntoElement, ObjectFit, ParentElement, RenderImage,
+    StatefulInteractiveElement, Styled, StyledImage, div, img, prelude::FluentBuilder as _, px,
+};
 use warp_steam::artwork::GeneratedArtSet;
 use warp_steam::scanner::ScannedGame;
 use warp_steam::steamgriddb::{SgdbArtworkCandidate, SgdbGameSummary};
-use warp_steam::sync::{DiffAction, SyncDiffPreview};
-use warp_win::pe::{CompatibilityClass, PeArch};
+use warp_win::pe::CompatibilityClass;
 
 use crate::config::HostConfig;
+use crate::gui::components::{orbital_button, pill_badge, poster_cartridge_card};
+use crate::gui::station_view::compatibility_label;
 use crate::gui::theme::{
-    ACCENT_DANGER, ACCENT_OK, ACCENT_PRIMARY, ACCENT_WARN, BG_CARD, BG_PANEL, BORDER_HAIRLINE,
-    IconAtlas, TEXT_MUTED, TEXT_PRIMARY, UiStrings, pill_badge,
+    IconAtlas, UiStrings, c_cartridge_bay, c_hairline, c_ion_cyan, c_nebula_amber, c_nebula_muted,
+    c_orbital_slate, c_phosphor_mint, c_starlight, c_surface_hover, c_void_canvas,
 };
 
-/// In-memory view model for one discovered game + its generated artwork.
 #[derive(Debug, Clone)]
 pub struct LibraryGameItem {
     pub scanned: ScannedGame,
@@ -25,7 +28,6 @@ pub struct LibraryGameItem {
     pub art_set: Option<GeneratedArtSet>,
 }
 
-/// Interactive SteamGridDB artwork picker state inside the Inspector Drawer.
 #[derive(Debug, Clone, Default)]
 pub struct SgdbPickerState {
     pub game_id: String,
@@ -38,37 +40,28 @@ pub struct SgdbPickerState {
     pub candidates: Vec<SgdbArtworkCandidate>,
 }
 
-/// Shared mutable view state passed to [`render_library_view`].
-pub struct LibraryRenderCtx<'a> {
-    pub strings: &'a UiStrings,
-    pub icons: &'a IconAtlas,
-    pub config: &'a mut HostConfig,
-    pub games: &'a [LibraryGameItem],
-    pub textures: &'a mut BTreeMap<u32, TextureHandle>,
-    pub hero_textures: &'a mut BTreeMap<String, TextureHandle>,
-    pub thumb_textures: &'a mut BTreeMap<String, TextureHandle>,
-    pub search_query: &'a mut String,
-    pub show_hidden: &'a mut bool,
-    pub selected_game_id: &'a mut Option<String>,
-    pub sgdb_picker: &'a mut SgdbPickerState,
-    pub diff_preview: Option<&'a SyncDiffPreview>,
-    pub is_busy: bool,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FocusedTextInput {
+    None,
+    LibrarySearch,
+    InspectorArgs,
+    SgdbQuery,
+    SgdbApiKey,
 }
 
-/// Actions emitted by `library_view` back to the top-level `WarpHostApp`.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum LibraryAction {
-    AddFolder(PathBuf),
-    RemoveFolder(usize),
-    RescanNow,
-    FetchAllArtwork,
-    PreviewDiff,
-    ApplySync,
-    ConfigChanged,
-    SetCustomCover {
-        game_id: String,
-        path: PathBuf,
-    },
+    FocusInput(FocusedTextInput),
+    ToggleFilterXInputOnly,
+    ToggleShowHidden,
+    AddFolder,
+    RescanAndSync,
+    SelectGame(String),
+    CloseInspector,
+    LaunchGame(String),
+    ToggleDisableSteamInput(String),
+    ToggleHidden(String),
+    PickCustomCover(String),
     SearchSteamGridDb {
         game_id: String,
         query: String,
@@ -84,620 +77,676 @@ pub enum LibraryAction {
         url: String,
         sgdb_game_id: u64,
     },
-    CloseDiffPreview,
-}
-
-/// Renders the clean Game Vault poster grid, Slide-Over Inspector Drawer, and Dry-Run Diff modal.
-pub fn render_library_view(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    view: LibraryRenderCtx<'_>,
-) -> Vec<LibraryAction> {
-    let LibraryRenderCtx {
-        strings,
-        icons,
-        config,
-        games,
-        textures,
-        hero_textures,
-        thumb_textures,
-        search_query,
-        show_hidden,
-        selected_game_id,
-        sgdb_picker,
-        diff_preview,
-        is_busy,
-    } = view;
-    let mut actions = Vec::new();
-
-    // Compact Orbital Command Bar
-    egui::Frame::new()
-        .fill(BG_CARD)
-        .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(12))
-        .show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add(
-                    egui::TextEdit::singleline(search_query)
-                        .hint_text(strings.search_games_hint)
-                        .desired_width(210.0),
-                );
-                if ui
-                    .add_enabled(!is_busy, egui::Button::new(strings.add_folder))
-                    .clicked()
-                    && let Some(folder) = rfd::FileDialog::new().pick_folder()
-                {
-                    actions.push(LibraryAction::AddFolder(folder));
-                }
-                if ui
-                    .add_enabled(!is_busy, egui::Button::new(strings.scan_now))
-                    .clicked()
-                {
-                    actions.push(LibraryAction::RescanNow);
-                }
-                let art_btn = egui::Button::image_and_text(
-                    (icons.art.id(), Vec2::splat(16.0)),
-                    strings.fetch_all_art,
-                );
-                if ui.add_enabled(!is_busy, art_btn).clicked() {
-                    actions.push(LibraryAction::FetchAllArtwork);
-                }
-                if ui
-                    .add_enabled(!is_busy, egui::Button::new(strings.preview_diff))
-                    .clicked()
-                {
-                    actions.push(LibraryAction::PreviewDiff);
-                }
-                let sync_btn = egui::Button::image_and_text(
-                    (icons.steam.id(), Vec2::splat(16.0)),
-                    RichText::new(strings.apply_sync)
-                        .color(Color32::from_rgb(3, 21, 34))
-                        .strong(),
-                )
-                .fill(ACCENT_PRIMARY);
-                if ui.add_enabled(!is_busy, sync_btn).clicked() {
-                    actions.push(LibraryAction::ApplySync);
-                }
-                ui.checkbox(show_hidden, strings.show_hidden);
-            });
-
-            if config.scan_folders.is_empty() {
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(strings.no_folders_hint)
-                        .color(TEXT_MUTED)
-                        .small(),
-                );
-            } else {
-                ui.add_space(6.0);
-                ui.horizontal_wrapped(|ui| {
-                    for (idx, folder) in config.scan_folders.iter().enumerate() {
-                        egui::Frame::new()
-                            .fill(BG_PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(egui::Margin::symmetric(8, 3))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        RichText::new(folder.to_string_lossy().as_ref()).small(),
-                                    );
-                                    if ui.small_button("×").clicked() {
-                                        actions.push(LibraryAction::RemoveFolder(idx));
-                                    }
-                                });
-                            });
-                    }
-                });
-            }
-        });
-
-    ui.add_space(10.0);
-
-    let q_lower = search_query.trim().to_ascii_lowercase();
-    let visible_games: Vec<&LibraryGameItem> = games
-        .iter()
-        .filter(|g| {
-            (*show_hidden || !g.hidden)
-                && (q_lower.is_empty()
-                    || effective_game_name(config, g)
-                        .to_ascii_lowercase()
-                        .contains(&q_lower))
-        })
-        .collect();
-
-    if visible_games.is_empty() {
-        ui.centered_and_justified(|ui| {
-            ui.label(RichText::new(strings.no_games_hint).color(TEXT_MUTED));
-        });
-    } else {
-        egui::ScrollArea::vertical().show(ui, |ui| {
-            let avail_w = ui.available_width();
-            let card_w = 186.0f32;
-            let cols = ((avail_w / (card_w + 14.0)).floor() as usize).max(1);
-
-            for row_chunk in visible_games.chunks(cols) {
-                ui.horizontal_top(|ui| {
-                    for item in row_chunk {
-                        let is_selected =
-                            selected_game_id.as_deref() == Some(&item.scanned.game_id);
-                        let display_name = effective_game_name(config, item);
-                        render_clean_poster_card(
-                            ui,
-                            ctx,
-                            item,
-                            &display_name,
-                            is_selected,
-                            textures,
-                            card_w,
-                            selected_game_id,
-                            sgdb_picker,
-                            &mut actions,
-                        );
-                        ui.add_space(8.0);
-                    }
-                });
-                ui.add_space(10.0);
-            }
-        });
-    }
-
-    // Slide-Over Game Inspector Drawer
-    if let Some(sel_id) = selected_game_id.clone()
-        && let Some(item) = games.iter().find(|g| g.scanned.game_id == sel_id)
-    {
-        render_inspector_drawer(
-            ctx,
-            strings,
-            icons,
-            config,
-            item,
-            hero_textures,
-            thumb_textures,
-            selected_game_id,
-            sgdb_picker,
-            &mut actions,
-        );
-    }
-
-    if let Some(preview) = diff_preview {
-        render_diff_preview_window(ctx, strings, preview, &mut actions);
-    }
-
-    actions
-}
-
-fn effective_game_name(config: &HostConfig, item: &LibraryGameItem) -> String {
-    config
-        .game_overrides
-        .get(&item.scanned.game_id)
-        .and_then(|ov| ov.custom_name.clone())
-        .unwrap_or_else(|| item.scanned.name.clone())
 }
 
 #[allow(clippy::too_many_arguments)]
-fn render_clean_poster_card(
-    ui: &mut egui::Ui,
-    ctx: &egui::Context,
-    item: &LibraryGameItem,
-    display_name: &str,
-    is_selected: bool,
-    textures: &mut BTreeMap<u32, TextureHandle>,
-    card_w: f32,
-    selected_game_id: &mut Option<String>,
-    sgdb_picker: &mut SgdbPickerState,
-    actions: &mut Vec<LibraryAction>,
-) {
-    let poster_tex = load_or_get_poster_texture(ctx, item, textures);
-    let border_color = if is_selected {
-        ACCENT_PRIMARY
-    } else {
-        BORDER_HAIRLINE
-    };
-
-    let resp = egui::Frame::new()
-        .fill(BG_CARD)
-        .stroke(Stroke::new(
-            if is_selected { 2.0_f32 } else { 1.0_f32 },
-            border_color,
-        ))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(egui::Margin::same(8))
-        .show(ui, |ui| {
-            ui.set_width(card_w - 16.0);
-            let img_w = card_w - 18.0;
-            let img_h = img_w * 1.45;
-            if let Some(tex) = poster_tex {
-                ui.add(
-                    egui::Image::new(&tex)
-                        .fit_to_exact_size(Vec2::new(img_w, img_h))
-                        .corner_radius(CornerRadius::same(8)),
-                );
-            } else {
-                let (rect, _) =
-                    ui.allocate_exact_size(Vec2::new(img_w, img_h), egui::Sense::hover());
-                ui.painter()
-                    .rect_filled(rect, CornerRadius::same(8), BG_PANEL);
-            }
-
-            ui.add_space(6.0);
-            ui.add(egui::Label::new(RichText::new(display_name).strong().size(13.5)).truncate());
-            ui.add_space(2.0);
-            let (badge_text, badge_color) = match item.scanned.pe.compatibility {
-                CompatibilityClass::ZeroDriverXInputReady => ("XINPUT", ACCENT_OK),
-                CompatibilityClass::KbMouseOrDirectInput => ("KB+M", ACCENT_PRIMARY),
-                CompatibilityClass::AntiCheatOrUwpWarning => ("ANTI-CHEAT", ACCENT_WARN),
-            };
-            let arch = match item.scanned.pe.arch {
-                PeArch::X64 => "x64",
-                PeArch::X86 => "x86",
-            };
-            ui.horizontal(|ui| {
-                pill_badge(ui, badge_text, badge_color);
-                ui.label(RichText::new(arch).color(TEXT_MUTED).small());
-            });
+pub fn render_library_view(
+    strings: &UiStrings,
+    icons: &IconAtlas,
+    config: &HostConfig,
+    games: &[LibraryGameItem],
+    poster_cache: &BTreeMap<u32, Arc<RenderImage>>,
+    hero_cache: &BTreeMap<String, Arc<RenderImage>>,
+    thumb_cache: &BTreeMap<String, Arc<RenderImage>>,
+    search_query: &str,
+    only_xinput: bool,
+    show_hidden: bool,
+    selected_game_id: Option<&str>,
+    focused_input: FocusedTextInput,
+    sgdb_picker: &SgdbPickerState,
+    is_busy: bool,
+    on_action: impl Fn(LibraryAction, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+) -> AnyElement {
+    let q_lower = search_query.trim().to_ascii_lowercase();
+    let filtered: Vec<&LibraryGameItem> = games
+        .iter()
+        .filter(|g| show_hidden || !g.hidden)
+        .filter(|g| {
+            !only_xinput || g.scanned.pe.compatibility == CompatibilityClass::ZeroDriverXInputReady
         })
-        .response
-        .interact(egui::Sense::click());
+        .filter(|g| {
+            if q_lower.is_empty() {
+                true
+            } else {
+                let effective = config
+                    .game_overrides
+                    .get(&g.scanned.game_id)
+                    .and_then(|o| o.custom_name.as_deref())
+                    .unwrap_or(g.scanned.name.as_str());
+                effective.to_ascii_lowercase().contains(&q_lower)
+            }
+        })
+        .collect();
 
-    if resp.clicked() {
-        *selected_game_id = Some(item.scanned.game_id.clone());
-        if sgdb_picker.game_id != item.scanned.game_id {
-            *sgdb_picker = SgdbPickerState {
-                game_id: item.scanned.game_id.clone(),
-                query: display_name.to_string(),
-                active_slot: "poster".to_string(),
-                ..Default::default()
-            };
-        }
-    }
+    let selected_item =
+        selected_game_id.and_then(|id| games.iter().find(|g| g.scanned.game_id == id));
 
-    if resp.hovered() {
-        ctx.set_cursor_icon(egui::CursorIcon::PointingHand);
-        let dropped = ctx.input(|i| i.raw.dropped_files.clone());
-        if let Some(file) = dropped.first()
-            && let Some(path) = &file.path
-        {
-            actions.push(LibraryAction::SetCustomCover {
-                game_id: item.scanned.game_id.clone(),
-                path: path.clone(),
-            });
-        }
-    }
+    div()
+        .size_full()
+        .flex()
+        .overflow_hidden()
+        // Left/Main Poster Vault
+        .child(
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                // Toolbar
+                .child({
+                    let a_search = on_action.clone();
+                    let a_xinput = on_action.clone();
+                    let a_hidden = on_action.clone();
+                    let a_add = on_action.clone();
+                    let a_sync = on_action.clone();
+                    let search_active = focused_input == FocusedTextInput::LibrarySearch;
+
+                    div()
+                        .w_full()
+                        .px_6()
+                        .py_4()
+                        .border_b_1()
+                        .border_color(c_hairline())
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("lib_search_box")
+                                .flex_1()
+                                .max_w(px(360.0))
+                                .px_3()
+                                .py_2()
+                                .rounded(px(10.0))
+                                .bg(c_cartridge_bay())
+                                .border_1()
+                                .border_color(if search_active {
+                                    c_phosphor_mint()
+                                } else {
+                                    c_hairline()
+                                })
+                                .cursor_text()
+                                .on_click(move |_, w, cx| {
+                                    a_search(
+                                        LibraryAction::FocusInput(FocusedTextInput::LibrarySearch),
+                                        w,
+                                        cx,
+                                    );
+                                })
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(if search_query.is_empty() {
+                                            c_nebula_muted()
+                                        } else {
+                                            c_starlight()
+                                        })
+                                        .child(if search_query.is_empty() {
+                                            strings.search_games_hint.to_string()
+                                        } else if search_active {
+                                            format!("{search_query}|")
+                                        } else {
+                                            search_query.to_string()
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    orbital_button(
+                                        "lib_filter_xinput",
+                                        strings.filter_controller,
+                                        only_xinput,
+                                        c_phosphor_mint(),
+                                        false,
+                                    )
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            a_xinput(LibraryAction::ToggleFilterXInputOnly, w, cx);
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    orbital_button(
+                                        "lib_filter_hidden",
+                                        strings.show_hidden,
+                                        show_hidden,
+                                        c_nebula_amber(),
+                                        false,
+                                    )
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            a_hidden(LibraryAction::ToggleShowHidden, w, cx);
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    orbital_button(
+                                        "lib_add_folder",
+                                        strings.add_folder,
+                                        false,
+                                        c_ion_cyan(),
+                                        is_busy,
+                                    )
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            a_add(LibraryAction::AddFolder, w, cx);
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    orbital_button(
+                                        "lib_rescan",
+                                        strings.rescan_sync,
+                                        true,
+                                        c_phosphor_mint(),
+                                        is_busy,
+                                    )
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            a_sync(LibraryAction::RescanAndSync, w, cx);
+                                        },
+                                    ),
+                                ),
+                        )
+                })
+                // 2:3 Poster Grid
+                .child(
+                    div()
+                        .id("library_grid_scroll")
+                        .flex_1()
+                        .w_full()
+                        .overflow_y_scroll()
+                        .p_6()
+                        .map(|this| {
+                            if filtered.is_empty() {
+                                this.flex().items_center().justify_center().child(
+                                    div()
+                                        .rounded(px(14.0))
+                                        .bg(c_cartridge_bay())
+                                        .border_1()
+                                        .border_color(c_hairline())
+                                        .p_6()
+                                        .text_sm()
+                                        .text_color(c_nebula_muted())
+                                        .child(strings.no_games_hint),
+                                )
+                            } else {
+                                this.flex().flex_wrap().items_start().gap_4().children(
+                                    filtered.iter().enumerate().map(|(i, item)| {
+                                        let is_sel =
+                                            selected_game_id == Some(item.scanned.game_id.as_str());
+                                        let gid = item.scanned.game_id.clone();
+                                        let card_title = config
+                                            .game_overrides
+                                            .get(&gid)
+                                            .and_then(|o| o.custom_name.clone())
+                                            .unwrap_or_else(|| item.scanned.name.clone());
+                                        let poster = poster_cache.get(&item.appid_u32).cloned();
+                                        let act = on_action.clone();
+                                        poster_cartridge_card(
+                                            ("lib_card", i),
+                                            card_title,
+                                            poster,
+                                            item.scanned.pe.compatibility,
+                                            is_sel,
+                                            148.0,
+                                            222.0,
+                                            Arc::clone(&icons.gamepad),
+                                            move |w, cx| {
+                                                act(LibraryAction::SelectGame(gid.clone()), w, cx);
+                                            },
+                                        )
+                                    }),
+                                )
+                            }
+                        }),
+                ),
+        )
+        // Slide-Over Cartridge Inspector Drawer
+        .when_some(selected_item, |this, item| {
+            this.child(render_inspector_drawer(
+                strings,
+                icons,
+                config,
+                item,
+                hero_cache.get(&item.scanned.game_id).cloned(),
+                thumb_cache,
+                focused_input,
+                sgdb_picker,
+                is_busy,
+                on_action,
+            ))
+        })
+        .into_any_element()
 }
 
 #[allow(clippy::too_many_arguments)]
 fn render_inspector_drawer(
-    ctx: &egui::Context,
     strings: &UiStrings,
     icons: &IconAtlas,
-    config: &mut HostConfig,
+    config: &HostConfig,
     item: &LibraryGameItem,
-    hero_textures: &mut BTreeMap<String, TextureHandle>,
-    thumb_textures: &mut BTreeMap<String, TextureHandle>,
-    selected_game_id: &mut Option<String>,
-    sgdb_picker: &mut SgdbPickerState,
-    actions: &mut Vec<LibraryAction>,
-) {
-    egui::SidePanel::right("game_inspector_drawer")
-        .resizable(true)
-        .default_width(380.0)
-        .min_width(320.0)
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.image((icons.gamepad.id(), Vec2::splat(18.0)));
-                    ui.label(
-                        RichText::new("CARTRIDGE INSPECTOR")
-                            .strong()
-                            .color(ACCENT_PRIMARY),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").clicked() {
-                            *selected_game_id = None;
-                        }
-                    });
-                });
-                ui.separator();
+    hero_tex: Option<Arc<RenderImage>>,
+    thumb_cache: &BTreeMap<String, Arc<RenderImage>>,
+    focused_input: FocusedTextInput,
+    sgdb_picker: &SgdbPickerState,
+    is_busy: bool,
+    on_action: impl Fn(LibraryAction, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+) -> AnyElement {
+    let gid = item.scanned.game_id.clone();
+    let ov = config.game_overrides.get(&gid).cloned().unwrap_or_default();
+    let display_name = ov
+        .custom_name
+        .clone()
+        .unwrap_or_else(|| item.scanned.name.clone());
 
-                if let Some(hero_tex) = load_hero_tex(ctx, item, hero_textures) {
-                    let w = ui.available_width();
-                    ui.add(
-                        egui::Image::new(&hero_tex)
-                            .fit_to_exact_size(Vec2::new(w, w * 0.32))
-                            .corner_radius(CornerRadius::same(10)),
-                    );
-                    ui.add_space(6.0);
-                }
+    let a_close = on_action.clone();
+    let a_launch = on_action.clone();
+    let a_steam = on_action.clone();
+    let a_hide = on_action.clone();
+    let a_cover = on_action.clone();
+    let a_args = on_action.clone();
+    let a_sgdb_focus = on_action.clone();
+    let a_sgdb_search = on_action.clone();
 
-                let ov = config
-                    .game_overrides
-                    .entry(item.scanned.game_id.clone())
-                    .or_default();
+    let gid_launch = gid.clone();
+    let gid_steam = gid.clone();
+    let gid_hide = gid.clone();
+    let gid_cover = gid.clone();
+    let gid_sgdb = gid.clone();
+    let sgdb_for_this_game = sgdb_picker.game_id == gid;
+    let sgdb_query_str = if sgdb_for_this_game && !sgdb_picker.query.is_empty() {
+        sgdb_picker.query.clone()
+    } else {
+        display_name.clone()
+    };
 
-                let mut name_buf = ov
-                    .custom_name
-                    .clone()
-                    .unwrap_or_else(|| item.scanned.name.clone());
-                ui.label(RichText::new("Title").color(TEXT_MUTED).small());
-                if ui
-                    .add(egui::TextEdit::singleline(&mut name_buf).desired_width(f32::INFINITY))
-                    .changed()
-                {
-                    ov.custom_name = if name_buf.trim().is_empty() || name_buf == item.scanned.name
-                    {
-                        None
-                    } else {
-                        Some(name_buf)
-                    };
-                    actions.push(LibraryAction::ConfigChanged);
-                }
-
-                ui.add_space(4.0);
-                ui.label(
-                    RichText::new(format!("EXE: {}", item.scanned.exe_path.display()))
-                        .color(TEXT_MUTED)
-                        .small(),
-                );
-
-                ui.add_space(6.0);
-                ui.label(RichText::new(strings.launch_args).color(TEXT_MUTED).small());
-                if ui
-                    .add(
-                        egui::TextEdit::singleline(&mut ov.launch_options)
-                            .desired_width(f32::INFINITY),
-                    )
-                    .changed()
-                {
-                    actions.push(LibraryAction::ConfigChanged);
-                }
-
-                if ui
-                    .checkbox(&mut ov.disable_steam_input, strings.disable_steam_input)
-                    .changed()
-                {
-                    actions.push(LibraryAction::ConfigChanged);
-                }
-
-                ui.horizontal(|ui| {
-                    if ui.button(strings.pick_cover).clicked()
-                        && let Some(file) = rfd::FileDialog::new()
-                            .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
-                            .pick_file()
-                    {
-                        actions.push(LibraryAction::SetCustomCover {
-                            game_id: item.scanned.game_id.clone(),
-                            path: file,
-                        });
-                    }
-                    let hide_lbl = if ov.hidden {
-                        strings.unhide_game
-                    } else {
-                        strings.hide_game
-                    };
-                    if ui.button(hide_lbl).clicked() {
-                        ov.hidden = !ov.hidden;
-                        actions.push(LibraryAction::ConfigChanged);
-                    }
-                });
-
-                ui.add_space(10.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    ui.image((icons.art.id(), Vec2::splat(16.0)));
-                    ui.label(
-                        RichText::new("STEAMGRIDDB ARTWORK PICKER")
-                            .strong()
-                            .color(ACCENT_PRIMARY),
-                    );
-                });
-
-                ui.horizontal(|ui| {
-                    ui.add(
-                        egui::TextEdit::singleline(&mut sgdb_picker.query)
-                            .desired_width(ui.available_width() - 80.0),
-                    );
-                    if ui
-                        .add_enabled(!sgdb_picker.is_loading, egui::Button::new("Search"))
-                        .clicked()
-                    {
-                        actions.push(LibraryAction::SearchSteamGridDb {
-                            game_id: item.scanned.game_id.clone(),
-                            query: sgdb_picker.query.clone(),
-                        });
-                    }
-                });
-
-                if sgdb_picker.is_loading {
-                    ui.horizontal(|ui| {
-                        ui.spinner();
-                        ui.label(
-                            RichText::new("Querying SteamGridDB...")
-                                .color(TEXT_MUTED)
-                                .small(),
-                        );
-                    });
-                }
-                if let Some(err) = &sgdb_picker.error {
-                    ui.label(RichText::new(err).color(ACCENT_WARN).small());
-                }
-
-                if !sgdb_picker.matches.is_empty() {
-                    ui.add_space(4.0);
-                    ui.horizontal_wrapped(|ui| {
-                        for m in sgdb_picker.matches.iter().take(6) {
-                            let selected = sgdb_picker.selected_sgdb_id == Some(m.id);
-                            if ui.selectable_label(selected, &m.name).clicked() {
-                                actions.push(LibraryAction::LoadSgdbCandidates {
-                                    sgdb_game_id: m.id,
-                                    slot: sgdb_picker.active_slot.clone(),
-                                });
-                            }
-                        }
-                    });
-                }
-
-                if let Some(sgdb_id) = sgdb_picker.selected_sgdb_id {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        for slot in ["poster", "grid", "hero", "logo"] {
-                            if ui
-                                .selectable_label(
-                                    sgdb_picker.active_slot == slot,
-                                    slot.to_uppercase(),
-                                )
-                                .clicked()
-                            {
-                                actions.push(LibraryAction::LoadSgdbCandidates {
-                                    sgdb_game_id: sgdb_id,
-                                    slot: slot.to_string(),
-                                });
-                            }
-                        }
-                    });
-                }
-
-                if !sgdb_picker.candidates.is_empty() {
-                    ui.add_space(6.0);
-                    for cand in sgdb_picker.candidates.iter().take(6) {
-                        egui::Frame::new()
-                            .fill(BG_PANEL)
-                            .stroke(Stroke::new(1.0_f32, BORDER_HAIRLINE))
-                            .corner_radius(CornerRadius::same(8))
-                            .inner_margin(egui::Margin::same(8))
-                            .show(ui, |ui| {
-                                ui.horizontal(|ui| {
-                                    if let Some(tex) = thumb_textures.get(&cand.thumb) {
-                                        ui.image((tex.id(), Vec2::new(72.0, 48.0)));
-                                    }
-                                    ui.vertical(|ui| {
-                                        ui.label(
-                                            RichText::new(format!(
-                                                "{}x{} • {}",
-                                                cand.width, cand.height, cand.style
-                                            ))
-                                            .small(),
-                                        );
-                                        if ui.small_button("Apply Art").clicked() {
-                                            actions.push(LibraryAction::ApplySgdbCandidate {
-                                                game_id: item.scanned.game_id.clone(),
-                                                appid_u32: item.appid_u32,
-                                                slot: sgdb_picker.active_slot.clone(),
-                                                url: cand.url.clone(),
-                                                sgdb_game_id: sgdb_picker
-                                                    .selected_sgdb_id
-                                                    .unwrap_or(0),
-                                            });
-                                        }
-                                    });
-                                });
-                            });
-                    }
-                }
-            });
-        });
-}
-
-fn load_or_get_poster_texture(
-    ctx: &egui::Context,
-    item: &LibraryGameItem,
-    textures: &mut BTreeMap<u32, TextureHandle>,
-) -> Option<TextureHandle> {
-    if let Some(existing) = textures.get(&item.appid_u32) {
-        return Some(existing.clone());
-    }
-    let poster_path = item.art_set.as_ref().map(|a| &a.poster_path)?;
-    let img = image::open(poster_path).ok()?.to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    let tex = ctx.load_texture(
-        format!("poster_{}", item.appid_u32),
-        color_img,
-        egui::TextureOptions::LINEAR,
-    );
-    textures.insert(item.appid_u32, tex.clone());
-    Some(tex)
-}
-
-fn load_hero_tex(
-    ctx: &egui::Context,
-    item: &LibraryGameItem,
-    cache: &mut BTreeMap<String, TextureHandle>,
-) -> Option<TextureHandle> {
-    if let Some(existing) = cache.get(&item.scanned.game_id) {
-        return Some(existing.clone());
-    }
-    let path = item.art_set.as_ref().map(|a| &a.hero_path)?;
-    let img = image::open(path).ok()?.to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    let tex = ctx.load_texture(
-        format!("insp_hero_{}", item.scanned.game_id),
-        color_img,
-        egui::TextureOptions::LINEAR,
-    );
-    cache.insert(item.scanned.game_id.clone(), tex.clone());
-    Some(tex)
-}
-
-fn render_diff_preview_window(
-    ctx: &egui::Context,
-    strings: &UiStrings,
-    preview: &SyncDiffPreview,
-    actions: &mut Vec<LibraryAction>,
-) {
-    let mut open = true;
-    egui::Window::new(strings.diff_preview_title)
-        .open(&mut open)
-        .resizable(true)
-        .default_width(560.0)
-        .show(ctx, |ui| {
-            egui::ScrollArea::vertical()
-                .max_height(320.0)
-                .show(ui, |ui| {
-                    for entry in &preview.entries {
-                        let (tag, color) = match entry.action {
-                            DiffAction::Add => ("[+] ADD", ACCENT_OK),
-                            DiffAction::Update => ("[~] UPDATE", ACCENT_PRIMARY),
-                            DiffAction::Unchanged => ("[=] KEEP", TEXT_MUTED),
-                            DiffAction::Warning => ("[!] WARN", ACCENT_DANGER),
-                        };
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(tag).color(color).monospace().strong());
-                            ui.label(RichText::new(&entry.app_name).strong());
-                            ui.label(
-                                RichText::new(format!(
-                                    "({:#010x}) — {}",
-                                    entry.appid_u32, entry.details
-                                ))
-                                .color(TEXT_MUTED)
-                                .small(),
+    div()
+        .id("inspector_drawer_scroll")
+        .w(px(340.0))
+        .h_full()
+        .bg(c_orbital_slate())
+        .border_l_1()
+        .border_color(c_hairline())
+        .overflow_y_scroll()
+        .p_5()
+        .flex()
+        .flex_col()
+        .gap_4()
+        // Header + Close
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c_ion_cyan())
+                        .child(strings.game_info_title),
+                )
+                .child(
+                    orbital_button("insp_close", "✕", false, c_nebula_muted(), false).on_click(
+                        move |_, w, cx| {
+                            a_close(LibraryAction::CloseInspector, w, cx);
+                        },
+                    ),
+                ),
+        )
+        // Hero thumbnail
+        .when_some(hero_tex, |d, tex| {
+            d.child(
+                div()
+                    .w_full()
+                    .h(px(120.0))
+                    .rounded(px(10.0))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(c_hairline())
+                    .child(img(tex).size_full().object_fit(ObjectFit::Cover)),
+            )
+        })
+        // Title & Compatibility badge
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_base()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c_starlight())
+                        .child(display_name),
+                )
+                .child(div().flex().items_center().gap_2().child(pill_badge(
+                    compatibility_label(item.scanned.pe.compatibility, strings),
+                    match item.scanned.pe.compatibility {
+                        CompatibilityClass::ZeroDriverXInputReady => c_phosphor_mint(),
+                        CompatibilityClass::KbMouseOrDirectInput => c_ion_cyan(),
+                        CompatibilityClass::AntiCheatOrUwpWarning => c_nebula_amber(),
+                    },
+                ))),
+        )
+        // Play + Cover + Hide
+        .child(
+            orbital_button(
+                "insp_play",
+                strings.warp_in_launch,
+                true,
+                c_phosphor_mint(),
+                false,
+            )
+            .on_click(move |_, w, cx| {
+                a_launch(LibraryAction::LaunchGame(gid_launch.clone()), w, cx);
+            }),
+        )
+        // Launch Args input
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1p5()
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c_nebula_muted())
+                        .child(strings.launch_args),
+                )
+                .child(
+                    div()
+                        .id("insp_args_box")
+                        .w_full()
+                        .px_3()
+                        .py_2()
+                        .rounded(px(8.0))
+                        .bg(c_cartridge_bay())
+                        .border_1()
+                        .border_color(if focused_input == FocusedTextInput::InspectorArgs {
+                            c_phosphor_mint()
+                        } else {
+                            c_hairline()
+                        })
+                        .cursor_text()
+                        .on_click(move |_, w, cx| {
+                            a_args(
+                                LibraryAction::FocusInput(FocusedTextInput::InspectorArgs),
+                                w,
+                                cx,
                             );
-                        });
-                    }
-                });
-
-            ui.separator();
-            ui.horizontal(|ui| {
-                if preview.has_changes() {
-                    let apply_btn = egui::Button::new(
-                        RichText::new(strings.apply_sync)
-                            .color(TEXT_PRIMARY)
-                            .strong(),
+                        })
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(if ov.launch_options.is_empty() {
+                                    c_nebula_muted()
+                                } else {
+                                    c_starlight()
+                                })
+                                .child(if ov.launch_options.is_empty() {
+                                    strings.launch_args_placeholder.to_string()
+                                } else if focused_input == FocusedTextInput::InspectorArgs {
+                                    format!("{}|", ov.launch_options)
+                                } else {
+                                    ov.launch_options.clone()
+                                }),
+                        ),
+                ),
+        )
+        // Toggles & local cover
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(
+                    orbital_button(
+                        "insp_steam_input",
+                        format!(
+                            "{}: {}",
+                            strings.disable_steam_input,
+                            if ov.disable_steam_input {
+                                strings.on_label
+                            } else {
+                                strings.off_label
+                            }
+                        ),
+                        ov.disable_steam_input,
+                        c_ion_cyan(),
+                        false,
                     )
-                    .fill(ACCENT_PRIMARY);
-                    if ui.add(apply_btn).clicked() {
-                        actions.push(LibraryAction::ApplySync);
-                    }
-                }
-                if ui.button(strings.close).clicked() {
-                    actions.push(LibraryAction::CloseDiffPreview);
-                }
-            });
-        });
-
-    if !open {
-        actions.push(LibraryAction::CloseDiffPreview);
-    }
+                    .on_click(move |_, w, cx| {
+                        a_steam(
+                            LibraryAction::ToggleDisableSteamInput(gid_steam.clone()),
+                            w,
+                            cx,
+                        );
+                    }),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            orbital_button(
+                                "insp_pick_cover",
+                                strings.pick_cover,
+                                false,
+                                c_ion_cyan(),
+                                is_busy,
+                            )
+                            .on_click(move |_, w, cx| {
+                                a_cover(LibraryAction::PickCustomCover(gid_cover.clone()), w, cx);
+                            }),
+                        )
+                        .child(
+                            orbital_button(
+                                "insp_hide",
+                                if item.hidden {
+                                    strings.unhide_game
+                                } else {
+                                    strings.hide_game
+                                },
+                                false,
+                                c_nebula_amber(),
+                                false,
+                            )
+                            .on_click(move |_, w, cx| {
+                                a_hide(LibraryAction::ToggleHidden(gid_hide.clone()), w, cx);
+                            }),
+                        ),
+                ),
+        )
+        // SteamGridDB Picker
+        .child(
+            div()
+                .w_full()
+                .rounded(px(12.0))
+                .bg(c_cartridge_bay())
+                .border_1()
+                .border_color(c_hairline())
+                .p_3()
+                .flex()
+                .flex_col()
+                .gap_2p5()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(img(Arc::clone(&icons.art)).size(px(16.0)))
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c_phosphor_mint())
+                                .child(strings.change_cover_title),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .id("sgdb_query_box")
+                                .flex_1()
+                                .px_2p5()
+                                .py_1p5()
+                                .rounded(px(8.0))
+                                .bg(c_void_canvas())
+                                .border_1()
+                                .border_color(if focused_input == FocusedTextInput::SgdbQuery {
+                                    c_phosphor_mint()
+                                } else {
+                                    c_hairline()
+                                })
+                                .cursor_text()
+                                .on_click(move |_, w, cx| {
+                                    a_sgdb_focus(
+                                        LibraryAction::FocusInput(FocusedTextInput::SgdbQuery),
+                                        w,
+                                        cx,
+                                    );
+                                })
+                                .child(div().text_xs().text_color(c_starlight()).child(
+                                    if focused_input == FocusedTextInput::SgdbQuery {
+                                        format!("{sgdb_query_str}|")
+                                    } else {
+                                        sgdb_query_str.clone()
+                                    },
+                                )),
+                        )
+                        .child(
+                            orbital_button(
+                                "sgdb_search_btn",
+                                strings.find_label,
+                                true,
+                                c_ion_cyan(),
+                                sgdb_picker.is_loading && sgdb_for_this_game,
+                            )
+                            .on_click(move |_, w, cx| {
+                                a_sgdb_search(
+                                    LibraryAction::SearchSteamGridDb {
+                                        game_id: gid_sgdb.clone(),
+                                        query: sgdb_query_str.clone(),
+                                    },
+                                    w,
+                                    cx,
+                                );
+                            }),
+                        ),
+                )
+                .when_some(
+                    sgdb_picker.error.as_ref().filter(|_| sgdb_for_this_game),
+                    |d, err| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(c_nebula_amber())
+                                .child(err.clone()),
+                        )
+                    },
+                )
+                .when(
+                    sgdb_for_this_game && sgdb_picker.selected_sgdb_id.is_some(),
+                    |d| {
+                        let sgdb_id = sgdb_picker.selected_sgdb_id.unwrap_or(0);
+                        let a_slot = on_action.clone();
+                        let slots = [
+                            ("poster", strings.slot_poster),
+                            ("hero", strings.slot_hero),
+                            ("logo", strings.slot_logo),
+                        ];
+                        d.child(div().flex().items_center().gap_1p5().children(
+                            slots.into_iter().enumerate().map(|(s_idx, (slot, lbl))| {
+                                let active = sgdb_picker.active_slot == slot;
+                                let cb = a_slot.clone();
+                                orbital_button(
+                                    ("sgdb_slot", s_idx),
+                                    lbl,
+                                    active,
+                                    c_phosphor_mint(),
+                                    sgdb_picker.is_loading,
+                                )
+                                .on_click(move |_, w, cx| {
+                                    cb(
+                                        LibraryAction::LoadSgdbCandidates {
+                                            sgdb_game_id: sgdb_id,
+                                            slot: slot.to_string(),
+                                        },
+                                        w,
+                                        cx,
+                                    );
+                                })
+                            }),
+                        ))
+                    },
+                )
+                .when(
+                    sgdb_for_this_game && !sgdb_picker.candidates.is_empty(),
+                    |d| {
+                        let sgdb_id = sgdb_picker.selected_sgdb_id.unwrap_or(0);
+                        let slot = sgdb_picker.active_slot.clone();
+                        let appid_u32 = item.appid_u32;
+                        let g_id = gid.clone();
+                        let a_apply = on_action.clone();
+                        d.child(
+                            div().flex().flex_wrap().gap_2().children(
+                                sgdb_picker.candidates.iter().take(6).enumerate().map(
+                                    |(idx, cand)| {
+                                        let thumb = thumb_cache.get(&cand.thumb).cloned();
+                                        let url = cand.url.clone();
+                                        let slot_c = slot.clone();
+                                        let g_c = g_id.clone();
+                                        let cb = a_apply.clone();
+                                        div()
+                                            .id(("sgdb_cand", idx))
+                                            .w(px(94.0))
+                                            .h(px(64.0))
+                                            .rounded(px(8.0))
+                                            .overflow_hidden()
+                                            .bg(c_surface_hover())
+                                            .border_1()
+                                            .border_color(c_hairline())
+                                            .cursor_pointer()
+                                            .hover(|h| h.border_color(c_phosphor_mint()))
+                                            .on_click(move |_, w, cx| {
+                                                cb(
+                                                    LibraryAction::ApplySgdbCandidate {
+                                                        game_id: g_c.clone(),
+                                                        appid_u32,
+                                                        slot: slot_c.clone(),
+                                                        url: url.clone(),
+                                                        sgdb_game_id: sgdb_id,
+                                                    },
+                                                    w,
+                                                    cx,
+                                                );
+                                            })
+                                            .when_some(thumb, |d2, tex| {
+                                                d2.child(
+                                                    img(tex)
+                                                        .size_full()
+                                                        .object_fit(ObjectFit::Cover),
+                                                )
+                                            })
+                                    },
+                                ),
+                            ),
+                        )
+                    },
+                ),
+        )
+        .into_any_element()
 }

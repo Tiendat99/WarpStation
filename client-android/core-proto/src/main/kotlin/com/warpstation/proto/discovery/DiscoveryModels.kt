@@ -2,8 +2,42 @@ package com.warpstation.proto.discovery
 
 import com.warpstation.proto.HexCodec
 import com.warpstation.proto.ProtoConstants
+import kotlinx.serialization.SerialName
+import kotlinx.serialization.Serializable
 
 const val MDNS_SERVICE_TYPE: String = "_warpstation._udp.local."
+const val LAN_DISCOVERY_PROBE_MAGIC: String = "WARP_DISCOVER_V1"
+
+@Serializable
+data class LanDiscoveryBeacon(
+    @SerialName("host_uuid") val hostUuid: String,
+    @SerialName("host_name") val hostName: String,
+    @SerialName("protocol_version") val protocolVersion: Int = ProtoConstants.PROTOCOL_VERSION,
+    @SerialName("control_port") val controlPort: Int = ProtoConstants.DEFAULT_CONTROL_PORT,
+    @SerialName("media_port") val mediaPort: Int = ProtoConstants.DEFAULT_MEDIA_PORT,
+    @SerialName("mac_address") val macAddress: String = "",
+    val busy: Boolean = false,
+    val addresses: List<String> = emptyList(),
+) {
+    fun toDiscoveredHost(senderIp: String? = null): DiscoveredHost {
+        val mergedAddrs = buildList {
+            if (!senderIp.isNullOrBlank()) add(senderIp)
+            for (ip in addresses) {
+                if (ip.isNotBlank() && ip !in this) add(ip)
+            }
+        }
+        return DiscoveredHost(
+            hostUuid = hostUuid,
+            hostName = hostName,
+            protocolVersion = protocolVersion,
+            controlPort = controlPort,
+            mediaPort = mediaPort,
+            macAddress = macAddress,
+            busy = busy,
+            addresses = mergedAddrs,
+        )
+    }
+}
 
 data class DiscoveredHost(
     val hostUuid: String,

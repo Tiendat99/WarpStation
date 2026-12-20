@@ -107,7 +107,6 @@ pub struct HostConfig {
     pub default_bitrate_kbps: u32,
     pub steamgriddb_api_key: Option<String>,
     pub auto_fetch_artwork: bool,
-    pub update_repo: String,
     pub auto_check_updates: bool,
     pub game_overrides: BTreeMap<String, GameOverride>,
 }
@@ -125,7 +124,6 @@ impl Default for HostConfig {
             default_bitrate_kbps: 30_000,
             steamgriddb_api_key: None,
             auto_fetch_artwork: true,
-            update_repo: "Tiendat99/WarpStation".to_string(),
             auto_check_updates: true,
             game_overrides: BTreeMap::new(),
         }
@@ -149,6 +147,29 @@ impl HostConfig {
     }
 }
 
+/// Auto-discovers common PC game directories on local drives so 1-click Recommended setup
+/// populates the console library immediately without manual folder picking.
+#[must_use]
+pub fn detect_recommended_game_folders(steam_path: Option<&Path>) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut push_if_dir = |p: PathBuf| {
+        if p.is_dir() && !found.contains(&p) {
+            found.push(p);
+        }
+    };
+    if let Some(steam) = steam_path {
+        push_if_dir(steam.join("steamapps").join("common"));
+    }
+    for drive in ['C', 'D', 'E', 'F'] {
+        push_if_dir(PathBuf::from(format!(r"{drive}:\Games")));
+        push_if_dir(PathBuf::from(format!(r"{drive}:\XboxGames")));
+        push_if_dir(PathBuf::from(format!(
+            r"{drive}:\SteamLibrary\steamapps\common"
+        )));
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -170,6 +191,12 @@ mod tests {
 
         let reloaded = HostConfig::load_or_default(&paths.config_toml);
         assert_eq!(reloaded, cfg);
+
+        let steam_fake = root.join("SteamFake");
+        let common_dir = steam_fake.join("steamapps").join("common");
+        std::fs::create_dir_all(&common_dir).unwrap();
+        let detected = detect_recommended_game_folders(Some(&steam_fake));
+        assert!(detected.contains(&common_dir));
 
         let _ = std::fs::remove_dir_all(&root);
     }

@@ -10,6 +10,22 @@ use crate::{DEFAULT_CONTROL_PORT, DEFAULT_MEDIA_PORT, PROTOCOL_VERSION, ProtoErr
 /// mDNS / DNS-SD service type advertised by the Windows Host.
 pub const MDNS_SERVICE_TYPE: &str = "_warpstation._udp.local.";
 
+/// Magic UDP probe payload sent by Android clients to discover LAN hosts immediately.
+pub const LAN_DISCOVERY_PROBE_MAGIC: &[u8] = b"WARP_DISCOVER_V1";
+
+/// Compact UDP LAN discovery response emitted by the Windows Host on port `48102`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LanDiscoveryBeacon {
+    pub host_uuid: String,
+    pub host_name: String,
+    pub protocol_version: u8,
+    pub control_port: u16,
+    pub media_port: u16,
+    pub mac_address: String,
+    pub busy: bool,
+    pub addresses: Vec<String>,
+}
+
 /// Discovered Windows Host metadata carried over mDNS TXT records or manual entry.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoveredHost {

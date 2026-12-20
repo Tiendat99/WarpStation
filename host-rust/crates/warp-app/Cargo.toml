@@ -7,7 +7,7 @@ license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 build = "build.rs"
-description = "Single portable Windows binary (`warp-station.exe`): eframe/egui GUI, System Tray, Streaming Server, CLI (`doctor`/`guardian`), and embedded XInput shims."
+description = "Single portable Windows binary (`warp-station.exe`): GPUI Console UI, System Tray, Streaming Server, CLI (`doctor`/`guardian`), and embedded XInput shims."
 
 [[bin]]
 name = "warp-station"
@@ -18,7 +18,8 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true }
-eframe = { workspace = true }
+gpui = { workspace = true }
+gpui_platform = { workspace = true }
 image = { workspace = true }
 opus-static-sys = { workspace = true }
 qrcode = { workspace = true }
@@ -41,9 +42,11 @@ windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
     "Win32_System_Console",
     "Win32_System_DataExchange",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Threading",
     "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
 ] }
 
 [target.'cfg(windows)'.build-dependencies]

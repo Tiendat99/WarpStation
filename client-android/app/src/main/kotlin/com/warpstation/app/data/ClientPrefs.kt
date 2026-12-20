@@ -25,6 +25,20 @@ enum class DisplayFramingMode {
 }
 
 @Serializable
+enum class QualityPreset {
+    RECOMMENDED,
+    SMOOTH_120,
+    BATTERY_SAVER,
+    MAX_QUALITY,
+}
+
+@Serializable
+enum class AppLanguage {
+    VI,
+    EN,
+}
+
+@Serializable
 data class PairedHostRecord(
     val hostUuid: String,
     val hostName: String,
@@ -37,6 +51,8 @@ data class PairedHostRecord(
 
 @Serializable
 data class ClientSettings(
+    val language: AppLanguage = AppLanguage.VI,
+    val preset: QualityPreset = QualityPreset.RECOMMENDED,
     val focusEnabled: Boolean = true,
     val disablePhysicalMonitors: Boolean = true,
     val audioFirstIsolation: Boolean = true,
@@ -57,7 +73,59 @@ data class ClientSettings(
     val showTelemetryPill: Boolean = true,
     val virtualPadOpacity: Float = 0.65f,
     val virtualPadScale: Float = 1.0f,
-)
+) {
+    fun withPreset(
+        targetPreset: QualityPreset,
+        maxDeviceHz: Int = 120,
+        supportsHevc: Boolean = true,
+    ): ClientSettings {
+        val preferredCodec = if (supportsHevc) VideoCodec.Hevc else VideoCodec.H264
+        return when (targetPreset) {
+            QualityPreset.RECOMMENDED -> copy(
+                preset = QualityPreset.RECOMMENDED,
+                focusEnabled = true,
+                disablePhysicalMonitors = true,
+                audioFirstIsolation = true,
+                fpsTier = if (maxDeviceHz >= 90) 90 else 60,
+                renderScalePreset = RenderScalePreset.Native,
+                codec = preferredCodec,
+                perfPreset = PerfPreset.LowLatency,
+                bitrateKbps = 25_000,
+                pacingMode = FramePacingMode.IMMEDIATE,
+            )
+            QualityPreset.SMOOTH_120 -> copy(
+                preset = QualityPreset.SMOOTH_120,
+                focusEnabled = true,
+                fpsTier = if (maxDeviceHz >= 120) 120 else maxDeviceHz.coerceAtLeast(60),
+                renderScalePreset = RenderScalePreset.Balanced75,
+                codec = preferredCodec,
+                perfPreset = PerfPreset.LowLatency,
+                bitrateKbps = 22_000,
+                pacingMode = FramePacingMode.IMMEDIATE,
+            )
+            QualityPreset.BATTERY_SAVER -> copy(
+                preset = QualityPreset.BATTERY_SAVER,
+                focusEnabled = true,
+                fpsTier = 60,
+                renderScalePreset = RenderScalePreset.Balanced75,
+                codec = preferredCodec,
+                perfPreset = PerfPreset.Balanced,
+                bitrateKbps = 12_000,
+                pacingMode = FramePacingMode.BALANCED,
+            )
+            QualityPreset.MAX_QUALITY -> copy(
+                preset = QualityPreset.MAX_QUALITY,
+                focusEnabled = true,
+                fpsTier = maxDeviceHz.coerceIn(60, 120),
+                renderScalePreset = RenderScalePreset.Native,
+                codec = preferredCodec,
+                perfPreset = PerfPreset.Quality,
+                bitrateKbps = 45_000,
+                pacingMode = FramePacingMode.IMMEDIATE,
+            )
+        }
+    }
+}
 
 class ClientPrefsStore(context: Context) {
     private val prefs = context.getSharedPreferences("warpstation_client", Context.MODE_PRIVATE)

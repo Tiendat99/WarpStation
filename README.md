@@ -44,36 +44,36 @@ See [docs/SIGNING.md](docs/SIGNING.md) for complete release signing details (Aut
 WarpStation follows one strict Windows principle: **the only external application required on Windows is Steam** — no Sunshine/Apollo, no SGDBoop/BoilR, and **no mandatory `ViGEmBus` or virtual display driver** in the default **Standard Mode** (`warp-station-windows-x64.zip` runs cleanly from an extracted portable `WarpStation/` folder).
 
 ### 1. Windows Host (`host-rust/` -> `warp-station-windows-x64.zip`)
-- **Orbital Console UI & Zero-Terminal Execution:** Runs silently with no console/terminal window (`windows_subsystem = "windows"`), Left Orbital Nav Rail, clean Poster Vault + slide-over Cartridge Inspector, tray minimize/restore, single-instance focus mutex, and standalone `./data/` portability.
-- **Instant QR Pairing & Self-Update:** Generates rotating multi-IP `warpstation://pair/v1` QR codes (`qrcode`), verifies GitHub Releases updates (`SHA256SUMS.txt`) with atomic `--apply-update` binary swap (preserving `./data/`), and accepts authenticated remote update triggers from paired mobile clients.
-- **Zero-Driver Standard Mode:** Built-in `warp-xinput-shim` (`x64` & `x86` proxy DLLs with hidden ordinal `XInputGetStateEx @100..@103`) embedded directly inside `warp-station.exe`, communicating over `Local\WarpStationPad_<slot>` Shared Memory + Win32 `SendInput` KB/M/Gyro.
-- **3-Tier Artwork Engine (SteamGridDB + Steam CDN + Orbital Procedural):** Auto-scans game folders (`notify` live watcher), inspects PE32/PE32+ compatibility, fetches official `600x900` / `920x430` / `1920x620` / logo art from **SteamGridDB** (optional free API key + interactive picker) or keyless **Steam Store CDN**, falls back to procedural Orbital Game-Boy art (`BeVietnamPro-Medium.ttf` embedded), and performs safe atomic `shortcuts.vdf` / `localconfig.vdf` sync with Dry-Run Diff Preview + 20 rolling SHA-256 backups.
+- **Native GPUI Console UI & Zero-Terminal Execution:** Built on **`gpui 0.3.0`** (custom frameless window, `windows_subsystem = "windows"`), clean gamer-friendly 5-tab navigation (`Home`, `Library`, `Connect`, `Steam`, `Settings`), keyboard + dynamic XInput gamepad navigation, `QuitMode::Explicit` System Tray minimize/restore (`0%` GPU when hidden), single-instance focus mutex, and standalone `./data/` portability.
+- **100% QR-Only Pairing & Self-Update:** Generates rotating multi-IP `warpstation://pair/v1` QR codes (`qrcode`) with zero manual IP/PIN entry, verifies GitHub Releases updates (`SHA256SUMS.txt`) with atomic `--apply-update` binary swap (preserving `./data/`), and accepts authenticated remote update triggers from paired phones.
+- **Zero-Driver Standard Mode:** Built-in `warp-xinput-shim` (`x64` & `x86` proxy DLLs with hidden ordinal `XInputGetStateEx @100..@103`) embedded directly inside `warp-station.exe`, communicating over `Local\WarpStationPad_<slot>` Shared Memory + Win32 `SendInput` KB/M/Gyro (`GamepadToKbMouseMapper` + dynamic `OptionalViGemAdapter`).
+- **3-Tier Artwork Engine (SteamGridDB + Steam CDN + Procedural Fallback):** Auto-scans game folders (`notify` live watcher), inspects PE32/PE32+ compatibility, fetches official `600x900` / `920x430` / `1920x620` / logo art from **SteamGridDB** (optional free key + interactive picker) or keyless **Steam Store CDN**, falls back to procedural cover art (`BeVietnamPro-Medium.ttf` embedded), and performs safe atomic `shortcuts.vdf` / `localconfig.vdf` sync with 20 rolling SHA-256 backups.
 - **Hardware Low-Latency Streaming Pipeline:**
-  - `IDXGIOutput5::DuplicateOutput1` (+ `WGC` fallback, `SetGPUThreadPriority(7)`, `<100ms` recovery)
+  - `IDXGIOutput5::DuplicateOutput1` (+ `WGC` fallback, `SetGPUThreadPriority(7)`, `<100ms` recovery) + decoupled `PointerUpdate` hardware cursor over UDP AEAD
   - `D3D11VideoConverter` 4-slot VRAM ring-pool (`BGRA/R10G10B10A2/FP16 -> NV12/P010` + HDR->SDR tone-mapping)
   - Dedicated COM MTA **Media Foundation Hardware MFT** (`H.264` / `HEVC` / `AV1` with `AVLowLatencyMode` & 200ms AIMD ABR)
   - 3-tier `WASAPI` audio capture (`ProcessLoopback` -> `Steam Streaming Speakers` -> default) + static `libopus` (`10ms` In-Band FEC + `N-1` piggyback)
   - Adaptive UDP Micro-Pacing (`<= 6` packets 0ms burst) + Windows `qWave` QoS (`QOSCreateHandle`).
-- **FOCUS Mode & OS Perf Tuner:** Matches client resolution/Hz/HDR via `DisplayNegotiator` (`vdd_settings.xml` dGPU affinity for `MttVDD` / `SudoVDA` / `Parsec VDD` / `SoftFocusFallback`), disables `PROCESS_POWER_THROTTLING`, enforces `timeBeginPeriod(1)` + MMCSS (`"Games"` / `"Pro Audio"`), freezes GUI repaints while streaming, never writes `SDC_SAVE_TO_DATABASE`, and pairs with out-of-process `warp-station guardian --parent-pid <pid>` (`<500ms` crash rollback) + `Ctrl+Alt+Shift+R` Panic Hotkey + 15s Instant Resume grace window.
+- **Virtual Display & OS Perf Tuner:** Matches client resolution/Hz/HDR via `DisplayNegotiator` (`provision_online_vdd` + `MTTVirtualDisplayPipe` / `SudoVda` / `ParsecVda` hot-control + `SoftFocusFallback`), disables `PROCESS_POWER_THROTTLING`, enforces `timeBeginPeriod(1)` + MMCSS (`"Games"` / `"Pro Audio"`), never writes `SDC_SAVE_TO_DATABASE`, and pairs with out-of-process `warp-station guardian --parent-pid <pid>` (`<500ms` crash rollback) + `Ctrl+Alt+Shift+R` Panic Hotkey + 15s reconnect grace window.
 
 ### 2. Android Client (`client-android/` -> `WarpStation-android.apk`)
-- **Orbital Console UI & Instant QR Link:** Adaptive Landscape Orbital Rail & Portrait Bottom Bar in Jetpack Compose Material 3 (`WARP-BOY // ORBITAL CONSOLE`), full controller navigation (`A`/`X`/`Y`/`LB`/`RB`), CameraX + ZXing QR pairing (`warpstation://pair/v1`) with multi-IP probing, `NsdManager` mDNS LAN discovery (`_warpstation._udp.`), Wake-on-LAN (`Magic Packet`), 6-digit PIN fallback, on-disk SteamGridDB artwork caching, and in-app GitHub Releases self-update + remote PC Host update trigger.
+- **Gamer-Friendly Console UI & 100% QR-Only Link:** Adaptive Landscape Left Rail & Portrait Bottom Bar in Jetpack Compose Material 3 synced 1:1 with Windows GPUI, full controller navigation (`A`/`X`/`Y`/`LB`/`RB`), CameraX + ZXing QR pairing (`warpstation://pair/v1`) with multi-IP probing, silent `NsdManager`/UDP discovery solely to refresh changed LAN IPs of paired PCs, auto-reconnect on launch, Wake-on-LAN (`Magic Packet`), built-in `Steam Big Picture` & `Windows Desktop` quick cards, on-disk artwork caching, and 1-click Android/PC updates.
 - **Display Negotiation & SoC Refresh Locking:** Inspects `Display.getSupportedModes()`, `HdrCapabilities`, and camera cutout `SafeInsets`; locks panel refresh rate with both `preferredDisplayModeId` and `Surface.setFrameRate(..., CHANGE_FRAME_RATE_ALWAYS)`, acquires `WIFI_MODE_FULL_LOW_LATENCY`, and signals `GameManager.setGameState(MODE_GAMEPLAY_UNINTERRUPTIBLE)`.
-- **Low-Latency Video/Audio & Pro Input:** Async hardware `MediaCodec` (`FEATURE_LowLatency`, `Immediate` zero-snowball / `Balanced` Choreographer VSYNC pacing, `500ms` stall fallback ladder), `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`), unbuffered controller mapping (`Xbox ABXY` / `Nintendo BAYX`, zero battery polling), controller/device `HapticsController`, `GyroAimController` (`Always` / `L2 ADS Hold`), `TouchTrackpadHandler`, customizable `VirtualGamepadOverlay`, and `InStreamQuickMenuOverlay` (`L1+R1+Start+Back`).
+- **Low-Latency Video/Audio & Pro Input:** Async hardware `MediaCodec` (`FEATURE_LowLatency`, zero-snowball / smooth pacing, `500ms` stall fallback ladder), `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`), hardware cursor overlay, seamless 15-second reconnect inside `StreamActivity`, unbuffered controller mapping (`Xbox` / `Switch`), controller/device `HapticsController`, `GyroAimController` (`Always` / `Aim L2`), `TouchTrackpadHandler`, customizable on-screen gamepad, and `InStreamQuickMenuOverlay` (`L1+R1+Start+Back`).
 
 ---
 
 ## Quick Start
 
 1. **On Windows PC:**
-   - Download [`warp-station-windows-x64.zip`](https://github.com/Tiendat99/WarpStation/releases/latest/download/warp-station-windows-x64.zip) and extract the `WarpStation/` folder anywhere (settings, SteamGridDB cache, backups, and updates stay cleanly inside `./data/`).
-   - Double-click `warp-station.exe` (opens directly into the Orbital Console with zero terminal popups) -> add your game folders -> click **Sync to Steam** (or stream Desktop/games directly).
-   - Open **Link QR** in the left rail to display a multi-IP pairing QR code (or 6-digit PIN fallback).
-   - *(Optional CLI check)* Run `.\warp-station.exe doctor` from PowerShell to inspect GPU encoders, Hybrid/Optimus topology, HAGS/MPO, QWAVE, WASAPI audio, and VDD status cleanly without modifying any files.
+   - Download [`warp-station-windows-x64.zip`](https://github.com/Tiendat99/WarpStation/releases/latest/download/warp-station-windows-x64.zip) and extract the `WarpStation/` folder anywhere (settings, artwork cache, backups, and updates stay cleanly inside `./data/`).
+   - Double-click `warp-station.exe` (opens directly into the native GPUI console with zero terminal popups; auto-detects game folders & syncs Steam).
+   - Open **Connect** (`Kết nối`) in the left rail to display your QR code.
+   - *(Optional CLI check)* Run `.\warp-station.exe doctor` from PowerShell for read-only hardware diagnostics.
 2. **On Android Phone / Tablet / Handheld:**
    - Install [`WarpStation-android.apk`](https://github.com/Tiendat99/WarpStation/releases/latest/download/WarpStation-android.apk).
-   - Tap **Scan QR Code** and point the camera at the Windows PC's **Link QR** screen (or select your PC discovered on LAN / enter IP + 6-digit PIN).
-   - Browse the SteamOS-inspired **Console Home** shelf, open **Stream Tune** (**FOCUS** / FPS Tier `60`/`90`/`120`/`144Hz` / Preset) or **System & Updates** (update Android APK or remotely trigger PC Host update!).
+   - Point the camera at the QR code on your Windows PC — zero IP or PIN entry needed.
+   - Pick a game (or `Steam Big Picture` / `Windows Desktop`) and press **Play Now**. On future launches, the app reconnects automatically.
 
 ---
 
@@ -82,7 +82,7 @@ WarpStation follows one strict Windows principle: **the only external applicatio
 ```text
 WarpStation/
 ├── .github/                 # CI & Release CD (`warp-station-windows-x64.zip`, `WarpStation-android.apk`, `SHA256SUMS.txt`)
-├── CHANGELOG.md             # Release history (v0.1.0 -> v0.2.0)
+├── CHANGELOG.md             # Release history (v0.1.0 -> v0.3.0)
 ├── PLAN.md                  # Full technical architecture blueprint & completion status (§10)
 ├── LICENSE                  # MIT License
 ├── THIRD_PARTY_NOTICES.md   # Open-source dependency attributions

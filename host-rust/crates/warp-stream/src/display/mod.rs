@@ -6,7 +6,8 @@ use std::path::{Path, PathBuf};
 
 pub use vdd::{
     DEFAULT_MTT_VDD_DIR, MTT_VDD_UPSTREAM_REPO, VddProvisionOutcome, generate_vdd_settings_xml,
-    install_vdd_driver_package, write_vdd_settings_xml,
+    install_vdd_driver_package, provision_online_vdd, vdd_hot_control_attach,
+    vdd_hot_control_detach, write_vdd_settings_xml,
 };
 
 use warp_proto::control::{
@@ -380,8 +381,15 @@ impl FocusDisplaySession {
 
         let mut display_mutated = false;
 
-        // Steps 2-5: Apply negotiated virtual mode only when FOCUS is enabled and a real VDD is attached.
+        // Steps 2-5: Hot-attach VDD if needed & apply negotiated virtual mode when FOCUS is enabled.
         if focus.enabled && driver.kind != VddBackendKind::SoftFocusFallback {
+            let _ = vdd_hot_control_attach(
+                &driver.kind,
+                negotiated.width,
+                negotiated.height,
+                negotiated.refresh_hz.round() as u32,
+                negotiated.hdr_mode == HdrMode::Hdr10,
+            );
             if let Some(dev_name) = driver.gdi_device_name.as_deref() {
                 if try_apply_display_mode(dev_name, &negotiated).is_ok() {
                     display_mutated = true;
@@ -390,6 +398,7 @@ impl FocusDisplaySession {
             if focus.disable_physical_monitors {
                 if let Err(err) = isolate_single_virtual_path() {
                     let _ = apply_display_config_bytes(&snapshot.path_bytes, &snapshot.mode_bytes);
+                    let _ = vdd_hot_control_detach(&driver.kind);
                     let _ = std::fs::remove_file(&snapshot_path);
                     return Err(err);
                 }
@@ -440,6 +449,7 @@ impl FocusDisplaySession {
         if let Some(snapshot) = load_focus_snapshot(&self.snapshot_path)? {
             if self.display_mutated {
                 apply_display_config_bytes(&snapshot.path_bytes, &snapshot.mode_bytes)?;
+                let _ = vdd_hot_control_detach(&self.driver.kind);
             }
             let _ = std::fs::remove_file(&self.snapshot_path);
         }

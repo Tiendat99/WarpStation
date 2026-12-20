@@ -2,11 +2,14 @@ package com.warpstation.app
 
 import android.content.Context
 import android.content.Intent
+import android.media.MediaCodecList
 import android.os.Build
 import android.util.Base64
+import com.warpstation.app.data.AppLanguage
 import com.warpstation.app.data.ClientPrefsStore
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.data.PairedHostRecord
+import com.warpstation.app.data.QualityPreset
 import com.warpstation.app.stream.StreamActivity
 import com.warpstation.app.update.AndroidReleaseInfo
 import com.warpstation.app.update.AndroidUpdateResult
@@ -32,14 +35,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 
-data class PairingTarget(
-    val hostName: String,
-    val address: String,
-    val controlPort: Int,
-    val mediaPort: Int,
-    val macAddress: String,
-)
-
 data class WarpUiState(
     val clientUuid: String,
     val clientCertFingerprintHex: String,
@@ -52,12 +47,11 @@ data class WarpUiState(
     val posterBytesByGameId: Map<String, ByteArray> = emptyMap(),
     val heroBytesByGameId: Map<String, ByteArray> = emptyMap(),
     val logoBytesByGameId: Map<String, ByteArray> = emptyMap(),
-    val pairingTarget: PairingTarget? = null,
     val androidReleaseInfo: AndroidReleaseInfo? = null,
     val androidUpdateStatus: String = "",
     val androidUpdateProgress: Int = 0,
     val hostUpdateStatus: ControlMessage.HostUpdateStatus? = null,
-    val statusMessage: String = "Orbital Station Ready",
+    val statusMessage: String = "Sẵn sàng",
     val isBusy: Boolean = false,
 )
 
@@ -83,58 +77,86 @@ class WarpClientController(context: Context) {
         connectHost(last, silentFail = true, onConnected = onConnected)
     }
 
-    fun updateSettings(transform: (ClientSettings) -> ClientSettings) {
-        val next = transform(_state.value.settings)
-        store.saveSettings(next)
-        _state.value = _state.value.copy(settings = next)
-    }
-
-    fun openPinDialog(host: DiscoveredHost) {
-        val addr = host.addresses.firstOrNull().orEmpty()
-        if (addr.isBlank()) {
-            _state.value = _state.value.copy(statusMessage = "Host ${host.hostName} has no IP address")
-            return
+    /**
+     * Silently updates stored LAN IPs for already-paired PCs when mDNS/UDP discovery detects
+     * a DHCP address change, and auto-connects if no host is currently active.
+     */
+    fun refreshPairedHostAddresses(discoveredHosts: List<DiscoveredHost>) {
+        if (discoveredHosts.isEmpty()) return
+        val cur = _state.value
+        if (cur.pairedHosts.isEmpty()) return
+        var updatedList = cur.pairedHosts
+        var changed = false
+        for (discovered in discoveredHosts) {
+            val freshIp = discovered.addresses.firstOrNull { it.isNotBlank() } ?: continue
+            val existing = updatedList.firstOrNull { it.hostUuid == discovered.hostUuid } ?: continue
+            if (existing.address != freshIp || existing.controlPort != discovered.controlPort) {
+                val refreshed = existing.copy(
+                    hostName = discovered.hostName.ifBlank { existing.hostName },
+                    address = freshIp,
+                    controlPort = discovered.controlPort,
+                    mediaPort = discovered.mediaPort,
+                    macAddress = discovered.macAddress.ifBlank { existing.macAddress },
+                )
+                updatedList = store.upsertPairedHost(refreshed)
+                changed = true
+            }
         }
-        _state.value = _state.value.copy(
-            pairingTarget = PairingTarget(
-                hostName = host.hostName,
-                address = addr,
-                controlPort = host.controlPort,
-                mediaPort = host.mediaPort,
-                macAddress = host.macAddress,
-            ),
-        )
+        if (changed) {
+            _state.value = _state.value.copy(pairedHosts = updatedList)
+        }
+        if (_state.value.activeHost == null && !_state.value.isBusy) {
+            val reachableLast = updatedList.lastOrNull { p ->
+                discoveredHosts.any { it.hostUuid == p.hostUuid }
+            }
+            if (reachableLast != null) {
+                connectHost(reachableLast, silentFail = true)
+            }
+        }
     }
 
-    fun openManualPairing(hostName: String, address: String, port: Int) {
-        _state.value = _state.value.copy(
-            pairingTarget = PairingTarget(
-                hostName = hostName.ifBlank { address },
-                address = address.trim(),
-                controlPort = port,
-                mediaPort = port + 1,
-                macAddress = "",
-            ),
-        )
+    fun updateSettings(transform: (ClientSettings) -> ClientSettings) {
+        val prev = _state.value
+        val next = transform(prev.settings)
+        store.saveSettings(next)
+        val refreshedStatus = if (prev.settings.language != next.language &&
+            (prev.statusMessage == "Sẵn sàng" || prev.statusMessage == "Ready")
+        ) {
+            if (next.language == AppLanguage.VI) "Sẵn sàng" else "Ready"
+        } else {
+            prev.statusMessage
+        }
+        _state.value = prev.copy(settings = next, statusMessage = refreshedStatus)
     }
 
-    fun dismissPinDialog() {
-        _state.value = _state.value.copy(pairingTarget = null)
+    fun applyQualityPreset(preset: QualityPreset, maxDeviceHz: Int) {
+        val supportsHevc = hasHardwareDecoder("video/hevc")
+        updateSettings { it.withPreset(preset, maxDeviceHz = maxDeviceHz, supportsHevc = supportsHevc) }
     }
+
+    private fun hasHardwareDecoder(mime: String): Boolean = runCatching {
+        MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos.any { info ->
+            !info.isEncoder && info.supportedTypes.any { it.equals(mime, ignoreCase = true) }
+        }
+    }.getOrDefault(true)
 
     /**
      * Instant QR Code pairing: parses `warpstation://pair/v1?...`, probes all advertised LAN/VPN IPs,
      * verifies the pinned host TLS fingerprint, exchanges HMAC proof, and enters Console Home.
      */
     fun pairWithQrUri(rawUri: String, onPaired: () -> Unit = {}) {
-        val payload = QrPairingPayload.fromUri(rawUri).getOrElse { err ->
-            _state.value = _state.value.copy(statusMessage = "Invalid QR: ${err.message}")
+        val payload = QrPairingPayload.fromUri(rawUri).getOrElse {
+            val isVi = _state.value.settings.language == AppLanguage.VI
+            _state.value = _state.value.copy(
+                statusMessage = if (isVi) "Mã QR không hợp lệ" else "Invalid QR code",
+            )
             return
         }
         val cur = _state.value
+        val isVi = cur.settings.language == AppLanguage.VI
         _state.value = cur.copy(
             isBusy = true,
-            statusMessage = "Linking ${payload.hostName} via QR...",
+            statusMessage = if (isVi) "Đang kết nối ${payload.hostName}..." else "Connecting to ${payload.hostName}...",
         )
 
         scope.launch {
@@ -155,7 +177,13 @@ class WarpClientController(context: Context) {
                 }.awaitAll().filterNotNull()
 
                 val winner = matched.firstOrNull()
-                    ?: error("Could not reach ${payload.hostName} on ${payload.addresses.joinToString()}")
+                    ?: error(
+                        if (isVi) {
+                            "Không tìm thấy PC. Hãy dùng chung Wi-Fi và cho phép kết nối trên PC."
+                        } else {
+                            "Could not reach your PC. Make sure you're on the same Wi-Fi."
+                        },
+                    )
                 // Close any secondary winning sockets
                 matched.drop(1).forEach { (_, extraTls) -> runCatching { extraTls.close() } }
 
@@ -185,71 +213,24 @@ class WarpClientController(context: Context) {
             }.onSuccess { (record, updatedList, meta) ->
                 _state.value = _state.value.copy(
                     isBusy = false,
-                    pairingTarget = null,
                     pairedHosts = updatedList,
                     activeHost = record,
                     focusVddAvailable = meta.first,
                     activeHostVersion = meta.second,
                     games = meta.third,
-                    statusMessage = "Linked to ${record.hostName}",
+                    statusMessage = if (isVi) {
+                        "Đã kết nối ${record.hostName}"
+                    } else {
+                        "Connected to ${record.hostName}"
+                    },
                 )
                 fetchAndCacheArtwork(record, meta.third)
                 onPaired()
             }.onFailure { err ->
                 _state.value = _state.value.copy(
                     isBusy = false,
-                    statusMessage = "QR link failed: ${err.message}",
-                )
-            }
-        }
-    }
-
-    fun submitPinPairing(pin: String, onPaired: () -> Unit = {}) {
-        val target = _state.value.pairingTarget ?: return
-        val cur = _state.value
-        _state.value = cur.copy(isBusy = true, statusMessage = "Pairing with ${target.address}...")
-
-        scope.launch {
-            runCatching {
-                HostTlsClient.connect(target.address, target.controlPort, expectedFingerprintHex = null).use { tls ->
-                    val res = tls.performPinPairing(
-                        clientUuid = cur.clientUuid,
-                        deviceName = "${Build.MANUFACTURER} ${Build.MODEL}",
-                        clientCertFingerprintHex = cur.clientCertFingerprintHex,
-                        pin = pin.trim(),
-                    )
-                    require(res.paired) { res.reason ?: "Invalid PIN" }
-                    val ack = tls.hello(cur.clientUuid, Build.MODEL)
-                    val record = PairedHostRecord(
-                        hostUuid = ack.hostUuid,
-                        hostName = ack.hostName,
-                        address = target.address,
-                        controlPort = target.controlPort,
-                        mediaPort = target.mediaPort,
-                        macAddress = target.macAddress,
-                        certFingerprintHex = tls.peerCertFingerprintHex,
-                    )
-                    val updatedList = store.upsertPairedHost(record)
-                    val games = runCatching { tls.listGames() }.getOrDefault(emptyList())
-                    Triple(record, updatedList, Triple(ack.focusVddAvailable, ack.hostVersion, games))
-                }
-            }.onSuccess { (record, updatedList, meta) ->
-                _state.value = _state.value.copy(
-                    isBusy = false,
-                    pairingTarget = null,
-                    pairedHosts = updatedList,
-                    activeHost = record,
-                    focusVddAvailable = meta.first,
-                    activeHostVersion = meta.second,
-                    games = meta.third,
-                    statusMessage = "Paired & linked to ${record.hostName}",
-                )
-                fetchAndCacheArtwork(record, meta.third)
-                onPaired()
-            }.onFailure { err ->
-                _state.value = _state.value.copy(
-                    isBusy = false,
-                    statusMessage = "Pairing failed: ${err.message}",
+                    statusMessage = err.message?.takeIf { it.isNotBlank() && !it.contains(":") }
+                        ?: if (isVi) "Kết nối QR chưa thành công, hãy thử lại" else "Could not link PC, please try again",
                 )
             }
         }
@@ -257,8 +238,12 @@ class WarpClientController(context: Context) {
 
     fun connectHost(record: PairedHostRecord, silentFail: Boolean = false, onConnected: () -> Unit = {}) {
         val cur = _state.value
+        val isVi = cur.settings.language == AppLanguage.VI
         if (!silentFail) {
-            _state.value = cur.copy(isBusy = true, statusMessage = "Connecting to ${record.hostName}...")
+            _state.value = cur.copy(
+                isBusy = true,
+                statusMessage = if (isVi) "Đang kết nối ${record.hostName}..." else "Connecting to ${record.hostName}...",
+            )
         }
         scope.launch {
             runCatching {
@@ -275,9 +260,9 @@ class WarpClientController(context: Context) {
                 }
             }.onSuccess { (ack, games, resumable) ->
                 val msg = if (resumable != null) {
-                    "Linked to ${record.hostName} • Instant Resume Ready"
+                    if (isVi) "Đã kết nối • Sẵn sàng tiếp tục" else "Connected • Ready to resume"
                 } else {
-                    "Linked to ${record.hostName} (${games.size} games)"
+                    if (isVi) "Đã kết nối (${games.size} game)" else "Connected (${games.size} games)"
                 }
                 _state.value = _state.value.copy(
                     isBusy = false,
@@ -289,10 +274,16 @@ class WarpClientController(context: Context) {
                 )
                 fetchAndCacheArtwork(record, games)
                 onConnected()
-            }.onFailure { err ->
+            }.onFailure {
                 _state.value = _state.value.copy(
                     isBusy = false,
-                    statusMessage = if (silentFail) cur.statusMessage else "Connect failed: ${err.message}",
+                    statusMessage = if (silentFail) {
+                        cur.statusMessage
+                    } else if (isVi) {
+                        "Chưa kết nối được PC"
+                    } else {
+                        "Could not reach PC"
+                    },
                 )
             }
         }
@@ -378,20 +369,23 @@ class WarpClientController(context: Context) {
     }
 
     fun checkAndroidUpdate() {
-        _state.value = _state.value.copy(androidUpdateStatus = "Checking GitHub Releases...")
+        val isVi = _state.value.settings.language == AppLanguage.VI
+        _state.value = _state.value.copy(
+            androidUpdateStatus = if (isVi) "Đang kiểm tra bản mới..." else "Checking for updates...",
+        )
         scope.launch {
             GitHubReleaseUpdater.checkLatestRelease().onSuccess { info ->
                 _state.value = _state.value.copy(
                     androidReleaseInfo = info,
                     androidUpdateStatus = if (info.updateAvailable) {
-                        "New mobile build ${info.latestVersion} available"
+                        if (isVi) "Có bản mới ${info.latestVersion}" else "Update ${info.latestVersion} available"
                     } else {
-                        "Mobile app is up to date (${info.currentVersion})"
+                        if (isVi) "Bạn đang dùng bản mới nhất" else "You're up to date"
                     },
                 )
-            }.onFailure { err ->
+            }.onFailure {
                 _state.value = _state.value.copy(
-                    androidUpdateStatus = "Check failed: ${err.message}",
+                    androidUpdateStatus = if (isVi) "Không kiểm tra được lúc này" else "Could not check right now",
                 )
             }
         }
@@ -399,8 +393,9 @@ class WarpClientController(context: Context) {
 
     fun downloadAndInstallAndroidUpdate(activityContext: Context) {
         val info = _state.value.androidReleaseInfo ?: return
+        val isVi = _state.value.settings.language == AppLanguage.VI
         _state.value = _state.value.copy(
-            androidUpdateStatus = "Downloading ${info.latestVersion}...",
+            androidUpdateStatus = if (isVi) "Đang tải ${info.latestVersion}..." else "Downloading ${info.latestVersion}...",
             androidUpdateProgress = 5,
         )
         scope.launch {
@@ -408,13 +403,13 @@ class WarpClientController(context: Context) {
                 val res = GitHubReleaseUpdater.downloadAndVerifyApk(appContext, info) { pct ->
                     _state.value = _state.value.copy(
                         androidUpdateProgress = pct,
-                        androidUpdateStatus = "Downloading & verifying SHA-256 ($pct%)...",
+                        androidUpdateStatus = if (isVi) "Đang tải ($pct%)..." else "Downloading ($pct%)...",
                     )
                 }
             ) {
                 is AndroidUpdateResult.NeedsInstallPermission -> {
                     _state.value = _state.value.copy(
-                        androidUpdateStatus = "Grant 'Install unknown apps' permission, then tap Update again",
+                        androidUpdateStatus = if (isVi) "Hãy cho phép cài đặt rồi bấm Cập nhật lại" else "Allow install permission, then tap Update again",
                         androidUpdateProgress = 0,
                     )
                     activityContext.startActivity(res.settingsIntent)
@@ -422,18 +417,14 @@ class WarpClientController(context: Context) {
                 is AndroidUpdateResult.ReadyToInstall -> {
                     _state.value = _state.value.copy(
                         androidUpdateProgress = 100,
-                        androidUpdateStatus = if (res.signingCertMatches) {
-                            "SHA-256 verified. Launching Android installer..."
-                        } else {
-                            "SHA-256 verified (different signing cert — may ask to reinstall)."
-                        },
+                        androidUpdateStatus = if (isVi) "Sẵn sàng cài đặt" else "Ready to install",
                     )
                     GitHubReleaseUpdater.launchApkInstaller(activityContext, res.apkFile)
                 }
                 is AndroidUpdateResult.Error -> {
                     _state.value = _state.value.copy(
                         androidUpdateProgress = 0,
-                        androidUpdateStatus = "Update error: ${res.message}",
+                        androidUpdateStatus = if (isVi) "Không cập nhật được lúc này" else "Could not update right now",
                     )
                 }
             }
@@ -442,26 +433,31 @@ class WarpClientController(context: Context) {
 
     fun checkHostUpdate() {
         val host = _state.value.activeHost ?: return
-        _state.value = _state.value.copy(statusMessage = "Checking PC updates...")
+        val isVi = _state.value.settings.language == AppLanguage.VI
+        _state.value = _state.value.copy(
+            statusMessage = if (isVi) "Đang kiểm tra bản mới trên PC..." else "Checking PC updates...",
+        )
         scope.launch {
             runCatching {
                 HostTlsClient.connect(host.address, host.controlPort, expectedFingerprintHex = host.certFingerprintHex).use { tls ->
                     tls.hello(_state.value.clientUuid, Build.MODEL)
                     tls.sendControl(ControlMessage.CheckHostUpdate)
                     tls.readControl() as? ControlMessage.HostUpdateStatus
-                        ?: error("Unexpected response to CheckHostUpdate")
+                        ?: error("unexpected_response")
                 }
             }.onSuccess { status ->
                 _state.value = _state.value.copy(
                     hostUpdateStatus = status,
                     statusMessage = if (status.updateAvailable) {
-                        "PC update ${status.latestVersion} available"
+                        if (isVi) "PC có bản mới ${status.latestVersion}" else "PC update ${status.latestVersion} available"
                     } else {
-                        "PC Host v${status.currentVersion} is up to date"
+                        if (isVi) "PC đã ở bản mới nhất" else "PC is up to date"
                     },
                 )
-            }.onFailure { err ->
-                _state.value = _state.value.copy(statusMessage = "PC update check failed: ${err.message}")
+            }.onFailure {
+                _state.value = _state.value.copy(
+                    statusMessage = if (isVi) "Chưa kiểm tra được bản cập nhật PC" else "Could not check PC updates",
+                )
             }
         }
     }
@@ -469,8 +465,9 @@ class WarpClientController(context: Context) {
     fun triggerHostUpdate() {
         val host = _state.value.activeHost ?: return
         val target = _state.value.hostUpdateStatus?.latestVersion
+        val isVi = _state.value.settings.language == AppLanguage.VI
         _state.value = _state.value.copy(
-            statusMessage = "Triggering update on ${host.hostName}...",
+            statusMessage = if (isVi) "Đang cập nhật ${host.hostName}..." else "Updating ${host.hostName}...",
         )
         scope.launch {
             var restarting = false
@@ -489,13 +486,13 @@ class WarpClientController(context: Context) {
                             _state.value = _state.value.copy(
                                 hostUpdateStatus = msg,
                                 statusMessage = when (msg.phase) {
-                                    UpdatePhase.Downloading -> "PC downloading (${msg.progressPct}%)..."
-                                    UpdatePhase.Verifying -> "PC verifying SHA-256..."
-                                    UpdatePhase.Applying -> "PC staging files..."
-                                    UpdatePhase.Restarting -> "PC restarting into new version..."
-                                    UpdatePhase.UpToDate -> "PC is already up to date"
-                                    UpdatePhase.Failed -> "PC update failed: ${msg.error}"
-                                    else -> "PC updating..."
+                                    UpdatePhase.Downloading -> if (isVi) "Đang tải trên PC (${msg.progressPct}%)..." else "Downloading on PC (${msg.progressPct}%)..."
+                                    UpdatePhase.Verifying -> if (isVi) "Đang chuẩn bị cài đặt trên PC..." else "Preparing PC update..."
+                                    UpdatePhase.Applying -> if (isVi) "Đang cài đặt trên PC..." else "Installing on PC..."
+                                    UpdatePhase.Restarting -> if (isVi) "PC đang khởi động lại..." else "PC is restarting..."
+                                    UpdatePhase.UpToDate -> if (isVi) "PC đã ở bản mới nhất" else "PC is up to date"
+                                    UpdatePhase.Failed -> if (isVi) "Chưa cập nhật được PC" else "Could not update PC"
+                                    else -> if (isVi) "Đang cập nhật PC..." else "Updating PC..."
                                 },
                             )
                             if (msg.phase == UpdatePhase.Restarting) {
@@ -508,9 +505,11 @@ class WarpClientController(context: Context) {
                         }
                     }
                 }
-            }.onFailure { err ->
+            }.onFailure {
                 if (!restarting) {
-                    _state.value = _state.value.copy(statusMessage = "Remote PC update error: ${err.message}")
+                    _state.value = _state.value.copy(
+                        statusMessage = if (isVi) "Chưa cập nhật được PC" else "Could not update PC",
+                    )
                 }
             }
 
@@ -529,24 +528,34 @@ class WarpClientController(context: Context) {
     }
 
     fun wakeHost(record: PairedHostRecord) {
+        val isVi = _state.value.settings.language == AppLanguage.VI
         if (record.macAddress.isBlank()) {
-            _state.value = _state.value.copy(statusMessage = "No MAC address stored for ${record.hostName}")
+            _state.value = _state.value.copy(
+                statusMessage = if (isVi) "Chưa thể bật PC này từ xa" else "Cannot wake this PC remotely",
+            )
             return
         }
         scope.launch {
             runCatching {
                 WakeOnLan.sendMagicPacket(record.macAddress)
             }.onSuccess {
-                _state.value = _state.value.copy(statusMessage = "Sent Wake-on-LAN packet to ${record.hostName}")
-            }.onFailure { err ->
-                _state.value = _state.value.copy(statusMessage = "WoL failed: ${err.message}")
+                _state.value = _state.value.copy(
+                    statusMessage = if (isVi) "Đang gửi tín hiệu bật ${record.hostName}" else "Waking up ${record.hostName}",
+                )
+            }.onFailure {
+                _state.value = _state.value.copy(
+                    statusMessage = if (isVi) "Chưa gửi được tín hiệu bật PC" else "Could not wake PC",
+                )
             }
         }
     }
 
     fun launchStream(activityContext: Context, game: GameEntry) {
+        val isVi = _state.value.settings.language == AppLanguage.VI
         val host = _state.value.activeHost ?: run {
-            _state.value = _state.value.copy(statusMessage = "Link a Windows Host first")
+            _state.value = _state.value.copy(
+                statusMessage = if (isVi) "Hãy kết nối PC trước" else "Connect your PC first",
+            )
             return
         }
         val intent = Intent(activityContext, StreamActivity::class.java).apply {

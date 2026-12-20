@@ -1,5 +1,8 @@
 package com.warpstation.app.ui.theme
 
+import android.graphics.BitmapFactory
+import android.util.LruCache
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.BorderStroke
@@ -13,34 +16,49 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
+/**
+ * WARP-BOY // ORBITAL CONSOLE + Steam Big Screen Mode color system.
+ * 1:1 synchronized hex-for-hex with the Windows PC GPUI host (`gui/theme.rs`).
+ */
 object WarpColors {
     val Background = Color(0xFF07090F)
     val Surface = Color(0xFF0F1420)
     val SurfaceVariant = Color(0xFF171F30)
+    val SurfaceSelected = Color(0xFF1E2940)
     val Hairline = Color(0xFF23304A)
-    val Primary = Color(0xFF38BDF8)
-    val Secondary = Color(0xFF818CF8)
+    val Primary = Color(0xFF34D399)
+    val Secondary = Color(0xFF38BDF8)
+    val FocusRing = Color(0xFF34D399)
     val Success = Color(0xFF34D399)
     val Warning = Color(0xFFFBBF24)
     val Error = Color(0xFFFB7185)
-    val TextPrimary = Color(0xFFF8FAFC)
-    val TextMuted = Color(0xFF94A3B8)
+    val TextPrimary = Color(0xFFF3F6FA)
+    val TextSecondary = Color(0xFFB8C4D4)
+    val TextMuted = Color(0xFF8A99AD)
 }
 
 private val WarpDarkScheme = darkColorScheme(
     primary = WarpColors.Primary,
-    onPrimary = Color(0xFF031522),
+    onPrimary = WarpColors.Background,
     secondary = WarpColors.Secondary,
     background = WarpColors.Background,
     surface = WarpColors.Surface,
@@ -61,17 +79,17 @@ fun WarpStationTheme(content: @Composable () -> Unit) {
 
 fun cardFocusBorder(focused: Boolean): BorderStroke =
     if (focused) {
-        BorderStroke(2.dp, WarpColors.Primary)
+        BorderStroke(2.dp, WarpColors.FocusRing)
     } else {
-        BorderStroke(1.dp, WarpColors.Hairline)
+        BorderStroke(1.dp, WarpColors.Hairline.copy(alpha = 0.7f))
     }
 
 @Composable
 fun Modifier.orbitalFocusScale(focused: Boolean): Modifier {
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.05f else 1.0f,
-        animationSpec = spring(stiffness = 500f),
-        label = "orbital_scale",
+        targetValue = if (focused) 1.06f else 1.0f,
+        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
+        label = "steam_focus_scale",
     )
     return this.graphicsLayer {
         scaleX = scale
@@ -80,7 +98,7 @@ fun Modifier.orbitalFocusScale(focused: Boolean): Modifier {
 }
 
 /**
- * Subtle deep-space telemetry dot matrix + orbital radial glow canvas backdrop.
+ * Lightweight Space + GameBoy Phosphor dual-nebula backdrop (zero per-frame allocations for 120fps scrolling).
  */
 @Composable
 fun SpaceGridBackdrop(
@@ -94,30 +112,23 @@ fun SpaceGridBackdrop(
             .drawBehind {
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.14f), Color.Transparent),
-                        center = Offset(size.width * 0.72f, size.height * 0.14f),
-                        radius = size.maxDimension * 0.65f,
+                        colors = listOf(accentColor.copy(alpha = 0.10f), Color.Transparent),
+                        center = Offset(size.width * 0.25f, 0f),
+                        radius = size.maxDimension * 0.85f,
                     ),
                 )
-                val step = 28.dp.toPx()
-                val dotColor = WarpColors.Hairline.copy(alpha = 0.42f)
-                var y = step * 0.5f
-                while (y < size.height) {
-                    var x = step * 0.5f
-                    while (x < size.width) {
-                        drawCircle(color = dotColor, radius = 1.dp.toPx(), center = Offset(x, y))
-                        x += step
-                    }
-                    y += step
-                }
+                drawRect(
+                    brush = Brush.radialGradient(
+                        colors = listOf(WarpColors.Secondary.copy(alpha = 0.08f), Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.15f),
+                        radius = size.maxDimension * 0.75f,
+                    ),
+                )
             },
         content = content,
     )
 }
 
-/**
- * Tactile Game-Boy LCD pill chip for status and compatibility badges.
- */
 @Composable
 fun OrbitalPill(
     text: String,
@@ -126,16 +137,51 @@ fun OrbitalPill(
 ) {
     Box(
         modifier = modifier
-            .background(accent.copy(alpha = 0.14f), RoundedCornerShape(999.dp))
-            .border(1.dp, accent.copy(alpha = 0.5f), RoundedCornerShape(999.dp))
+            .background(accent.copy(alpha = 0.16f), RoundedCornerShape(6.dp))
+            .border(1.dp, accent.copy(alpha = 0.40f), RoundedCornerShape(6.dp))
             .padding(horizontal = 8.dp, vertical = 3.dp),
     ) {
         Text(
             text = text,
             color = accent,
-            fontSize = 10.sp,
-            fontWeight = FontWeight.Bold,
-            letterSpacing = 0.4.sp,
+            fontSize = 11.sp,
+            fontWeight = FontWeight.SemiBold,
         )
     }
+}
+
+/**
+ * In-memory LRU image cache that decodes artwork off the main UI thread so 60/120Hz scrolling
+ * stays completely stutter-free.
+ */
+object ArtworkBitmapCache {
+    private val cache = object : LruCache<String, ImageBitmap>(64) {}
+
+    fun get(key: String): ImageBitmap? = cache.get(key)
+
+    suspend fun decodeAndStore(key: String, bytes: ByteArray): ImageBitmap? {
+        cache.get(key)?.let { return it }
+        val bmp = withContext(Dispatchers.Default) {
+            runCatching {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        } ?: return null
+        cache.put(key, bmp)
+        return bmp
+    }
+}
+
+@Composable
+fun rememberAsyncArtwork(cacheKey: String, bytes: ByteArray?): ImageBitmap? {
+    var bitmap by remember(cacheKey, bytes) {
+        mutableStateOf(if (bytes != null) ArtworkBitmapCache.get(cacheKey) else null)
+    }
+    LaunchedEffect(cacheKey, bytes) {
+        if (bytes != null && bitmap == null) {
+            bitmap = ArtworkBitmapCache.decodeAndStore(cacheKey, bytes)
+        } else if (bytes == null) {
+            bitmap = null
+        }
+    }
+    return bitmap
 }

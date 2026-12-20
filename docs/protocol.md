@@ -8,9 +8,9 @@ Specification derived from [PLAN.md §2.2](../PLAN.md#22-kiến-trúc-giao-thứ
    - mDNS TXT keys: `ver`, `uuid`, `name`, `ctrl`, `media`, `mac`, `busy` (`DiscoveredHost`).
    - Wake-on-LAN: 102-byte magic packet (`6 x 0xFF` + `16 x MAC`) targeting UDP port `9`.
 
-2. **Pairing (`PairingPinProof` / `QrPairingPayload` / `warp-proto::pairing`):**
-   - **Instant QR Pairing (`warpstation://pair/v1`):** Encodes `host_uuid`, `host_name`, multi-IP `addrs` (LAN + VPN), `control_port`, `hostFingerprintHex`, `mac`, `pairingToken` (`QR_TOKEN_TTL_SECS = 120`), and `ttl`.
-   - **Fallback 6-digit PIN (`PIN_TTL_SECS = 60`):** SHA-256 X.509 DER certificate fingerprints (`CertFingerprint`) and HMAC-SHA256 proof binding `"warpstation-pair-v1" || client_nonce(16) || host_nonce(16) || client_fp(32) || host_fp(32)` (shared between QR token and PIN secrets).
+2. **Pairing (`QrPairingPayload` / `warp-proto::pairing`):**
+   - **100% QR-Only Pairing (`warpstation://pair/v1`):** Encodes `host_uuid`, `host_name`, multi-IP `addrs` (LAN + VPN), `control_port`, `hostFingerprintHex`, `mac`, `pairingToken` (`QR_TOKEN_TTL_SECS = 120`), and `ttl`.
+   - **Cryptographic Proof:** SHA-256 X.509 DER certificate fingerprints (`CertFingerprint`) and HMAC-SHA256 proof binding `"warpstation-pair-v1" || client_nonce(16) || host_nonce(16) || client_fp(32) || host_fp(32)` (server strictly rejects pairing unless an active QR token exists; manual IP/PIN UI is removed).
 
 3. **Control Channel (`TCP + TLS 1.3`, default port `48100`):**
    - Frame layout: `[u32 BE payload_len][UTF-8 JSON]` (`MAX_CONTROL_FRAME_BYTES = 4 MiB`).

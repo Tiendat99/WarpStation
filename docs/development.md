@@ -25,7 +25,7 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 cargo run --bin warp-station -- doctor
 cargo run --bin warp-station -- doctor --json
-cargo run --bin warp-station            # Launches eframe/egui GUI + System Tray (--minimized supported)
+cargo run --bin warp-station            # Launches native GPUI console + System Tray (--minimized supported)
 
 # Bundle dist/warp-station-windows-x64.zip, dist/WarpStation-android.apk, dist/SHA256SUMS.txt
 .\scripts\package-release.ps1

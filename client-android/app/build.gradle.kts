@@ -14,8 +14,8 @@ android {
         applicationId = "com.warpstation.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("WARP_VERSION_CODE")?.toIntOrNull()) ?: 2
-        versionName = System.getenv("WARP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.2.0"
+        versionCode = (System.getenv("WARP_VERSION_CODE")?.toIntOrNull()) ?: 3
+        versionName = System.getenv("WARP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.3.0"
     }
 
     val keystorePath = System.getenv("WARP_KEYSTORE_PATH")

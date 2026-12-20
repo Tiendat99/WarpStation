@@ -2,6 +2,31 @@
 
 All notable changes to **WarpStation** are documented in this file.
 
+## [v0.3.0] — 2026-12-21
+
+### Highlights
+- **Native GPUI Windows Host Console (`gpui 0.3.0`):**
+  - Replaced `eframe`/`egui` completely with a custom frameless DirectX 11 **GPUI** console synced 1:1 with Android Jetpack Compose (`#07090F` void canvas, `#34D399` phosphor mint, `#38BDF8` ion cyan).
+  - 5 clean tabs (`Trang chủ` / `Home`, `Thư viện` / `Library`, `Kết nối` / `Connect`, `Steam`, `Cài đặt` / `Settings`), keyboard & XInput gamepad navigation (`gamepad_nav.rs` via dynamic `xinput1_4.dll` / `xinput9_1_0.dll`), and `QuitMode::Explicit` System Tray minimize/reopen (`0%` GPU when closed to tray).
+- **100% QR-Only Pairing & Open-and-Play UX:**
+  - Removed all manual IP/Port entry, 6-digit PIN UI, and Paste QR URI flows on both Windows and Android.
+  - Android auto-reconnects to the last paired PC (or opens straight into the responsive CameraX QR scanner when unpaired); mDNS/UDP discovery runs silently only to refresh changed LAN IPs of paired PCs.
+  - Built-in `Steam Big Picture` and `Windows Desktop` quick launch cards alongside the auto-scanned game shelf.
+- **Minimal Gamer-Friendly UI Overhaul (PC & Android):**
+  - Removed technical jargon across every visible screen (`AppID`, raw `.exe` paths, `TLS 1.3`, raw UUID/LAN IP pills, `Dry-Run Diff`, `GPU Adapters`, `WASAPI Loopback`, `QWAVE`, `SHA-256`, `vdd_settings.xml`, `WARP-BOY // OS`, `Zero IP`, `Instant Resume`, `UAC/LOCK`, `IDR`, `Telemetry Pill`, `Low Latency`/`VSYNC`).
+  - Unified Vietnamese & English copy across PC GPUI, Windows System Tray menu, Android Compose UI, `WarpClientController` status banners, and `InStreamQuickMenuOverlay`.
+- **Streaming & Display Completeness:**
+  - 1-click online VDD provisioning (`provision_online_vdd` with SHA-256 verification) + named-pipe/IOCTL hot-control (`MTTVirtualDisplayPipe` / `SudoVda` / `ParsecVda`).
+  - Decoupled `PointerUpdate` hardware cursor over UDP AEAD + Android overlay bitmap rendering.
+  - `GamepadToKbMouseMapper` (`ControllerMode::SendInputKbMouse`) and dynamic `OptionalViGemAdapter`.
+  - 15-second seamless reconnect loop inside Android `StreamActivity`.
+- **Stability & QA Fixes:**
+  - Fixed Android Kotlin `Long` overflow on Rust `u64` `long_app_id` values with bit 63 set (`UnsignedLongAsLongSerializer`).
+  - Fixed potential duplicate `steam_big_picture` Compose key crash when Steam is installed on PC (`distinctBy { it.gameId }`).
+  - Replaced single `worker_rx` with multi-producer channel + `active_workers` counter in PC GPUI so concurrent background jobs never drop each other, and prevented stale SteamGridDB results when switching inspected games.
+  - Fixed Android rotation re-opening the QR Scanner and added responsive landscape reticle sizing + full-width `SettingsCard` alignment.
+  - Fixed `scripts/package-release.ps1` PowerShell hashtable splatting & exit-code propagation, plus `.github/workflows/release.yml` default `config.toml` keys.
+
 ## [v0.2.0] — 2026-12-14
 
 ### Highlights

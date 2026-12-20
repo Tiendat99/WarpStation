@@ -18,13 +18,13 @@ $repoRoot = Resolve-Path (Join-Path $PSScriptRoot "..")
 $distDir = Join-Path $repoRoot "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 
-$hostArgs = @("-Release")
-if ($SkipTests) { $hostArgs += "-SkipTests" }
-& (Join-Path $PSScriptRoot "build-host.ps1") @hostArgs
+$hostParams = @{ Release = $true; SkipTests = [bool]$SkipTests }
+& (Join-Path $PSScriptRoot "build-host.ps1") @hostParams
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-$androidArgs = @("-Release")
-if ($SkipTests) { $androidArgs += "-SkipTests" }
-& (Join-Path $PSScriptRoot "build-android.ps1") @androidArgs
+$androidParams = @{ Release = $true; SkipTests = [bool]$SkipTests }
+& (Join-Path $PSScriptRoot "build-android.ps1") @androidParams
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $stageRoot = Join-Path $distDir "WarpStation"
 if (Test-Path $stageRoot) {
@@ -53,8 +53,8 @@ if ($env:WARP_WINDOWS_PFX -and (Test-Path $env:WARP_WINDOWS_PFX)) {
 }
 
 $readmeTxt = @(
-    "WARP-BOY // ORBITAL CONSOLE (Windows Portable Host)",
-    "===================================================",
+    "WarpStation (Windows Portable Host)",
+    "===================================",
     "",
     "1. PORTABLE QUICK START",
     "   - Extract the entire WarpStation folder anywhere (e.g. D:\WarpStation\).",
@@ -62,9 +62,9 @@ $readmeTxt = @(
     "   - All settings, backups, certificates, SteamGridDB cache, and staged updates stay inside .\data\.",
     "   - Run from PowerShell for CLI diagnostics: .\warp-station.exe doctor",
     "",
-    "2. INSTANT QR PAIRING",
+    "2. INSTANT QR-ONLY PAIRING",
     "   - Open Link QR in the left Orbital rail.",
-    "   - Open WarpStation on Android -> Scan QR Code (or select LAN mDNS / enter PIN fallback).",
+    "   - Open WarpStation on Android -> Scan QR Code (100% QR-Only, zero manual IP or PIN entry).",
     "",
     "3. STEAMGRIDDB AUTO-ARTWORK & STEAM SYNC",
     "   - Add your game folders in Vault / Settings.",
@@ -86,12 +86,13 @@ Copy-Item -Force (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") (Join-Path $stag
 $defaultConfigToml = @(
     "# WarpStation Portable Host Configuration",
     "# Stored cleanly inside .\data\config.toml alongside warp-station.exe",
-    'ui_language = "vi"',
+    'language = "vi"',
     "control_port = 48100",
-    "udp_port_start = 48101",
-    "udp_port_end = 48108",
+    "media_port = 48101",
+    "auto_sync_on_startup = true",
+    "minimize_to_tray_on_close = true",
     "auto_fetch_artwork = true",
-    'update_repo = "Tiendat99/WarpStation"'
+    "auto_check_updates = true"
 ) -join "`r`n"
 [IO.File]::WriteAllText((Join-Path $stageData "config.toml"), $defaultConfigToml, [System.Text.UTF8Encoding]::new($false))
 

@@ -6,6 +6,8 @@ pub mod shim_backend;
 pub mod vigem_optional;
 
 pub use gamepad::{GamepadBackend, GamepadRumble};
-pub use sendinput::{HostCursorSnapshot, SendInputInjector, query_host_cursor_snapshot};
+pub use sendinput::{
+    GamepadToKbMouseMapper, HostCursorSnapshot, SendInputInjector, query_host_cursor_snapshot,
+};
 pub use shim_backend::{EmbeddedShimImages, EmbeddedXInputShimBackend};
 pub use vigem_optional::OptionalViGemAdapter;

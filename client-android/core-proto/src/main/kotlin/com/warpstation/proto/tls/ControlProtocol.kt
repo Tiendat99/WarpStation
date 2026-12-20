@@ -10,10 +10,30 @@ import java.nio.ByteOrder
 import java.security.MessageDigest
 import javax.crypto.Mac
 import javax.crypto.spec.SecretKeySpec
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.builtins.serializer
+import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.Json
+
+/**
+ * Serializes Rust `u64` fields (e.g. Steam 64-bit `long_app_id` where bit 31/63 may be set
+ * for non-Steam shortcuts) into signed Kotlin `Long` bit-patterns without overflow errors.
+ */
+object UnsignedLongAsLongSerializer : KSerializer<Long> {
+    private val delegate = ULong.serializer()
+    override val descriptor: SerialDescriptor = delegate.descriptor
+
+    override fun serialize(encoder: Encoder, value: Long) {
+        delegate.serialize(encoder, value.toULong())
+    }
+
+    override fun deserialize(decoder: Decoder): Long = delegate.deserialize(decoder).toLong()
+}
 
 @Serializable
 enum class VideoCodec {
@@ -150,6 +170,7 @@ data class GameEntry(
     @SerialName("game_id")
     val gameId: String,
     val name: String,
+    @Serializable(with = UnsignedLongAsLongSerializer::class)
     @SerialName("long_app_id")
     val longAppId: Long,
     val compatibility: GameCompatibilityBadge,

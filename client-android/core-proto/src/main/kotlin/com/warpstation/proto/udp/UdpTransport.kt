@@ -452,3 +452,58 @@ data class TelemetryFeedback(
         }
     }
 }
+
+/**
+ * Decoupled zero-lag hardware cursor update (`Host -> Client`, `PacketType.POINTER_UPDATE`).
+ * Wire layout matches `warp_proto::media::PointerUpdate`.
+ */
+data class PointerUpdate(
+    val visible: Boolean,
+    val x: Int,
+    val y: Int,
+    val hotspotX: Int,
+    val hotspotY: Int,
+    val shapeId: Long,
+    val width: Int,
+    val height: Int,
+    val bgraPixels: ByteArray,
+) {
+    fun encode(): ByteArray {
+        val expected = width * height * 4
+        require(bgraPixels.isEmpty() || bgraPixels.size == expected) {
+            "Pointer pixel buffer mismatch: expected $expected, got ${bgraPixels.size}"
+        }
+        val buf = ByteBuffer.allocate(21 + bgraPixels.size).order(ByteOrder.BIG_ENDIAN)
+        buf.put(if (visible) 1.toByte() else 0.toByte())
+        buf.putInt(x)
+        buf.putInt(y)
+        buf.putShort(hotspotX.toShort())
+        buf.putShort(hotspotY.toShort())
+        buf.putInt(shapeId.toInt())
+        buf.putShort(width.toShort())
+        buf.putShort(height.toShort())
+        buf.put(bgraPixels)
+        return buf.array()
+    }
+
+    companion object {
+        fun decode(bytes: ByteArray): PointerUpdate {
+            require(bytes.size >= 21) { "Short pointer packet: ${bytes.size}" }
+            val buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
+            val visible = buf.get().toInt() != 0
+            val x = buf.getInt()
+            val y = buf.getInt()
+            val hotspotX = buf.getShort().toInt() and 0xFFFF
+            val hotspotY = buf.getShort().toInt() and 0xFFFF
+            val shapeId = buf.getInt().toLong() and 0xFFFF_FFFFL
+            val width = buf.getShort().toInt() and 0xFFFF
+            val height = buf.getShort().toInt() and 0xFFFF
+            val bgraPixels = ByteArray(bytes.size - 21)
+            buf.get(bgraPixels)
+            require(bgraPixels.isEmpty() || bgraPixels.size == width * height * 4) {
+                "Pointer pixel payload length mismatch"
+            }
+            return PointerUpdate(visible, x, y, hotspotX, hotspotY, shapeId, width, height, bgraPixels)
+        }
+    }
+}

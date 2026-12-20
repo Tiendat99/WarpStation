@@ -1,24 +1,78 @@
-//! WARP-BOY // ORBITAL CONSOLE theme, embedded brand/UI icon atlas, and bilingual strings.
+//! WARP-BOY // ORBITAL CONSOLE design tokens, font registration, icon atlas, and gamer-friendly Vi/En strings.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
-use eframe::egui::{self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, Stroke};
+use gpui::{App, Hsla, RenderImage, rgba};
+use image::{Frame, ImageBuffer, Rgba};
+use qrcode::{EcLevel, QrCode};
 use warp_steam::artwork::EMBEDDED_FONT_BYTES;
 
 use crate::config::UiLanguage;
 
-pub const BG_WINDOW: Color32 = Color32::from_rgb(7, 9, 15);
-pub const BG_PANEL: Color32 = Color32::from_rgb(15, 20, 32);
-pub const BG_CARD: Color32 = Color32::from_rgb(23, 31, 48);
-pub const BG_ELEVATED: Color32 = Color32::from_rgb(30, 41, 64);
-pub const BORDER_HAIRLINE: Color32 = Color32::from_rgb(35, 48, 74);
+// ============================================================================
+// Unified WARP-BOY // ORBITAL CONSOLE Palette (1:1 synced with Android Compose)
+// ============================================================================
 
-pub const ACCENT_PRIMARY: Color32 = Color32::from_rgb(56, 189, 248);
-pub const ACCENT_OK: Color32 = Color32::from_rgb(52, 211, 153);
-pub const ACCENT_WARN: Color32 = Color32::from_rgb(251, 191, 36);
-pub const ACCENT_DANGER: Color32 = Color32::from_rgb(251, 113, 133);
-pub const TEXT_PRIMARY: Color32 = Color32::from_rgb(248, 250, 252);
-pub const TEXT_MUTED: Color32 = Color32::from_rgb(148, 163, 184);
+#[inline]
+pub fn c_void_canvas() -> Hsla {
+    rgba(0x0709_0FFF).into()
+}
+
+#[inline]
+pub fn c_orbital_slate() -> Hsla {
+    rgba(0x0F14_20FF).into()
+}
+
+#[inline]
+pub fn c_cartridge_bay() -> Hsla {
+    rgba(0x171F_30FF).into()
+}
+
+#[inline]
+pub fn c_surface_hover() -> Hsla {
+    rgba(0x1E29_40FF).into()
+}
+
+#[inline]
+pub fn c_hairline() -> Hsla {
+    rgba(0x2330_4AFF).into()
+}
+
+#[inline]
+pub fn c_phosphor_mint() -> Hsla {
+    rgba(0x34D3_99FF).into()
+}
+
+#[inline]
+pub fn c_ion_cyan() -> Hsla {
+    rgba(0x38BD_F8FF).into()
+}
+
+#[inline]
+pub fn c_nebula_amber() -> Hsla {
+    rgba(0xFBBF_24FF).into()
+}
+
+#[inline]
+pub fn c_nova_coral() -> Hsla {
+    rgba(0xFB71_85FF).into()
+}
+
+#[inline]
+pub fn c_starlight() -> Hsla {
+    rgba(0xF3F6_FAFF).into()
+}
+
+#[inline]
+pub fn c_nebula_muted() -> Hsla {
+    rgba(0x8A99_ADFF).into()
+}
+
+#[inline]
+pub fn with_alpha(color: Hsla, alpha: f32) -> Hsla {
+    Hsla { a: alpha, ..color }
+}
 
 const APP_ICON_PNG: &[u8] = include_bytes!("../../../../../assets/icons/app_icon_256.png");
 const UI_STATION_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_station.png");
@@ -26,218 +80,370 @@ const UI_LIBRARY_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_lib
 const UI_QR_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_qr.png");
 const UI_STEAM_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_steam.png");
 const UI_SETTINGS_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_settings.png");
-const UI_DOCTOR_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_doctor.png");
 const UI_GAMEPAD_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_gamepad.png");
 const UI_ART_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_art.png");
 const UI_UPDATE_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_update.png");
 const UI_FOCUS_PNG: &[u8] = include_bytes!("../../../../../assets/icons/ui_focus.png");
 
-/// Preloaded GPU icon textures for the Orbital Console UI.
+/// Registers Vietnamese-capable `Be Vietnam Pro` font with GPUI's text system.
+pub fn register_embedded_fonts(cx: &App) {
+    let _ = cx
+        .text_system()
+        .add_fonts(vec![Cow::Borrowed(EMBEDDED_FONT_BYTES)]);
+}
+
+/// Converts an RGBA8 `image::RgbaImage` into a BGRA `gpui::RenderImage` for GPU upload.
+#[must_use]
+pub fn rgba_to_render_image(mut img: ImageBuffer<Rgba<u8>, Vec<u8>>) -> Arc<RenderImage> {
+    // GPUI RenderImage expects BGRA pixel order on all platforms.
+    for px in img.chunks_exact_mut(4) {
+        px.swap(0, 2);
+    }
+    Arc::new(RenderImage::new([Frame::new(img)]))
+}
+
+/// Decodes PNG/JPEG/WebP/ICO bytes into a GPUI `RenderImage`.
+pub fn decode_bytes_to_render_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
+    let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    Some(rgba_to_render_image(rgba))
+}
+
+/// Loads an image file from disk into a GPUI `RenderImage`.
+pub fn load_file_to_render_image(path: &std::path::Path) -> Option<Arc<RenderImage>> {
+    let rgba = image::open(path).ok()?.to_rgba8();
+    Some(rgba_to_render_image(rgba))
+}
+
+/// Renders a crisp high-contrast QR code (`warpstation://pair/v1?...`) into a GPUI `RenderImage`.
+#[must_use]
+pub fn generate_qr_render_image(uri: &str) -> Option<Arc<RenderImage>> {
+    let code = QrCode::with_error_correction_level(uri.as_bytes(), EcLevel::M).ok()?;
+    let qr_w = code.width();
+    let colors = code.to_colors();
+    let quiet = 4usize;
+    let scale = 8usize;
+    let total_modules = qr_w + quiet * 2;
+    let px_size = (total_modules * scale) as u32;
+    let mut bgra = vec![255u8; (px_size * px_size * 4) as usize];
+    for my in 0..qr_w {
+        for mx in 0..qr_w {
+            if matches!(colors[my * qr_w + mx], qrcode::Color::Dark) {
+                let start_x = (mx + quiet) * scale;
+                let start_y = (my + quiet) * scale;
+                for dy in 0..scale {
+                    for dx in 0..scale {
+                        let idx = ((start_y + dy) * px_size as usize + (start_x + dx)) * 4;
+                        bgra[idx] = 7;
+                        bgra[idx + 1] = 9;
+                        bgra[idx + 2] = 15;
+                        bgra[idx + 3] = 255;
+                    }
+                }
+            }
+        }
+    }
+    let img = ImageBuffer::<Rgba<u8>, Vec<u8>>::from_raw(px_size, px_size, bgra)?;
+    Some(Arc::new(RenderImage::new([Frame::new(img)])))
+}
+
+/// Preloaded GPU `RenderImage` icons for the Console UI.
+#[derive(Clone)]
 pub struct IconAtlas {
-    pub logo: egui::TextureHandle,
-    pub station: egui::TextureHandle,
-    pub library: egui::TextureHandle,
-    pub qr: egui::TextureHandle,
-    pub steam: egui::TextureHandle,
-    pub settings: egui::TextureHandle,
-    pub doctor: egui::TextureHandle,
-    pub gamepad: egui::TextureHandle,
-    pub art: egui::TextureHandle,
-    pub update: egui::TextureHandle,
-    pub focus: egui::TextureHandle,
+    pub logo: Arc<RenderImage>,
+    pub station: Arc<RenderImage>,
+    pub library: Arc<RenderImage>,
+    pub qr: Arc<RenderImage>,
+    pub steam: Arc<RenderImage>,
+    pub settings: Arc<RenderImage>,
+    pub gamepad: Arc<RenderImage>,
+    pub art: Arc<RenderImage>,
+    pub update: Arc<RenderImage>,
+    pub focus: Arc<RenderImage>,
 }
 
 impl IconAtlas {
-    pub fn load(ctx: &egui::Context) -> Result<Self, String> {
+    pub fn load() -> Result<Self, String> {
+        let dec = |name: &str, bytes: &[u8]| {
+            decode_bytes_to_render_image(bytes)
+                .ok_or_else(|| format!("failed to decode embedded icon {name}"))
+        };
         Ok(Self {
-            logo: load_tex(ctx, "ui_logo", APP_ICON_PNG)?,
-            station: load_tex(ctx, "ui_station", UI_STATION_PNG)?,
-            library: load_tex(ctx, "ui_library", UI_LIBRARY_PNG)?,
-            qr: load_tex(ctx, "ui_qr", UI_QR_PNG)?,
-            steam: load_tex(ctx, "ui_steam", UI_STEAM_PNG)?,
-            settings: load_tex(ctx, "ui_settings", UI_SETTINGS_PNG)?,
-            doctor: load_tex(ctx, "ui_doctor", UI_DOCTOR_PNG)?,
-            gamepad: load_tex(ctx, "ui_gamepad", UI_GAMEPAD_PNG)?,
-            art: load_tex(ctx, "ui_art", UI_ART_PNG)?,
-            update: load_tex(ctx, "ui_update", UI_UPDATE_PNG)?,
-            focus: load_tex(ctx, "ui_focus", UI_FOCUS_PNG)?,
+            logo: dec("app_icon_256", APP_ICON_PNG)?,
+            station: dec("ui_station", UI_STATION_PNG)?,
+            library: dec("ui_library", UI_LIBRARY_PNG)?,
+            qr: dec("ui_qr", UI_QR_PNG)?,
+            steam: dec("ui_steam", UI_STEAM_PNG)?,
+            settings: dec("ui_settings", UI_SETTINGS_PNG)?,
+            gamepad: dec("ui_gamepad", UI_GAMEPAD_PNG)?,
+            art: dec("ui_art", UI_ART_PNG)?,
+            update: dec("ui_update", UI_UPDATE_PNG)?,
+            focus: dec("ui_focus", UI_FOCUS_PNG)?,
         })
     }
 }
 
-fn load_tex(ctx: &egui::Context, name: &str, bytes: &[u8]) -> Result<egui::TextureHandle, String> {
-    let img = image::load_from_memory(bytes)
-        .map_err(|e| format!("decode icon {name}: {e}"))?
-        .to_rgba8();
-    let size = [img.width() as usize, img.height() as usize];
-    let color_img = egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw());
-    Ok(ctx.load_texture(name, color_img, egui::TextureOptions::LINEAR))
-}
-
-/// Decodes the embedded 256×256 brand icon into `egui::IconData` for taskbar & window titlebar.
-#[must_use]
-pub fn load_window_icon_data() -> Option<egui::IconData> {
-    let img = image::load_from_memory(APP_ICON_PNG).ok()?.to_rgba8();
-    let (width, height) = img.dimensions();
-    Some(egui::IconData {
-        rgba: img.into_raw(),
-        width,
-        height,
-    })
-}
-
-/// Installs the embedded Vietnamese-capable font and Orbital Game-Boy visuals.
-pub fn configure_theme(ctx: &egui::Context) {
-    let mut fonts = FontDefinitions::default();
-    fonts.font_data.insert(
-        "be_vietnam_pro".to_owned(),
-        Arc::new(FontData::from_static(EMBEDDED_FONT_BYTES)),
-    );
-    if let Some(prop) = fonts.families.get_mut(&FontFamily::Proportional) {
-        prop.insert(0, "be_vietnam_pro".to_owned());
-    }
-    if let Some(mono) = fonts.families.get_mut(&FontFamily::Monospace) {
-        mono.push("be_vietnam_pro".to_owned());
-    }
-    ctx.set_fonts(fonts);
-
-    let mut style = (*ctx.style()).clone();
-    style.visuals = egui::Visuals::dark();
-    style.visuals.window_fill = BG_WINDOW;
-    style.visuals.panel_fill = BG_PANEL;
-    style.visuals.extreme_bg_color = Color32::from_rgb(5, 7, 12);
-    style.visuals.override_text_color = Some(TEXT_PRIMARY);
-    style.visuals.widgets.noninteractive.bg_fill = BG_CARD;
-    style.visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
-    style.visuals.widgets.noninteractive.corner_radius = CornerRadius::same(12);
-    style.visuals.widgets.inactive.bg_fill = BG_ELEVATED;
-    style.visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
-    style.visuals.widgets.inactive.corner_radius = CornerRadius::same(10);
-    style.visuals.widgets.hovered.bg_fill = Color32::from_rgb(40, 56, 86);
-    style.visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, ACCENT_PRIMARY);
-    style.visuals.widgets.hovered.corner_radius = CornerRadius::same(10);
-    style.visuals.widgets.active.bg_fill = ACCENT_PRIMARY;
-    style.visuals.widgets.active.corner_radius = CornerRadius::same(10);
-    style.visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(56, 189, 248, 60);
-    style.visuals.selection.stroke = Stroke::new(1.5_f32, ACCENT_PRIMARY);
-    style.visuals.window_stroke = Stroke::new(1.0_f32, BORDER_HAIRLINE);
-    style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    ctx.set_style(style);
-}
-
-/// Renders a crisp Game-Boy LCD pill badge.
-pub fn pill_badge(ui: &mut egui::Ui, text: &str, accent: Color32) {
-    let fill = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 28);
-    let border = Color32::from_rgba_unmultiplied(accent.r(), accent.g(), accent.b(), 115);
-    egui::Frame::new()
-        .fill(fill)
-        .stroke(Stroke::new(1.0_f32, border))
-        .corner_radius(CornerRadius::same(99))
-        .inner_margin(egui::Margin::symmetric(8, 3))
-        .show(ui, |ui| {
-            ui.label(egui::RichText::new(text).color(accent).small().strong());
-        });
-}
-
-/// Bilingual label dictionary (`Tiếng Việt` / `English`).
 #[derive(Debug, Clone, Copy)]
 pub struct UiStrings {
-    pub tab_station: &'static str,
+    pub lang: UiLanguage,
+    pub tab_home: &'static str,
     pub tab_library: &'static str,
-    pub tab_link: &'static str,
-    pub tab_settings: &'static str,
-    pub tab_doctor: &'static str,
+    pub tab_qr: &'static str,
+    pub tab_sync: &'static str,
+    pub tab_system: &'static str,
+    pub nav_tagline: &'static str,
+    pub status_playing: &'static str,
+    pub status_ready_qr: &'static str,
+    pub link_phone_qr: &'static str,
+    pub warp_in_launch: &'static str,
+    pub inspect_details: &'static str,
+    pub game_info_title: &'static str,
+    pub one_click_setup: &'static str,
     pub add_folder: &'static str,
-    pub scan_now: &'static str,
-    pub fetch_all_art: &'static str,
-    pub preview_diff: &'static str,
-    pub apply_sync: &'static str,
+    pub rescan_sync: &'static str,
+    pub game_folders_title: &'static str,
+    pub steam_list_title: &'static str,
+    pub steam_list_empty: &'static str,
+    pub backups_title: &'static str,
+    pub refresh_backups: &'static str,
+    pub restore_backup: &'static str,
+    pub no_backups_hint: &'static str,
+    pub diff_add: &'static str,
+    pub diff_update: &'static str,
+    pub diff_keep: &'static str,
+    pub diff_warn: &'static str,
     pub no_folders_hint: &'static str,
     pub no_games_hint: &'static str,
+    pub filter_controller: &'static str,
     pub show_hidden: &'static str,
+    pub compat_controller: &'static str,
+    pub compat_kb_mouse: &'static str,
+    pub compat_notice: &'static str,
     pub launch_args: &'static str,
+    pub launch_args_placeholder: &'static str,
     pub disable_steam_input: &'static str,
+    pub on_label: &'static str,
+    pub off_label: &'static str,
     pub pick_cover: &'static str,
+    pub change_cover_title: &'static str,
+    pub find_label: &'static str,
+    pub slot_poster: &'static str,
+    pub slot_hero: &'static str,
+    pub slot_logo: &'static str,
     pub hide_game: &'static str,
     pub unhide_game: &'static str,
-    pub diff_preview_title: &'static str,
-    pub close: &'static str,
     pub language_label: &'static str,
     pub auto_sync_startup: &'static str,
     pub minimize_to_tray: &'static str,
     pub start_with_windows: &'static str,
-    pub steam_account: &'static str,
-    pub backups_title: &'static str,
-    pub restore_btn: &'static str,
-    pub refresh_doctor: &'static str,
+    pub updates_title: &'static str,
+    pub check_updates: &'static str,
+    pub update_now: &'static str,
+    pub up_to_date: &'static str,
+    pub allow_firewall: &'static str,
+    pub firewall_ok: &'static str,
+    pub firewall_warn: &'static str,
+    pub virtual_display_title: &'static str,
+    pub virtual_display_ready: &'static str,
+    pub virtual_display_missing: &'static str,
+    pub virtual_display_setup: &'static str,
+    pub recheck_label: &'static str,
+    pub artwork_and_steam_title: &'static str,
+    pub auto_fetch_art: &'static str,
+    pub sgdb_key_placeholder: &'static str,
+    pub steam_account_label: &'static str,
     pub search_games_hint: &'static str,
+    pub recent_games: &'static str,
+    pub linked_devices: &'static str,
+    pub device_linked_badge: &'static str,
+    pub no_linked_devices: &'static str,
+    pub refresh_qr: &'static str,
+    pub revoke_device: &'static str,
+    pub qr_subtitle: &'static str,
+    pub qr_refresh_in: &'static str,
+    pub server_error_banner: &'static str,
+    pub hint_select: &'static str,
+    pub hint_inspect: &'static str,
+    pub hint_qr: &'static str,
+    pub hint_tabs: &'static str,
+    pub hint_back: &'static str,
+    pub ready_banner: &'static str,
+    pub no_art_found: &'static str,
 }
 
 #[must_use]
 pub const fn ui_strings(lang: UiLanguage) -> UiStrings {
     match lang {
         UiLanguage::Vi => UiStrings {
-            tab_station: "Trạm Game",
+            lang,
+            tab_home: "Trang chủ",
             tab_library: "Thư viện",
-            tab_link: "Ghép QR",
-            tab_settings: "Cài đặt",
-            tab_doctor: "Hệ thống",
-            add_folder: "+ Thư mục",
-            scan_now: "Quét lại",
-            fetch_all_art: "Tìm ảnh SteamGridDB",
-            preview_diff: "Xem Diff",
-            apply_sync: "Đồng bộ Steam",
-            no_folders_hint: "Chưa có thư mục game. Bấm \"+ Thư mục\" để quét game.",
-            no_games_hint: "Chưa có game nào. Hãy thêm thư mục game của bạn.",
-            show_hidden: "Hiện game ẩn",
-            launch_args: "Tham số chạy",
-            disable_steam_input: "Tắt Steam Input (dùng Shim)",
+            tab_qr: "Kết nối",
+            tab_sync: "Steam",
+            tab_system: "Cài đặt",
+            nav_tagline: "Quét QR là chơi",
+            status_playing: "Đang chơi",
+            status_ready_qr: "Chờ kết nối",
+            link_phone_qr: "Kết nối điện thoại",
+            warp_in_launch: "CHƠI NGAY",
+            inspect_details: "Chi tiết",
+            game_info_title: "Thông tin game",
+            one_click_setup: "Thiết lập nhanh",
+            add_folder: "+ Thêm thư mục",
+            rescan_sync: "Cập nhật game",
+            game_folders_title: "Thư mục chứa game",
+            steam_list_title: "Trạng thái đồng bộ Steam",
+            steam_list_empty: "Kho game của bạn đã sẵn sàng.",
+            backups_title: "Bản sao lưu",
+            refresh_backups: "Làm mới",
+            restore_backup: "Khôi phục",
+            no_backups_hint: "Chưa có bản sao lưu nào.",
+            diff_add: "Mới",
+            diff_update: "Cập nhật",
+            diff_keep: "Sẵn sàng",
+            diff_warn: "Lưu ý",
+            no_folders_hint: "Chưa có thư mục game. Bấm \"Thiết lập nhanh\" hoặc \"+ Thêm thư mục\".",
+            no_games_hint: "Chưa có game nào. Hãy thêm thư mục chứa game để bắt đầu chơi.",
+            filter_controller: "Tay cầm",
+            show_hidden: "Game ẩn",
+            compat_controller: "Tay cầm",
+            compat_kb_mouse: "Chuột & Phím",
+            compat_notice: "Lưu ý",
+            launch_args: "Tuỳ chọn mở game",
+            launch_args_placeholder: "Ví dụ: -fullscreen",
+            disable_steam_input: "Dùng tay cầm WarpStation",
+            on_label: "Bật",
+            off_label: "Tắt",
             pick_cover: "Chọn ảnh từ máy",
+            change_cover_title: "Đổi ảnh bìa",
+            find_label: "Tìm",
+            slot_poster: "Ảnh dọc",
+            slot_hero: "Ảnh nền",
+            slot_logo: "Logo",
             hide_game: "Ẩn game",
             unhide_game: "Hiện lại",
-            diff_preview_title: "Xem trước đồng bộ Steam (Dry-Run Diff)",
-            close: "Đóng",
             language_label: "Ngôn ngữ",
-            auto_sync_startup: "Tự động đồng bộ Steam khi mở app (chỉ ghi khi có thay đổi)",
-            minimize_to_tray: "Thu gọn xuống System Tray khi đóng cửa sổ",
-            start_with_windows: "Khởi động cùng Windows (chạy ngầm Tray, 0 cửa sổ)",
-            steam_account: "Tài khoản Steam (SteamID3)",
-            backups_title: "Sao lưu Steam (1-Click Restore — SHA-256)",
-            restore_btn: "Khôi phục",
-            refresh_doctor: "Quét lại phần cứng",
-            search_games_hint: "Tìm nhanh tên game...",
+            auto_sync_startup: "Tự đồng bộ Steam khi mở",
+            minimize_to_tray: "Chạy ngầm khi đóng cửa sổ",
+            start_with_windows: "Mở cùng Windows",
+            updates_title: "Cập nhật",
+            check_updates: "Kiểm tra",
+            update_now: "Cập nhật ngay",
+            up_to_date: "Đã mới nhất",
+            allow_firewall: "Cho phép kết nối",
+            firewall_ok: "Mạng sẵn sàng",
+            firewall_warn: "Cần cho phép kết nối qua mạng",
+            virtual_display_title: "Màn hình chơi game",
+            virtual_display_ready: "Sẵn sàng tự tắt màn hình PC khi chơi trên điện thoại.",
+            virtual_display_missing: "Cài đặt để tự tối ưu màn hình khi chơi trên điện thoại.",
+            virtual_display_setup: "Cài đặt màn hình ảo",
+            recheck_label: "Kiểm tra lại",
+            artwork_and_steam_title: "Ảnh bìa & Tài khoản Steam",
+            auto_fetch_art: "Tự tải ảnh bìa đẹp",
+            sgdb_key_placeholder: "Mã SteamGridDB (không bắt buộc)",
+            steam_account_label: "Tài khoản Steam",
+            search_games_hint: "Tìm tên game...",
+            recent_games: "Chơi gần đây",
+            linked_devices: "Thiết bị đã kết nối",
+            device_linked_badge: "Đã ghép",
+            no_linked_devices: "Chưa có điện thoại nào. Mở WarpStation trên điện thoại và quét mã QR bên trên.",
+            refresh_qr: "Đổi mã QR",
+            revoke_device: "Gỡ",
+            qr_subtitle: "Mở WarpStation trên điện thoại và hướng camera vào mã QR để chơi ngay.",
+            qr_refresh_in: "Tự làm mới sau",
+            server_error_banner: "Không khởi động được kết nối. Hãy mở lại WarpStation.",
+            hint_select: "Chơi",
+            hint_inspect: "Chi tiết",
+            hint_qr: "Kết nối",
+            hint_tabs: "Chuyển mục",
+            hint_back: "Quay lại",
+            ready_banner: "Sẵn sàng chơi",
+            no_art_found: "Không tìm thấy ảnh phù hợp",
         },
         UiLanguage::En => UiStrings {
-            tab_station: "Station",
-            tab_library: "Vault",
-            tab_link: "Link QR",
-            tab_settings: "Settings",
-            tab_doctor: "System",
+            lang,
+            tab_home: "Home",
+            tab_library: "Library",
+            tab_qr: "Connect",
+            tab_sync: "Steam",
+            tab_system: "Settings",
+            nav_tagline: "Scan QR & Play",
+            status_playing: "Playing",
+            status_ready_qr: "Ready to link",
+            link_phone_qr: "Link Phone",
+            warp_in_launch: "PLAY NOW",
+            inspect_details: "Details",
+            game_info_title: "Game Info",
+            one_click_setup: "Quick Setup",
             add_folder: "+ Add Folder",
-            scan_now: "Rescan",
-            fetch_all_art: "Fetch SteamGridDB Art",
-            preview_diff: "Preview Diff",
-            apply_sync: "Sync Steam",
-            no_folders_hint: "No game folders added yet. Click \"+ Add Folder\" to begin.",
-            no_games_hint: "No games discovered yet. Add a folder to populate your vault.",
-            show_hidden: "Show hidden",
-            launch_args: "Launch Args",
-            disable_steam_input: "Disable Steam Input (Use Shim)",
-            pick_cover: "Pick Local Cover",
+            rescan_sync: "Refresh Games",
+            game_folders_title: "Game Folders",
+            steam_list_title: "Steam Library Status",
+            steam_list_empty: "Your library is ready to play.",
+            backups_title: "Backups",
+            refresh_backups: "Refresh",
+            restore_backup: "Restore",
+            no_backups_hint: "No backups yet.",
+            diff_add: "New",
+            diff_update: "Update",
+            diff_keep: "Ready",
+            diff_warn: "Notice",
+            no_folders_hint: "No game folders yet. Click \"Quick Setup\" or \"+ Add Folder\".",
+            no_games_hint: "No games found yet. Add a game folder to start playing.",
+            filter_controller: "Controller",
+            show_hidden: "Hidden",
+            compat_controller: "Controller",
+            compat_kb_mouse: "KB & Mouse",
+            compat_notice: "Notice",
+            launch_args: "Launch Options",
+            launch_args_placeholder: "Example: -fullscreen",
+            disable_steam_input: "Use WarpStation Controller",
+            on_label: "On",
+            off_label: "Off",
+            pick_cover: "Pick Cover Image",
+            change_cover_title: "Change Artwork",
+            find_label: "Search",
+            slot_poster: "Poster",
+            slot_hero: "Banner",
+            slot_logo: "Logo",
             hide_game: "Hide Game",
             unhide_game: "Unhide",
-            diff_preview_title: "Steam Sync Dry-Run Diff Preview",
-            close: "Close",
-            language_label: "Interface Language",
-            auto_sync_startup: "Auto-sync Steam on startup (only writes on diff)",
-            minimize_to_tray: "Minimize to System Tray on close",
-            start_with_windows: "Start with Windows (silent Tray mode)",
-            steam_account: "Steam Account (SteamID3)",
-            backups_title: "Steam Backups (1-Click SHA-256 Restore)",
-            restore_btn: "Restore",
-            refresh_doctor: "Re-scan Hardware",
-            search_games_hint: "Search game vault...",
+            language_label: "Language",
+            auto_sync_startup: "Sync Steam on startup",
+            minimize_to_tray: "Keep running in tray when closed",
+            start_with_windows: "Start with Windows",
+            updates_title: "Updates",
+            check_updates: "Check",
+            update_now: "Update Now",
+            up_to_date: "Up to date",
+            allow_firewall: "Allow Connection",
+            firewall_ok: "Network Ready",
+            firewall_warn: "Allow network access so your phone can connect",
+            virtual_display_title: "Gaming Display",
+            virtual_display_ready: "Ready to optimize your screen while playing on phone.",
+            virtual_display_missing: "Install to automatically optimize screen size for phone play.",
+            virtual_display_setup: "Set Up Virtual Display",
+            recheck_label: "Recheck",
+            artwork_and_steam_title: "Artwork & Steam Account",
+            auto_fetch_art: "Auto-fetch cover art",
+            sgdb_key_placeholder: "SteamGridDB key (optional)",
+            steam_account_label: "Steam Account",
+            search_games_hint: "Search games...",
+            recent_games: "Jump Back In",
+            linked_devices: "Linked Phones",
+            device_linked_badge: "Linked",
+            no_linked_devices: "No phone linked yet. Open WarpStation on your phone and scan the QR code above.",
+            refresh_qr: "New QR Code",
+            revoke_device: "Remove",
+            qr_subtitle: "Open WarpStation on your phone and aim at this QR code to play right away.",
+            qr_refresh_in: "Refreshes in",
+            server_error_banner: "Could not start connection service. Please restart WarpStation.",
+            hint_select: "Play",
+            hint_inspect: "Details",
+            hint_qr: "Connect",
+            hint_tabs: "Switch Tab",
+            hint_back: "Back",
+            ready_banner: "Ready to play",
+            no_art_found: "No matching artwork found",
         },
     }
 }

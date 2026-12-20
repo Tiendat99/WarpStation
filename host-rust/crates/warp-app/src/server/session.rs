@@ -4,7 +4,7 @@
 //! WASAPI -> Opus `N-1` audio loop, 15s Instant Resume grace window, and `NativeProcessTracker`.
 
 use std::net::{SocketAddr, UdpSocket};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -30,7 +30,7 @@ use warp_stream::encode::{
 };
 use warp_stream::input::{
     EmbeddedShimImages, EmbeddedXInputShimBackend, GamepadBackend, GamepadRumble,
-    OptionalViGemAdapter, SendInputInjector,
+    GamepadToKbMouseMapper, OptionalViGemAdapter, SendInputInjector,
 };
 use warp_win::power::{MmcssThreadGuard, OsPerfTunerGuard};
 #[cfg(test)]
@@ -83,27 +83,28 @@ impl NativeProcessTracker {
     /// Launches a Steam game via `steam://rungameid/<LongAppID>` (`ShellExecuteW`).
     pub fn launch_steam_rungameid(long_app_id: u64) -> Result<Self, String> {
         let uri = format!("steam://rungameid/{long_app_id}");
-        let op: Vec<u16> = "open\0".encode_utf16().collect();
-        let target: Vec<u16> = uri.encode_utf16().chain(std::iter::once(0)).collect();
-        // SAFETY: Invokes Windows shell URI handler for `steam://rungameid/<id>`.
-        let rc = unsafe {
-            ShellExecuteW(
-                0 as HWND,
-                op.as_ptr(),
-                target.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null(),
-                1,
-            )
-        };
-        if (rc as isize) <= 32 {
-            return Err(format!("ShellExecuteW({uri}) failed with code {rc:?}"));
-        }
+        shell_open_target(&uri, None)?;
         Ok(Self {
             #[cfg(test)]
             pid: None,
             long_app_id: Some(long_app_id),
         })
+    }
+
+    /// Launches Steam Big Picture Mode via `steam://open/bigpicture`.
+    pub fn launch_steam_big_picture() -> Result<(), String> {
+        shell_open_target("steam://open/bigpicture", None)
+    }
+
+    /// Launches a non-Steam game `.exe` directly in its parent working directory.
+    pub fn launch_executable(exe_path: &Path, launch_options: &str) -> Result<(), String> {
+        let exe_str = exe_path.to_string_lossy();
+        let params = if launch_options.trim().is_empty() {
+            None
+        } else {
+            Some(launch_options.trim())
+        };
+        shell_open_target(&exe_str, params)
     }
 
     /// Returns `true` if a known PID is still alive (or when tracking URI-launched desktop/Steam mode).
@@ -115,6 +116,37 @@ impl NativeProcessTracker {
             None => true,
         }
     }
+}
+
+fn shell_open_target(target: &str, params: Option<&str>) -> Result<(), String> {
+    let op: Vec<u16> = "open\0".encode_utf16().collect();
+    let target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
+    let params_w: Option<Vec<u16>> =
+        params.map(|p| p.encode_utf16().chain(std::iter::once(0)).collect());
+    let work_dir_w: Option<Vec<u16>> = std::path::Path::new(target)
+        .parent()
+        .filter(|p| p.is_dir())
+        .map(|p| {
+            p.to_string_lossy()
+                .encode_utf16()
+                .chain(std::iter::once(0))
+                .collect()
+        });
+    // SAFETY: Invokes Windows shell `ShellExecuteW` with null-terminated UTF-16 strings.
+    let rc = unsafe {
+        ShellExecuteW(
+            0 as HWND,
+            op.as_ptr(),
+            target_w.as_ptr(),
+            params_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            work_dir_w.as_ref().map_or(std::ptr::null(), |v| v.as_ptr()),
+            1,
+        )
+    };
+    if (rc as isize) <= 32 {
+        return Err(format!("ShellExecuteW({target}) failed with code {rc:?}"));
+    }
+    Ok(())
 }
 
 /// State machine enforcing the 15-second Instant Resume grace period (`PLAN.md §4.6`).
@@ -279,10 +311,7 @@ impl ActiveStreamSession {
                     ),
                 }
             }
-            ControllerMode::SendInputKbMouse => Box::new(
-                EmbeddedXInputShimBackend::new_ipc_only()
-                    .map_err(|e| format!("EmbeddedXInputShim: {e}"))?,
-            ),
+            ControllerMode::SendInputKbMouse => Box::new(GamepadToKbMouseMapper::default()),
         };
 
         let udp_socket = UdpSocket::bind(("0.0.0.0", params.udp_bind_port))
@@ -738,6 +767,22 @@ fn run_video_loop(
         let Some(dst) = rt.client_udp_addr.lock().ok().and_then(|g| *g) else {
             continue;
         };
+
+        // Stream decoupled hardware cursor (`PointerUpdate`) whenever position or shape changed.
+        if let Some(ptr_update) = &captured.pointer
+            && let Ok(ptr_payload) = ptr_update.encode()
+        {
+            let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
+            let hdr = UdpHeader::new(PacketType::PointerUpdate, 0, rt.session_id, seq);
+            if let Ok(dgram) = seal_udp_packet(
+                &rt.aead_key,
+                PacketDirection::HostToClient,
+                &hdr,
+                &ptr_payload,
+            ) {
+                let _ = tx_sock.send_to(&dgram, dst);
+            }
+        }
 
         let Ok(surface) = converter.convert_to_ring_surface(&captured.texture, captured.format)
         else {

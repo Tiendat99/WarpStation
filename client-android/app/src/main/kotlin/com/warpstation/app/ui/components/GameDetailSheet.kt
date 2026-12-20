@@ -1,6 +1,5 @@
 package com.warpstation.app.ui.components
 
-import android.graphics.BitmapFactory
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -24,20 +23,20 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.warpstation.app.data.AppLanguage
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.ui.theme.OrbitalPill
 import com.warpstation.app.ui.theme.WarpColors
+import com.warpstation.app.ui.theme.rememberAsyncArtwork
 import com.warpstation.proto.tls.GameCompatibilityBadge
 import com.warpstation.proto.tls.GameEntry
 
@@ -52,13 +51,10 @@ fun GameDetailSheet(
     onOpenTune: () -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val isVi = settings.language == AppLanguage.VI
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val heroBmp = remember(heroBytes) {
-        heroBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
-    }
-    val logoBmp = remember(logoBytes) {
-        logoBytes?.let { BitmapFactory.decodeByteArray(it, 0, it.size)?.asImageBitmap() }
-    }
+    val heroBmp = rememberAsyncArtwork("detail_hero_${game.gameId}_${heroBytes?.size}", heroBytes)
+    val logoBmp = rememberAsyncArtwork("detail_logo_${game.gameId}_${logoBytes?.size}", logoBytes)
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -74,7 +70,7 @@ fun GameDetailSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(170.dp)
+                    .height(176.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(WarpColors.SurfaceVariant),
             ) {
@@ -91,7 +87,7 @@ fun GameDetailSheet(
                         .fillMaxSize()
                         .background(
                             Brush.verticalGradient(
-                                colors = listOf(Color.Transparent, WarpColors.Surface.copy(alpha = 0.94f)),
+                                colors = listOf(Color.Transparent, WarpColors.Surface.copy(alpha = 0.95f)),
                             ),
                         ),
                 )
@@ -118,68 +114,60 @@ fun GameDetailSheet(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
             Text(
                 text = game.name,
                 color = WarpColors.TextPrimary,
-                fontSize = 18.sp,
+                fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
             )
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
-            val (badgeLabel, badgeColor, badgeDesc) = when (game.compatibility) {
-                GameCompatibilityBadge.ZeroDriverXInputReady -> Triple(
-                    "XINPUT READY",
-                    WarpColors.Success,
-                    "Embedded Zero-Driver XInput shim supported with analog triggers & rumble.",
-                )
-                GameCompatibilityBadge.KbMouseOrDirectInput -> Triple(
-                    "KB+M / DIRECTINPUT",
-                    WarpColors.Primary,
-                    "Uses keyboard/mouse or trackpad mapping cleanly.",
-                )
-                GameCompatibilityBadge.AntiCheatOrUwpWarning -> Triple(
-                    "ANTI-CHEAT / UWP",
-                    WarpColors.Warning,
-                    "Kernel Anti-Cheat/UWP may block local DLL shims; KB+M or optional ViGEm recommended.",
-                )
+            val (badgeLabel, badgeColor) = when (game.compatibility) {
+                GameCompatibilityBadge.ZeroDriverXInputReady ->
+                    (if (isVi) "Tay cầm" else "Controller") to WarpColors.Success
+                GameCompatibilityBadge.KbMouseOrDirectInput ->
+                    (if (isVi) "Chuột & Phím" else "KB & Mouse") to WarpColors.Secondary
+                GameCompatibilityBadge.AntiCheatOrUwpWarning ->
+                    (if (isVi) "Lưu ý" else "Notice") to WarpColors.Warning
             }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OrbitalPill(badgeLabel, badgeColor)
-                OrbitalPill("${settings.fpsTier}Hz • ${settings.codec.name}", WarpColors.Primary)
-                if (settings.focusEnabled) {
-                    OrbitalPill("FOCUS", WarpColors.Success)
-                }
+                OrbitalPill("${settings.fpsTier} FPS", WarpColors.Secondary)
             }
-            Spacer(Modifier.height(6.dp))
-            Text(text = badgeDesc, color = WarpColors.TextMuted, fontSize = 12.sp)
 
-            Spacer(Modifier.height(16.dp))
+            Spacer(Modifier.height(18.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Button(
-                    modifier = Modifier.weight(1f).height(46.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(48.dp),
                     colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     onClick = {
                         onDismiss()
                         onPlay()
                     },
                 ) {
-                    Icon(WarpIcons.Play, contentDescription = null, tint = Color(0xFF031522), modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(6.dp))
-                    Text("WARP IN", color = Color(0xFF031522), fontWeight = FontWeight.ExtraBold)
+                    Icon(WarpIcons.Play, contentDescription = null, tint = WarpColors.Background, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isVi) "CHƠI NGAY" else "PLAY NOW",
+                        color = WarpColors.Background,
+                        fontWeight = FontWeight.Bold,
+                    )
                 }
                 OutlinedButton(
-                    modifier = Modifier.height(46.dp),
-                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.height(48.dp),
+                    shape = RoundedCornerShape(10.dp),
                     onClick = onOpenTune,
                 ) {
-                    Icon(WarpIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Icon(WarpIcons.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Tune")
+                    Text(if (isVi) "Chất lượng" else "Quality")
                 }
             }
         }

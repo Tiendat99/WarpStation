@@ -11,6 +11,7 @@ import com.warpstation.proto.udp.InputEventKind
 import com.warpstation.proto.udp.InputPacket
 import com.warpstation.proto.udp.PacketDirection
 import com.warpstation.proto.udp.PacketType
+import com.warpstation.proto.udp.PointerUpdate
 import com.warpstation.proto.udp.ReplayWindow
 import com.warpstation.proto.udp.TelemetryFeedback
 import com.warpstation.proto.udp.UdpAeadTransport
@@ -59,6 +60,9 @@ class MediaStreamClient(
 
     private val _stats = MutableStateFlow(LiveStreamStats())
     val stats: StateFlow<LiveStreamStats> = _stats.asStateFlow()
+
+    private val _pointerState = MutableStateFlow<PointerUpdate?>(null)
+    val pointerState: StateFlow<PointerUpdate?> = _pointerState.asStateFlow()
 
     private val rxThread = Thread({
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
@@ -133,6 +137,10 @@ class MediaStreamClient(
                         for (emitted in audioRedundancy.pushPacket(audioPkt)) {
                             audioPlayer.submitOpusFrame(emitted)
                         }
+                    }
+                    PacketType.POINTER_UPDATE -> {
+                        val ptr = PointerUpdate.decode(payload)
+                        _pointerState.value = ptr
                     }
                     else -> Unit
                 }

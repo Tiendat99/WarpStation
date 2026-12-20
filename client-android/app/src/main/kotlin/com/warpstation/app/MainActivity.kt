@@ -5,6 +5,7 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.LaunchedEffect
@@ -12,6 +13,7 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import com.warpstation.app.display.DisplayProfileProbe
 import com.warpstation.app.network.MdnsDiscoveryManager
@@ -38,6 +40,10 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        savedInstanceState?.getString("selected_tab")?.let { name ->
+            ConsoleTab.entries.firstOrNull { it.name == name }?.let { selectedTab = it }
+        }
+        showQrScanner = savedInstanceState?.getBoolean("show_qr", false) ?: false
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
             navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
@@ -50,15 +56,40 @@ class MainActivity : ComponentActivity() {
             WarpStationTheme {
                 val uiState by controller.state.collectAsState()
                 val discovered by mdns.hosts.collectAsState()
+                var initialLaunchHandled by rememberSaveable { mutableStateOf(false) }
 
                 LaunchedEffect(Unit) {
-                    if (uiState.pairedHosts.isNotEmpty()) {
-                        controller.autoConnectLastHost {
-                            runOnUiThread { selectedTab = ConsoleTab.Station }
+                    val debugQrUri = if (BuildConfig.DEBUG) {
+                        intent?.getStringExtra(EXTRA_TEST_QR_URI)?.takeIf { it.isNotBlank() }?.also {
+                            intent?.removeExtra(EXTRA_TEST_QR_URI)
                         }
                     } else {
-                        selectedTab = ConsoleTab.Dock
+                        null
                     }
+                    when {
+                        debugQrUri != null -> {
+                            initialLaunchHandled = true
+                            controller.pairWithQrUri(debugQrUri) {
+                                runOnUiThread { selectedTab = ConsoleTab.Station }
+                            }
+                        }
+                        initialLaunchHandled -> Unit
+                        uiState.pairedHosts.isNotEmpty() -> {
+                            initialLaunchHandled = true
+                            controller.autoConnectLastHost {
+                                runOnUiThread { selectedTab = ConsoleTab.Station }
+                            }
+                        }
+                        else -> {
+                            initialLaunchHandled = true
+                            selectedTab = ConsoleTab.Station
+                            showQrScanner = true
+                        }
+                    }
+                }
+
+                LaunchedEffect(discovered) {
+                    controller.refreshPairedHostAddresses(discovered)
                 }
 
                 val displayProfile = remember(
@@ -72,8 +103,12 @@ class MainActivity : ComponentActivity() {
                         preferredFps = uiState.settings.fpsTier,
                     )
                 }
+                val maxDeviceHz = remember(displayProfile) {
+                    displayProfile.supportedRefreshRates.maxOrNull()?.toInt() ?: 60
+                }
 
                 ConsoleShell(
+                    language = uiState.settings.language,
                     selectedTab = selectedTab,
                     onSelectTab = { selectedTab = it },
                     hostName = uiState.activeHost?.hostName,
@@ -100,6 +135,7 @@ class MainActivity : ComponentActivity() {
                             activeHost = uiState.activeHost,
                             games = uiState.games,
                             artworkBytes = uiState.posterBytesByGameId,
+                            language = uiState.settings.language,
                             onOpenDock = { selectedTab = ConsoleTab.Dock },
                             onOpenQr = { showQrScanner = true },
                             onRefreshLibrary = {
@@ -109,20 +145,12 @@ class MainActivity : ComponentActivity() {
                             onLaunchGame = { controller.launchStream(this, it) },
                         )
                         ConsoleTab.Dock -> HostsScreen(
+                            language = uiState.settings.language,
                             pairedHosts = uiState.pairedHosts,
                             discoveredHosts = discovered,
                             activeHostUuid = uiState.activeHost?.hostUuid,
-                            pairingTarget = uiState.pairingTarget,
                             isBusy = uiState.isBusy,
                             onOpenQrScanner = { showQrScanner = true },
-                            onPairDiscovered = { controller.openPinDialog(it) },
-                            onManualPair = { ip, port -> controller.openManualPairing(ip, ip, port) },
-                            onSubmitPin = { pin ->
-                                controller.submitPinPairing(pin) {
-                                    runOnUiThread { selectedTab = ConsoleTab.Station }
-                                }
-                            },
-                            onDismissPin = { controller.dismissPinDialog() },
                             onConnectPaired = { record ->
                                 controller.connectHost(record) {
                                     runOnUiThread { selectedTab = ConsoleTab.Station }
@@ -132,7 +160,6 @@ class MainActivity : ComponentActivity() {
                             onUnpairHost = { controller.removePairedHost(it) },
                         )
                         ConsoleTab.Settings -> SettingsScreen(
-                            clientUuid = uiState.clientUuid,
                             activeHost = uiState.activeHost,
                             activeHostVersion = uiState.activeHostVersion,
                             displayProfile = displayProfile,
@@ -141,6 +168,9 @@ class MainActivity : ComponentActivity() {
                             androidUpdateStatus = uiState.androidUpdateStatus,
                             androidUpdateProgress = uiState.androidUpdateProgress,
                             hostUpdateStatus = uiState.hostUpdateStatus,
+                            onSelectPreset = { preset ->
+                                controller.applyQualityPreset(preset, maxDeviceHz)
+                            },
                             onUpdateSettings = { controller.updateSettings(it) },
                             onCheckAndroidUpdate = { controller.checkAndroidUpdate() },
                             onInstallAndroidUpdate = { controller.downloadAndInstallAndroidUpdate(this) },
@@ -152,15 +182,12 @@ class MainActivity : ComponentActivity() {
 
                 if (showQrScanner) {
                     QrScannerSheet(
+                        language = uiState.settings.language,
                         onScannedUri = { uri ->
                             showQrScanner = false
                             controller.pairWithQrUri(uri) {
                                 runOnUiThread { selectedTab = ConsoleTab.Station }
                             }
-                        },
-                        onFallbackManual = {
-                            showQrScanner = false
-                            selectedTab = ConsoleTab.Dock
                         },
                         onDismiss = { showQrScanner = false },
                     )
@@ -169,10 +196,22 @@ class MainActivity : ComponentActivity() {
                 if (showTuneSheet) {
                     StreamTuneSheet(
                         focusVddAvailable = uiState.focusVddAvailable,
+                        maxDeviceHz = maxDeviceHz,
                         settings = uiState.settings,
+                        onSelectPreset = { preset ->
+                            controller.applyQualityPreset(preset, maxDeviceHz)
+                        },
                         onUpdateSettings = { controller.updateSettings(it) },
                         onDismiss = { showTuneSheet = false },
                     )
+                }
+
+                if (inspectedGame != null) {
+                    BackHandler { inspectedGame = null }
+                } else if (showTuneSheet) {
+                    BackHandler { showTuneSheet = false }
+                } else if (selectedTab != ConsoleTab.Station && !showQrScanner) {
+                    BackHandler { selectedTab = ConsoleTab.Station }
                 }
 
                 inspectedGame?.let { game ->
@@ -193,30 +232,40 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    override fun onKeyUp(keyCode: Int, event: KeyEvent?): Boolean {
+    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         val tabs = ConsoleTab.entries
-        when (keyCode) {
+        return when (keyCode) {
             KeyEvent.KEYCODE_BUTTON_L1 -> {
                 val idx = (tabs.indexOf(selectedTab) - 1 + tabs.size) % tabs.size
                 selectedTab = tabs[idx]
-                return true
+                true
             }
             KeyEvent.KEYCODE_BUTTON_R1 -> {
                 val idx = (tabs.indexOf(selectedTab) + 1) % tabs.size
                 selectedTab = tabs[idx]
-                return true
+                true
             }
             KeyEvent.KEYCODE_BUTTON_Y -> {
                 showTuneSheet = !showTuneSheet
-                return true
+                true
             }
+            else -> super.onKeyDown(keyCode, event)
         }
-        return super.onKeyUp(keyCode, event)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString("selected_tab", selectedTab.name)
+        outState.putBoolean("show_qr", showQrScanner)
     }
 
     override fun onDestroy() {
         mdns.stop()
         controller.destroy()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_TEST_QR_URI = "com.warpstation.app.EXTRA_TEST_QR_URI"
     }
 }

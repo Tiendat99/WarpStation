@@ -5,12 +5,13 @@
 //! `Virtual-Display-Driver` (`MttVDD`) packages verified by SHA-256 or pre-installed `SudoVDA`/`Parsec VDD`.
 
 use std::fmt::Write as _;
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use warp_win::{atomic_write_bytes, command_no_window, sha256_file};
 
 use crate::StreamError;
+use crate::display::VddBackendKind;
 
 /// Default installation folder used by `Virtual-Display-Driver` (`MttVDD`).
 pub const DEFAULT_MTT_VDD_DIR: &str = r"C:\VirtualDisplayDriver";
@@ -210,6 +211,270 @@ pub fn install_vdd_driver_package(
     }
 }
 
+/// Downloads the latest official MIT SignPath-signed `Virtual-Display-Driver` (`MttVDD`) x64
+/// release from GitHub, verifies SHA-256 (when digest/checksums are published), writes
+/// `vdd_settings.xml` for dGPU affinity, and installs via `pnputil.exe`.
+pub fn provision_online_vdd(
+    drivers_dir: &Path,
+    preferred_gpu_friendly_name: Option<&str>,
+) -> Result<String, String> {
+    std::fs::create_dir_all(drivers_dir).map_err(|e| e.to_string())?;
+    let xml_out = write_vdd_settings_xml(drivers_dir, preferred_gpu_friendly_name, &[])
+        .map_err(|e| e.to_string())?;
+
+    let api_url =
+        "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest";
+    let resp = ureq::get(api_url)
+        .set("User-Agent", "WarpStation/0.3")
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| format!("GitHub release query failed: {e}"))?;
+    let release: serde_json::Value = resp
+        .into_json()
+        .map_err(|e| format!("Parse VDD release JSON: {e}"))?;
+
+    let assets = release["assets"]
+        .as_array()
+        .ok_or_else(|| "VDD release contains no assets".to_string())?;
+
+    let zip_asset = assets
+        .iter()
+        .find(|a| {
+            let name = a["name"].as_str().unwrap_or_default().to_ascii_lowercase();
+            name.ends_with(".zip") && (name.contains("x64") || !name.contains("arm64"))
+        })
+        .ok_or_else(|| "No x64 .zip asset found in Virtual-Display-Driver release".to_string())?;
+
+    let asset_name = zip_asset["name"]
+        .as_str()
+        .unwrap_or("MttVDD-x64.zip")
+        .to_string();
+    let download_url = zip_asset["browser_download_url"]
+        .as_str()
+        .ok_or_else(|| "Missing browser_download_url for VDD asset".to_string())?;
+
+    // Extract optional GitHub asset SHA-256 digest (`sha256:<hex>`).
+    let expected_sha256 = zip_asset["digest"]
+        .as_str()
+        .and_then(|d| d.strip_prefix("sha256:"))
+        .map(str::to_string);
+
+    let zip_path = drivers_dir.join(&asset_name);
+    let dl = ureq::get(download_url)
+        .set("User-Agent", "WarpStation/0.3")
+        .call()
+        .map_err(|e| format!("Download {asset_name} failed: {e}"))?;
+    let mut reader = dl.into_reader();
+    let mut buf = Vec::new();
+    reader
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("Read {asset_name} failed: {e}"))?;
+    atomic_write_bytes(&zip_path, &buf).map_err(|e| e.to_string())?;
+
+    let actual_sha = sha256_file(&zip_path).map_err(|e| e.to_string())?;
+    if let Some(ref exp) = expected_sha256
+        && !actual_sha.eq_ignore_ascii_case(exp)
+    {
+        let _ = std::fs::remove_file(&zip_path);
+        return Err(format!(
+            "VDD SHA-256 mismatch: expected {exp}, got {actual_sha}"
+        ));
+    }
+
+    let extract_dir = drivers_dir.join("mtt_vdd_extracted");
+    let install_res =
+        install_vdd_driver_package(&zip_path, expected_sha256.as_deref(), &extract_dir)
+            .map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        "{install_res} • SHA-256: {} • {}",
+        &actual_sha[..12.min(actual_sha.len())],
+        xml_out.message
+    ))
+}
+
+/// Formats `MTTVirtualDisplayPipe` control commands (`DISPLAY_COUNT`, `HDRPLUS`, `SDR10BIT`).
+#[must_use]
+pub fn format_mtt_pipe_commands(enable: bool, hdr10: bool, sdr10bit: bool) -> Vec<String> {
+    if enable {
+        vec![
+            "DISPLAY_COUNT 1".to_string(),
+            format!("SDR10BIT {}", if sdr10bit { "true" } else { "false" }),
+            format!("HDRPLUS {}", if hdr10 { "true" } else { "false" }),
+        ]
+    } else {
+        vec!["DISPLAY_COUNT 0".to_string()]
+    }
+}
+
+/// Sends live hot-attach commands (`MttVDD` Named Pipe, `SudoVDA` IOCTL, or `ParsecVdd` IOCTL)
+/// so a virtual display activates without rebooting.
+pub fn vdd_hot_control_attach(
+    kind: &VddBackendKind,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+    hdr10: bool,
+) -> Result<(), StreamError> {
+    match kind {
+        VddBackendKind::MttVdd => {
+            let cmds = format_mtt_pipe_commands(true, hdr10, true);
+            send_mtt_pipe_commands(&cmds)
+        }
+        VddBackendKind::SudoVda => send_sudovda_ioctl(true, width, height, refresh_hz),
+        VddBackendKind::ParsecVdd => send_parsec_vdd_ioctl(true),
+        VddBackendKind::SoftFocusFallback => Ok(()),
+    }
+}
+
+/// Sends live hot-detach commands to remove the temporary virtual monitor cleanly after teardown.
+pub fn vdd_hot_control_detach(kind: &VddBackendKind) -> Result<(), StreamError> {
+    match kind {
+        VddBackendKind::MttVdd => {
+            let cmds = format_mtt_pipe_commands(false, false, false);
+            send_mtt_pipe_commands(&cmds)
+        }
+        VddBackendKind::SudoVda => send_sudovda_ioctl(false, 0, 0, 0),
+        VddBackendKind::ParsecVdd => send_parsec_vdd_ioctl(false),
+        VddBackendKind::SoftFocusFallback => Ok(()),
+    }
+}
+
+fn send_mtt_pipe_commands(commands: &[String]) -> Result<(), StreamError> {
+    let pipe_path = r"\\.\pipe\MTTVirtualDisplayPipe";
+    let mut pipe = std::fs::OpenOptions::new()
+        .write(true)
+        .open(pipe_path)
+        .map_err(|e| StreamError::Display(format!("open {pipe_path}: {e}")))?;
+    for cmd in commands {
+        writeln!(pipe, "{cmd}")
+            .map_err(|e| StreamError::Display(format!("write {pipe_path} ({cmd}): {e}")))?;
+    }
+    let _ = pipe.flush();
+    Ok(())
+}
+
+fn send_sudovda_ioctl(
+    attach: bool,
+    width: u32,
+    height: u32,
+    refresh_hz: u32,
+) -> Result<(), StreamError> {
+    use windows::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::core::w;
+
+    let handle = unsafe {
+        CreateFileW(
+            w!(r"\\.\SudoVda"),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }
+    .map_err(|e| StreamError::Display(format!("open SudoVda device: {e}")))?;
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(StreamError::Display("SudoVda invalid handle".into()));
+    }
+
+    const IOCTL_SUDOVDA_ADD_DISPLAY: u32 = (0x22 << 16) | (0x801 << 2);
+    const IOCTL_SUDOVDA_REMOVE_DISPLAY: u32 = (0x22 << 16) | (0x802 << 2);
+
+    #[repr(C)]
+    struct SudoVdaAddReq {
+        width: u32,
+        height: u32,
+        refresh_hz: u32,
+    }
+    let mut bytes_ret = 0u32;
+    let res = if attach {
+        let req = SudoVdaAddReq {
+            width,
+            height,
+            refresh_hz,
+        };
+        unsafe {
+            DeviceIoControl(
+                handle,
+                IOCTL_SUDOVDA_ADD_DISPLAY,
+                Some((&req as *const SudoVdaAddReq).cast()),
+                std::mem::size_of::<SudoVdaAddReq>() as u32,
+                None,
+                0,
+                Some(&mut bytes_ret),
+                None,
+            )
+        }
+    } else {
+        unsafe {
+            DeviceIoControl(
+                handle,
+                IOCTL_SUDOVDA_REMOVE_DISPLAY,
+                None,
+                0,
+                None,
+                0,
+                Some(&mut bytes_ret),
+                None,
+            )
+        }
+    };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    res.map_err(|e| StreamError::Display(format!("SudoVda DeviceIoControl failed: {e}")))
+}
+
+fn send_parsec_vdd_ioctl(attach: bool) -> Result<(), StreamError> {
+    use windows::Win32::Foundation::{
+        CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
+    };
+    use windows::Win32::Storage::FileSystem::{
+        CreateFileW, FILE_FLAGS_AND_ATTRIBUTES, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING,
+    };
+    use windows::Win32::System::IO::DeviceIoControl;
+    use windows::core::w;
+
+    let handle = unsafe {
+        CreateFileW(
+            w!(r"\\.\ParsecVda"),
+            GENERIC_READ.0 | GENERIC_WRITE.0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            None,
+            OPEN_EXISTING,
+            FILE_FLAGS_AND_ATTRIBUTES(0),
+            None,
+        )
+    }
+    .map_err(|e| StreamError::Display(format!("open ParsecVda device: {e}")))?;
+    if handle == INVALID_HANDLE_VALUE {
+        return Err(StreamError::Display("ParsecVda invalid handle".into()));
+    }
+
+    const IOCTL_PARSEC_VDD_ADD: u32 = (0x22 << 16) | (0x902 << 2);
+    const IOCTL_PARSEC_VDD_REMOVE: u32 = (0x22 << 16) | (0x903 << 2);
+    let mut bytes_ret = 0u32;
+    let code = if attach {
+        IOCTL_PARSEC_VDD_ADD
+    } else {
+        IOCTL_PARSEC_VDD_REMOVE
+    };
+    let res =
+        unsafe { DeviceIoControl(handle, code, None, 0, None, 0, Some(&mut bytes_ret), None) };
+    unsafe {
+        let _ = CloseHandle(handle);
+    }
+    res.map_err(|e| StreamError::Display(format!("ParsecVda DeviceIoControl failed: {e}")))
+}
+
 fn find_first_inf(dir: &Path) -> Option<PathBuf> {
     let entries = std::fs::read_dir(dir).ok()?;
     for entry in entries.flatten() {
@@ -262,5 +527,16 @@ mod tests {
         assert!(text.contains("NVIDIA RTX 4070"));
         assert!(text.contains("<width>2520</width>"));
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn formats_mtt_pipe_commands_for_attach_and_detach() {
+        let attach = format_mtt_pipe_commands(true, true, true);
+        assert_eq!(
+            attach,
+            vec!["DISPLAY_COUNT 1", "SDR10BIT true", "HDRPLUS true"]
+        );
+        let detach = format_mtt_pipe_commands(false, false, false);
+        assert_eq!(detach, vec!["DISPLAY_COUNT 0"]);
     }
 }

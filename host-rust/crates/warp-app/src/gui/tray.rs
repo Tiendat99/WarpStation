@@ -1,14 +1,18 @@
-//! System Tray icon (`<15 MB` idle footprint) and background minimize/restore lifecycle.
+//! System Tray icon (`<15 MB` idle footprint) decoupled from UI toolkit for GPUI.
 
-use eframe::egui;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
+
+use crate::config::UiLanguage;
 
 const TRAY_READY_PNG: &[u8] = include_bytes!("../../../../../assets/icons/tray_ready_64.png");
 const TRAY_STREAMING_PNG: &[u8] =
     include_bytes!("../../../../../assets/icons/tray_streaming_64.png");
 
-/// Events translated from the Windows System Tray into the `egui` application loop.
+/// Events translated from the Windows System Tray into the GPUI controller loop.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TrayAction {
     ShowWindow,
@@ -27,16 +31,33 @@ pub struct HostTray {
     ready_icon: Icon,
     streaming_icon: Icon,
     last_streaming: bool,
+    lang: UiLanguage,
 }
 
 impl HostTray {
-    /// Initializes the Windows System Tray icon and wires wakeup repaints to `ctx`.
-    pub fn new(ctx: &egui::Context) -> Result<Self, String> {
+    /// Initializes the Windows System Tray icon and sets `wake_flag` on any tray/menu event.
+    pub fn new(wake_flag: Arc<AtomicBool>, lang: UiLanguage) -> Result<Self, String> {
         let menu = Menu::new();
-        let open_item = MenuItem::new("Open WarpStation", true, None);
-        let qr_item = MenuItem::new("Link Android (QR Code)", true, None);
-        let sync_item = MenuItem::new("Sync Steam Now", true, None);
-        let quit_item = MenuItem::new("Quit WarpStation", true, None);
+        let (open_lbl, qr_lbl, sync_lbl, quit_lbl, tip_ready) = match lang {
+            UiLanguage::Vi => (
+                "Mở WarpStation",
+                "Kết nối điện thoại (QR)",
+                "Cập nhật game sang Steam",
+                "Thoát",
+                "WarpStation — Sẵn sàng chơi",
+            ),
+            UiLanguage::En => (
+                "Open WarpStation",
+                "Link Phone (QR)",
+                "Sync Games to Steam",
+                "Quit",
+                "WarpStation — Ready to play",
+            ),
+        };
+        let open_item = MenuItem::new(open_lbl, true, None);
+        let qr_item = MenuItem::new(qr_lbl, true, None);
+        let sync_item = MenuItem::new(sync_lbl, true, None);
+        let quit_item = MenuItem::new(quit_lbl, true, None);
 
         let open_id = open_item.id().clone();
         let qr_id = qr_item.id().clone();
@@ -52,18 +73,18 @@ impl HostTray {
         let streaming_icon = load_png_tray_icon(TRAY_STREAMING_PNG)?;
         let tray = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
-            .with_tooltip("WarpStation — Orbital Host")
+            .with_tooltip(tip_ready)
             .with_icon(ready_icon.clone())
             .build()
             .map_err(|e| e.to_string())?;
 
-        let ctx_tray = ctx.clone();
+        let wake_tray = Arc::clone(&wake_flag);
         TrayIconEvent::set_event_handler(Some(move |_ev| {
-            ctx_tray.request_repaint();
+            wake_tray.store(true, Ordering::Release);
         }));
-        let ctx_menu = ctx.clone();
+        let wake_menu = wake_flag;
         MenuEvent::set_event_handler(Some(move |_ev| {
-            ctx_menu.request_repaint();
+            wake_menu.store(true, Ordering::Release);
         }));
 
         Ok(Self {
@@ -75,6 +96,7 @@ impl HostTray {
             ready_icon,
             streaming_icon,
             last_streaming: false,
+            lang,
         })
     }
 
@@ -90,10 +112,11 @@ impl HostTray {
             self.ready_icon.clone()
         };
         let _ = self.tray.set_icon(Some(icon));
-        let tip = if streaming {
-            "WarpStation — Streaming Active"
-        } else {
-            "WarpStation — Orbital Host Ready"
+        let tip = match (self.lang, streaming) {
+            (UiLanguage::Vi, true) => "WarpStation — Đang chơi",
+            (UiLanguage::Vi, false) => "WarpStation — Sẵn sàng chơi",
+            (UiLanguage::En, true) => "WarpStation — Playing",
+            (UiLanguage::En, false) => "WarpStation — Ready to play",
         };
         let _ = self.tray.set_tooltip(Some(tip));
     }
