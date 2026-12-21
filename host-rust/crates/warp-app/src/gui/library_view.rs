@@ -430,7 +430,11 @@ fn render_manual_add_drawer(
                 })
                 .cursor_text()
                 .on_click(move |_, w, cx| {
-                    a_name(LibraryAction::FocusInput(FocusedTextInput::ManualName), w, cx);
+                    a_name(
+                        LibraryAction::FocusInput(FocusedTextInput::ManualName),
+                        w,
+                        cx,
+                    );
                 })
                 .child(
                     div()
@@ -465,7 +469,11 @@ fn render_manual_add_drawer(
                 })
                 .cursor_text()
                 .on_click(move |_, w, cx| {
-                    a_target(LibraryAction::FocusInput(FocusedTextInput::ManualTarget), w, cx);
+                    a_target(
+                        LibraryAction::FocusInput(FocusedTextInput::ManualTarget),
+                        w,
+                        cx,
+                    );
                 })
                 .child(
                     div()
@@ -485,10 +493,16 @@ fn render_manual_add_drawer(
                 ),
         )
         .child(
-            orbital_button("manual_pick_btn", strings.manual_pick_file, false, c_ion_cyan(), false)
-                .on_click(move |_, w, cx| {
-                    a_pick(LibraryAction::PickManualFile, w, cx);
-                }),
+            orbital_button(
+                "manual_pick_btn",
+                strings.manual_pick_file,
+                false,
+                c_ion_cyan(),
+                false,
+            )
+            .on_click(move |_, w, cx| {
+                a_pick(LibraryAction::PickManualFile, w, cx);
+            }),
         )
         .child(
             div()
@@ -506,7 +520,11 @@ fn render_manual_add_drawer(
                 })
                 .cursor_text()
                 .on_click(move |_, w, cx| {
-                    a_args(LibraryAction::FocusInput(FocusedTextInput::ManualArgs), w, cx);
+                    a_args(
+                        LibraryAction::FocusInput(FocusedTextInput::ManualArgs),
+                        w,
+                        cx,
+                    );
                 })
                 .child(
                     div()

@@ -57,7 +57,8 @@ pub fn resolve_windows_shortcut_lnk(lnk_path: &Path) -> Option<ResolvedShortcut>
     };
 
     // SAFETY: Standard ShellLink COM object creation & read-only load.
-    let link: IShellLinkW = unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
+    let link: IShellLinkW =
+        unsafe { CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER) }.ok()?;
     let persist: IPersistFile = link.cast().ok()?;
     let wide_lnk = to_wide(&lnk_path.to_string_lossy());
     unsafe { persist.Load(PCWSTR(wide_lnk.as_ptr()), STGM_READ) }.ok()?;

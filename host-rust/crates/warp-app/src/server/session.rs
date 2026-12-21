@@ -261,7 +261,12 @@ pub struct ActiveStreamSession {
 /// rounded to multiples of 8 (minimum `640x360` or `src` if smaller) so mirroring a physical monitor
 /// never stretches horizontally on a phone with a different aspect ratio.
 #[must_use]
-pub fn fit_dimensions_preserving_aspect(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+pub fn fit_dimensions_preserving_aspect(
+    src_w: u32,
+    src_h: u32,
+    max_w: u32,
+    max_h: u32,
+) -> (u32, u32) {
     let sw = src_w.max(2) as f64;
     let sh = src_h.max(2) as f64;
     let mw = max_w.max(64) as f64;
@@ -277,7 +282,9 @@ pub fn fit_dimensions_preserving_aspect(src_w: u32, src_h: u32, max_w: u32, max_
 fn primary_monitor_dimensions() -> Option<(u32, u32)> {
     #[cfg(target_os = "windows")]
     {
-        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN,
+        };
         // SAFETY: Read-only Win32 query for primary display pixel dimensions.
         let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
         let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
@@ -318,9 +325,7 @@ impl ActiveStreamSession {
         .map_err(|e| format!("FocusDisplaySession::activate: {e}"))?;
 
         let focus_actually_active = focus_session.is_virtual_display_active();
-        if !focus_actually_active
-            && let Some((mon_w, mon_h)) = primary_monitor_dimensions()
-        {
+        if !focus_actually_active && let Some((mon_w, mon_h)) = primary_monitor_dimensions() {
             // Physical monitor mirroring: lock negotiated stream size to the monitor's exact aspect ratio
             // so clients NEVER receive a horizontally stretched frame!
             let (fit_w, fit_h) =
@@ -916,7 +921,10 @@ mod tests {
         let (w, h) = fit_dimensions_preserving_aspect(1920, 1200, 2400, 1080);
         let src_r = 1920.0 / 1200.0;
         let out_r = w as f64 / h as f64;
-        assert!((src_r - out_r).abs() < 0.02, "ratio mismatch: {src_r} vs {out_r}");
+        assert!(
+            (src_r - out_r).abs() < 0.02,
+            "ratio mismatch: {src_r} vs {out_r}"
+        );
         // Native 20:9 FOCUS virtual display stays 2400x1080.
         assert_eq!(
             fit_dimensions_preserving_aspect(2400, 1080, 2400, 1080),

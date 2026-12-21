@@ -393,10 +393,16 @@ pub fn render_station_home(
                             let prev_i = clamped_idx.saturating_sub(1);
                             let next_i = (clamped_idx + 1).min(count - 1);
                             d.child(
-                                orbital_button("home_prev", "‹", false, c_ion_cyan(), clamped_idx == 0)
-                                    .on_click(move |_, w, cx| {
-                                        act_prev(StationAction::SelectGame(prev_i), w, cx);
-                                    }),
+                                orbital_button(
+                                    "home_prev",
+                                    "‹",
+                                    false,
+                                    c_ion_cyan(),
+                                    clamped_idx == 0,
+                                )
+                                .on_click(move |_, w, cx| {
+                                    act_prev(StationAction::SelectGame(prev_i), w, cx);
+                                }),
                             )
                             .child(
                                 orbital_button(

@@ -113,7 +113,11 @@ mod tests {
             crash_log: dir.join("crash.log"),
         };
         w.append(&w.app_log, "hello warp");
-        assert!(fs::read_to_string(&w.app_log).unwrap().contains("hello warp"));
+        assert!(
+            fs::read_to_string(&w.app_log)
+                .unwrap()
+                .contains("hello warp")
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

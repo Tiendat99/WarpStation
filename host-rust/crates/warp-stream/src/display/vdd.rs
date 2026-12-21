@@ -362,7 +362,8 @@ fn send_mtt_pipe_commands(commands: &[String]) -> Result<(), StreamError> {
     const PIPE_TIMEOUT_MS: u32 = 1500;
     let pipe_path = r"\\.\pipe\MTTVirtualDisplayPipe";
     // SAFETY: Non-infinite timeout check prevents blocking the caller when the pipe server is busy/absent.
-    let available = unsafe { WaitNamedPipeW(w!(r"\\.\pipe\MTTVirtualDisplayPipe"), PIPE_TIMEOUT_MS) };
+    let available =
+        unsafe { WaitNamedPipeW(w!(r"\\.\pipe\MTTVirtualDisplayPipe"), PIPE_TIMEOUT_MS) };
     if !available.as_bool() {
         return Err(StreamError::Display(format!(
             "timed out waiting for {pipe_path} ({PIPE_TIMEOUT_MS}ms) — ensure MttVDD driver service is running"

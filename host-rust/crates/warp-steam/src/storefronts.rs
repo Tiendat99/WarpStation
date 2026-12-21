@@ -14,7 +14,9 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use warp_win::pe::{CompatibilityClass, PeArch, PeInspection, XInputDllTarget, inspect_pe_executable};
+use warp_win::pe::{
+    CompatibilityClass, PeArch, PeInspection, XInputDllTarget, inspect_pe_executable,
+};
 use warp_win::registry::{enum_hklm_subkeys, read_hklm_string};
 
 use crate::scanner::{LocalArtworkCandidates, find_local_artwork_public, is_auxiliary_executable};
@@ -178,7 +180,9 @@ pub fn discover_steam_native_games(steam_root: &Path) -> StorefrontDiscoveryResu
     let lib_vdf = steam_root.join("steamapps").join("libraryfolders.vdf");
     if let Ok(raw) = std::fs::read_to_string(&lib_vdf)
         && let Ok(tree) = parse_text_vdf(&raw)
-        && let Some((_, root_val)) = tree.iter().find(|(k, _)| k.eq_ignore_ascii_case("libraryfolders"))
+        && let Some((_, root_val)) = tree
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case("libraryfolders"))
         && let Some(entries) = root_val.as_object()
     {
         for (_, val) in entries {
@@ -221,7 +225,9 @@ pub fn discover_steam_native_games(steam_root: &Path) -> StorefrontDiscoveryResu
             let Ok(tree) = parse_text_vdf(&text) else {
                 continue;
             };
-            let Some((_, app_state)) = tree.iter().find(|(k, _)| k.eq_ignore_ascii_case("AppState"))
+            let Some((_, app_state)) = tree
+                .iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case("AppState"))
             else {
                 continue;
             };
@@ -234,7 +240,10 @@ pub fn discover_steam_native_games(steam_root: &Path) -> StorefrontDiscoveryResu
             if !seen_app_ids.insert(app_id) {
                 continue;
             }
-            let Some(name) = app_state.get_str("name").map(str::trim).filter(|s| !s.is_empty())
+            let Some(name) = app_state
+                .get_str("name")
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
             else {
                 continue;
             };
@@ -252,7 +261,8 @@ pub fn discover_steam_native_games(steam_root: &Path) -> StorefrontDiscoveryResu
             if !full_dir.is_dir() {
                 continue;
             }
-            let best_exe = find_best_exe_shallow(&full_dir).unwrap_or_else(|| full_dir.join("steam_app"));
+            let best_exe =
+                find_best_exe_shallow(&full_dir).unwrap_or_else(|| full_dir.join("steam_app"));
             let pe = if best_exe.is_file() {
                 inspect_pe_executable(&best_exe)
                     .unwrap_or_else(|_| synthetic_pe(CompatibilityClass::ZeroDriverXInputReady))
@@ -298,7 +308,10 @@ pub fn discover_epic_games(manifest_dir: &Path) -> Vec<StorefrontGame> {
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
             continue;
         };
-        let Some(name) = val["DisplayName"].as_str().map(str::trim).filter(|s| !s.is_empty())
+        let Some(name) = val["DisplayName"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
         else {
             continue;
         };
@@ -322,7 +335,9 @@ pub fn discover_epic_games(manifest_dir: &Path) -> Vec<StorefrontGame> {
         let catalog_ns = val["CatalogNamespace"].as_str().unwrap_or_default();
         let catalog_id = val["CatalogItemId"].as_str().unwrap_or_default();
         let app_name = val["AppName"].as_str().unwrap_or_default();
-        let launch_spec = if !catalog_ns.is_empty() && !catalog_id.is_empty() && !app_name.is_empty()
+        let launch_spec = if !catalog_ns.is_empty()
+            && !catalog_id.is_empty()
+            && !app_name.is_empty()
         {
             let hint = exe_path
                 .file_name()
@@ -339,7 +354,10 @@ pub fn discover_epic_games(manifest_dir: &Path) -> Vec<StorefrontGame> {
             GameLaunchSpec::DirectExe {
                 exe_path: exe_path.clone(),
                 start_dir: exe_path.parent().unwrap_or(&install_dir).to_path_buf(),
-                args: val["LaunchCommand"].as_str().unwrap_or_default().to_string(),
+                args: val["LaunchCommand"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_string(),
             }
         };
         let pe = if exe_path.is_file() {
@@ -555,7 +573,8 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
                 .and_then(|n| n.to_str())
                 .unwrap_or("Ubisoft Game")
                 .to_string();
-            let exe_path = find_best_exe_shallow(&install_dir).unwrap_or_else(|| install_dir.clone());
+            let exe_path =
+                find_best_exe_shallow(&install_dir).unwrap_or_else(|| install_dir.clone());
             games.push(StorefrontGame {
                 game_id: slugify("ubi", &name, &sub),
                 name,
@@ -692,9 +711,9 @@ pub fn discover_all_storefronts(steam_root: Option<&Path>) -> StorefrontDiscover
         combined.games.extend(steam.games);
     }
 
-    combined
-        .games
-        .extend(discover_epic_games(Path::new(r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests")));
+    combined.games.extend(discover_epic_games(Path::new(
+        r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests",
+    )));
 
     let xbox_roots: Vec<PathBuf> = ['C', 'D', 'E', 'F', 'G']
         .into_iter()
@@ -702,9 +721,9 @@ pub fn discover_all_storefronts(steam_root: Option<&Path>) -> StorefrontDiscover
         .collect();
     combined.games.extend(discover_xbox_games(&xbox_roots));
 
-    combined
-        .games
-        .extend(discover_riot_games(Path::new(r"C:\ProgramData\Riot Games\RiotClientInstalls.json")));
+    combined.games.extend(discover_riot_games(Path::new(
+        r"C:\ProgramData\Riot Games\RiotClientInstalls.json",
+    )));
 
     combined.games.extend(discover_registry_storefronts());
     combined.games = deduplicate_storefront_games(combined.games);
@@ -751,7 +770,10 @@ pub fn deduplicate_storefront_games(mut games: Vec<StorefrontGame>) -> Vec<Store
 /// Returns `true` if `path` resides inside any native Steam library folder.
 #[must_use]
 pub fn is_inside_steam_library(path: &Path, steam_library_dirs: &[PathBuf]) -> bool {
-    let norm = path.to_string_lossy().to_ascii_lowercase().replace('/', "\\");
+    let norm = path
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .replace('/', "\\");
     if norm.contains(r"\steamapps\common") || norm.ends_with(r"\steamapps") {
         return true;
     }
@@ -890,7 +912,10 @@ mod tests {
         let epic = discover_epic_games(&manifests);
         assert_eq!(epic.len(), 1);
         assert_eq!(epic[0].source, GameSource::Epic);
-        assert!(matches!(epic[0].launch_spec, GameLaunchSpec::LauncherUri { .. }));
+        assert!(matches!(
+            epic[0].launch_spec,
+            GameLaunchSpec::LauncherUri { .. }
+        ));
 
         let mut dup = epic[0].clone();
         dup.source = GameSource::StandaloneFolder;

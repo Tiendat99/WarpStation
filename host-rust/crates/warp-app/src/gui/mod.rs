@@ -29,7 +29,9 @@ use warp_steam::artwork::{
     ArtworkFetchOptions, apply_artwork_bytes_for_slot, ensure_game_artwork_with_options,
 };
 use warp_steam::backup::{BackupSummary, list_backups, restore_backup_snapshot};
-use warp_steam::scanner::{DirectoryWatcher, LocalArtworkCandidates, ScannedGame, scan_game_directories};
+use warp_steam::scanner::{
+    DirectoryWatcher, LocalArtworkCandidates, ScannedGame, scan_game_directories,
+};
 use warp_steam::steamgriddb::{SgdbArtworkCandidate, SgdbGameSummary, SteamGridDbClient};
 use warp_steam::storefronts::{
     GameLaunchSpec, GameSource, discover_all_storefronts, is_inside_steam_library,
@@ -409,16 +411,13 @@ impl WarpHostState {
             self.spawn_allow_firewall();
         }
         let drivers_dir = self.paths.drivers_dir.clone();
-        let gpu_name = self
-            .doctor
-            .as_ref()
-            .and_then(|d| {
-                d.streaming
-                    .adapters
-                    .iter()
-                    .find(|a| !a.is_software)
-                    .map(|a| a.description.clone())
-            });
+        let gpu_name = self.doctor.as_ref().and_then(|d| {
+            d.streaming
+                .adapters
+                .iter()
+                .find(|a| !a.is_software)
+                .map(|a| a.description.clone())
+        });
         let tx = self.begin_worker();
         let _ = std::thread::Builder::new()
             .name("warp-vdd-xml".into())
@@ -1639,19 +1638,17 @@ impl Render for WarpConsoleView {
                                         } else {
                                             ManualLaunchKind::DirectExe
                                         };
-                                        let start_dir = if matches!(
-                                            launch_kind,
-                                            ManualLaunchKind::LauncherUri
-                                        ) {
-                                            None
-                                        } else {
-                                            std::path::Path::new(&target)
-                                                .parent()
-                                                .map(std::path::Path::to_path_buf)
-                                        };
-                                        let hash = crc32fast::hash(
-                                            format!("{name}|{target}").as_bytes(),
-                                        );
+                                        let start_dir =
+                                            if matches!(launch_kind, ManualLaunchKind::LauncherUri)
+                                            {
+                                                None
+                                            } else {
+                                                std::path::Path::new(&target)
+                                                    .parent()
+                                                    .map(std::path::Path::to_path_buf)
+                                            };
+                                        let hash =
+                                            crc32fast::hash(format!("{name}|{target}").as_bytes());
                                         let game_id = format!("manual_{hash:08x}");
                                         s.config.manual_games.retain(|g| g.game_id != game_id);
                                         s.config.manual_games.push(ManualGameEntry {
@@ -2187,8 +2184,7 @@ pub fn run_gui(
                                             UiLanguage::En => format!("{count} games ready"),
                                         }
                                     });
-                                    if let Some((sync_steam, force_art)) =
-                                        st.pending_rescan.take()
+                                    if let Some((sync_steam, force_art)) = st.pending_rescan.take()
                                     {
                                         st.spawn_scan_and_optional_sync(sync_steam, force_art);
                                     }
@@ -2366,7 +2362,9 @@ pub fn run_gui(
                             if st.active_tab == ActiveTab::LinkQr {
                                 let secs_left = st
                                     .qr_expires_at
-                                    .map(|exp| exp.saturating_duration_since(Instant::now()).as_secs())
+                                    .map(|exp| {
+                                        exp.saturating_duration_since(Instant::now()).as_secs()
+                                    })
                                     .unwrap_or(0);
                                 if secs_left == 0 {
                                     st.refresh_qr_payload();

@@ -110,7 +110,9 @@ fn main() {
                 &paths.active_shims_json,
                 None,
             ) {
-                logger::log_warn(&format!("Startup orphaned Focus/shim rollback warning: {err}"));
+                logger::log_warn(&format!(
+                    "Startup orphaned Focus/shim rollback warning: {err}"
+                ));
             }
             let instance_arc = Arc::new(instance_guard);
             if let Err(err) = gui::run_gui(paths, args.minimized, instance_arc) {
