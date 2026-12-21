@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use warp_win::{WinError, atomic_write_bytes};
 
-/// Portable `./data/` directory tree located next to `warp-station.exe` (`PLAN.md §3`).
+/// Portable `./data/` directory tree located next to `warp-station.exe` (`docs/PLAN.md`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortablePaths {
     pub root_data_dir: PathBuf,
@@ -71,16 +71,42 @@ impl PortablePaths {
     }
 }
 
-/// Supported UI languages for the native `egui` interface.
+/// Supported UI languages for the native GPUI console interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UiLanguage {
     #[default]
-    Vi,
     En,
+    Vi,
 }
 
-/// User overrides per discovered game (`PLAN.md §4.1`).
+/// Detects the default UI language from the OS locale (`Vi` for Vietnamese, otherwise `En`).
+#[must_use]
+pub fn detect_system_language() -> UiLanguage {
+    #[cfg(target_os = "windows")]
+    {
+        // SAFETY: `GetUserDefaultUILanguage` takes no pointers and returns the Win32 LANGID.
+        let lang_id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+        const LANG_VIETNAMESE: u16 = 0x2A;
+        if (lang_id & 0x03FF) == LANG_VIETNAMESE {
+            return UiLanguage::Vi;
+        }
+        UiLanguage::En
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        for key in ["LC_ALL", "LC_MESSAGES", "LANG"] {
+            if let Ok(val) = std::env::var(key)
+                && val.to_ascii_lowercase().starts_with("vi")
+            {
+                return UiLanguage::Vi;
+            }
+        }
+        UiLanguage::En
+    }
+}
+
+/// User overrides per discovered game (`docs/PLAN.md`).
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GameOverride {
@@ -131,7 +157,6 @@ pub struct HostConfig {
     pub default_bitrate_kbps: u32,
     pub steamgriddb_api_key: Option<String>,
     pub auto_fetch_artwork: bool,
-    pub auto_check_updates: bool,
     pub manual_games: Vec<ManualGameEntry>,
     pub game_overrides: BTreeMap<String, GameOverride>,
 }
@@ -139,7 +164,7 @@ pub struct HostConfig {
 impl Default for HostConfig {
     fn default() -> Self {
         Self {
-            language: UiLanguage::Vi,
+            language: detect_system_language(),
             scan_folders: Vec::new(),
             // Never silently shut down Steam on startup; Steam sync is opt-in or manual.
             auto_sync_on_startup: false,
@@ -150,7 +175,6 @@ impl Default for HostConfig {
             default_bitrate_kbps: 30_000,
             steamgriddb_api_key: None,
             auto_fetch_artwork: true,
-            auto_check_updates: true,
             manual_games: Vec::new(),
             game_overrides: BTreeMap::new(),
         }
@@ -162,7 +186,18 @@ impl HostConfig {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        toml::from_str(&raw).unwrap_or_default()
+        match toml::from_str(&raw) {
+            Ok(cfg) => cfg,
+            Err(err) => {
+                crate::logger::log_warn(&format!(
+                    "Failed to parse config at {}: {err}; backing up corrupt file before using defaults",
+                    path.display()
+                ));
+                let bak = path.with_extension("toml.bak");
+                let _ = std::fs::copy(path, &bak);
+                Self::default()
+            }
+        }
     }
 
     pub fn save(&self, path: &Path) -> Result<(), WinError> {
@@ -185,7 +220,7 @@ pub fn detect_recommended_game_folders(_steam_path: Option<&Path>) -> Vec<PathBu
             found.push(p);
         }
     };
-    for drive in ['C', 'D', 'E', 'F', 'G'] {
+    for drive in 'C'..='Z' {
         push_if_dir(PathBuf::from(format!(r"{drive}:\Games")));
         push_if_dir(PathBuf::from(format!(r"{drive}:\GOG Games")));
         push_if_dir(PathBuf::from(format!(r"{drive}:\Epic Games")));

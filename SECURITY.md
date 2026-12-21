@@ -5,8 +5,8 @@
 WarpStation ([github.com/Tiendat99/WarpStation](https://github.com/Tiendat99/WarpStation)) is engineered for LAN and private VPN (e.g., WireGuard / Tailscale) game streaming:
 
 - **Authenticated Encrypted Control Channel (TLS 1.3):**
-  - Ephemeral QR pairing (`warpstation://pair/v1`, `120s` TTL 128-bit token) and 6-digit PIN fallback (`60s` TTL) bind client & host nonces and TLS certificate SHA-256 fingerprints using HMAC-SHA256 (`warpstation-pair-v1`).
-  - Paired sessions pin the remote X.509 SHA-256 fingerprint in `./data/paired_clients.json` (Windows) and `ClientPrefsStore` (Android).
+  - 100% QR-only pairing (`warpstation://pair/v1`, `120s` TTL 128-bit single-use ephemeral token) binds client & host nonces and TLS certificate SHA-256 fingerprints using HMAC-SHA256 (`warpstation-pair-v1`).
+  - Paired sessions pin the remote X.509 SHA-256 fingerprint in `./data/paired_clients.json` (Windows) and `ClientPrefsStore` (Android). All post-pairing control commands and telemetry pushes require an authenticated paired identity.
 - **Release & Self-Update Verification:**
   - Windows (`updater.rs`) and Android (`GitHubReleaseUpdater.kt`) verify downloaded release artifacts against `SHA256SUMS.txt` before extraction or installation.
   - Windows ZIP extraction uses `ZipFile::enclosed_name()` path traversal sanitization and skips `./data/` so local configs, certificates, and backups are never overwritten.

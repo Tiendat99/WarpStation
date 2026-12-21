@@ -3,11 +3,11 @@
 
 use std::ffi::c_void;
 use std::ptr::NonNull;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, Ordering, fence};
 
-use windows_sys::Win32::Foundation::{CloseHandle, HANDLE};
+use windows_sys::Win32::Foundation::{CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE};
 use windows_sys::Win32::System::Memory::{
-    CreateFileMappingW, FILE_MAP_ALL_ACCESS, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
+    CreateFileMappingW, FILE_MAP_READ, FILE_MAP_WRITE, MEMORY_MAPPED_VIEW_ADDRESS, MapViewOfFile,
     OpenFileMappingW, PAGE_READWRITE, UnmapViewOfFile,
 };
 
@@ -88,7 +88,11 @@ impl SharedPadHost {
         if slot >= MAX_XINPUT_SLOTS {
             return Err(87); // ERROR_INVALID_PARAMETER
         }
-        let name_w = to_wide(&shm_name_for_slot(slot));
+        Self::create_named(&shm_name_for_slot(slot))
+    }
+
+    fn create_named(name: &str) -> Result<Self, u32> {
+        let name_w = to_wide(name);
         // SAFETY: Creating a pagefile-backed named shared memory block sized for `SharedGamepadMemory`.
         let handle = unsafe {
             CreateFileMappingW(
@@ -101,31 +105,55 @@ impl SharedPadHost {
             )
         };
         if handle.is_null() {
-            return Err(unsafe { windows_sys::Win32::Foundation::GetLastError() });
+            return Err(unsafe { GetLastError() });
         }
+        let already_exists = unsafe { GetLastError() } == ERROR_ALREADY_EXISTS;
 
         // SAFETY: Mapping full `SharedGamepadMemory` region with R/W access.
         let mapped = unsafe {
             MapViewOfFile(
                 handle,
-                FILE_MAP_ALL_ACCESS,
+                FILE_MAP_READ | FILE_MAP_WRITE,
                 0,
                 0,
                 size_of::<SharedGamepadMemory>(),
             )
         };
         let Some(view) = NonNull::new(mapped.Value.cast::<SharedGamepadMemory>()) else {
-            let err = unsafe { windows_sys::Win32::Foundation::GetLastError() };
+            let err = unsafe { GetLastError() };
             unsafe { CloseHandle(handle) };
             return Err(err);
         };
 
         // SAFETY: `view` points to writable mapped memory of `size_of::<SharedGamepadMemory>()`.
+        // Fresh pagefile-backed mappings are OS-zeroed; when reopening an existing mapping we
+        // avoid `write_bytes` over live atomics and update fields atomically.
         unsafe {
-            std::ptr::write_bytes(view.as_ptr(), 0, 1);
             let mem = view.as_ptr();
-            (*mem).magic = SHM_MAGIC;
-            (*mem).version = SHM_VERSION;
+            if !already_exists {
+                std::ptr::addr_of_mut!((*mem).magic).write(SHM_MAGIC);
+                std::ptr::addr_of_mut!((*mem).version).write(SHM_VERSION);
+                (*mem).seq.store(0, Ordering::Relaxed);
+                (*mem).packet_number.store(0, Ordering::Relaxed);
+                (*mem).buttons.store(0, Ordering::Relaxed);
+                (*mem).triggers.store(0, Ordering::Relaxed);
+                (*mem).thumb_l.store(0, Ordering::Relaxed);
+                (*mem).thumb_r.store(0, Ordering::Relaxed);
+                (*mem).rumble_seq.store(0, Ordering::Relaxed);
+                (*mem).rumble_motors.store(0, Ordering::Relaxed);
+            } else {
+                if std::ptr::addr_of!((*mem).magic).read() != SHM_MAGIC {
+                    std::ptr::addr_of_mut!((*mem).magic).write(SHM_MAGIC);
+                }
+                if std::ptr::addr_of!((*mem).version).read() != SHM_VERSION {
+                    std::ptr::addr_of_mut!((*mem).version).write(SHM_VERSION);
+                }
+                // Reset any odd seqlock left by a crashed writer.
+                let cur_seq = (*mem).seq.load(Ordering::Relaxed);
+                if cur_seq & 1 != 0 {
+                    (*mem).seq.store(cur_seq.wrapping_add(1), Ordering::Release);
+                }
+            }
             (*mem).connected.store(1, Ordering::Release);
         }
 
@@ -156,14 +184,23 @@ impl SharedPadHost {
         let tl = u32::from(input.thumb_lx as u16) | (u32::from(input.thumb_ly as u16) << 16);
         let tr = u32::from(input.thumb_rx as u16) | (u32::from(input.thumb_ry as u16) << 16);
 
+        let cur_seq = mem.seq.load(Ordering::Relaxed);
+        let odd_seq = if cur_seq & 1 == 0 {
+            cur_seq.wrapping_add(1)
+        } else {
+            cur_seq
+        };
+        mem.seq.store(odd_seq, Ordering::Release);
+        fence(Ordering::Release);
         mem.buttons
             .store(u32::from(input.buttons), Ordering::Relaxed);
         mem.triggers.store(trig, Ordering::Relaxed);
         mem.thumb_l.store(tl, Ordering::Relaxed);
         mem.thumb_r.store(tr, Ordering::Relaxed);
-        mem.connected.store(1, Ordering::Relaxed);
-        mem.packet_number.fetch_add(1, Ordering::Release);
-        mem.seq.fetch_add(1, Ordering::Release);
+        mem.packet_number.fetch_add(1, Ordering::Relaxed);
+        mem.connected.store(1, Ordering::Release);
+        fence(Ordering::Release);
+        mem.seq.store(odd_seq.wrapping_add(1), Ordering::Release);
     }
 
     /// Polls if the game wrote a new vibration (`XInputSetState`) command, returning `(low_freq, high_freq)`.
@@ -211,9 +248,14 @@ impl SharedPadClient {
         if slot >= MAX_XINPUT_SLOTS {
             return None;
         }
-        let name_w = to_wide(&shm_name_for_slot(slot));
+        Self::open_named(&shm_name_for_slot(slot))
+    }
+
+    fn open_named(name: &str) -> Option<Self> {
+        let name_w = to_wide(name);
         // SAFETY: Opening existing named shared memory block if the host session is active.
-        let handle = unsafe { OpenFileMappingW(FILE_MAP_ALL_ACCESS, 0, name_w.as_ptr()) };
+        let handle =
+            unsafe { OpenFileMappingW(FILE_MAP_READ | FILE_MAP_WRITE, 0, name_w.as_ptr()) };
         if handle.is_null() {
             return None;
         }
@@ -221,7 +263,7 @@ impl SharedPadClient {
         let mapped = unsafe {
             MapViewOfFile(
                 handle,
-                FILE_MAP_ALL_ACCESS,
+                FILE_MAP_READ | FILE_MAP_WRITE,
                 0,
                 0,
                 size_of::<SharedGamepadMemory>(),
@@ -262,23 +304,39 @@ impl SharedPadClient {
         if mem.connected.load(Ordering::Acquire) == 0 {
             return None;
         }
-        let packet_number = mem.packet_number.load(Ordering::Acquire);
-        let buttons = (mem.buttons.load(Ordering::Relaxed) & 0xFFFF) as u16;
-        let trig = mem.triggers.load(Ordering::Relaxed);
-        let tl = mem.thumb_l.load(Ordering::Relaxed);
-        let tr = mem.thumb_r.load(Ordering::Relaxed);
-        Some((
-            packet_number,
-            SharedPadInput {
-                buttons,
-                left_trigger: (trig & 0xFF) as u8,
-                right_trigger: ((trig >> 8) & 0xFF) as u8,
-                thumb_lx: (tl & 0xFFFF) as u16 as i16,
-                thumb_ly: ((tl >> 16) & 0xFFFF) as u16 as i16,
-                thumb_rx: (tr & 0xFFFF) as u16 as i16,
-                thumb_ry: ((tr >> 16) & 0xFFFF) as u16 as i16,
-            },
-        ))
+        for _ in 0..8 {
+            let seq1 = mem.seq.load(Ordering::Acquire);
+            if seq1 & 1 != 0 {
+                std::hint::spin_loop();
+                continue;
+            }
+            let packet_number = mem.packet_number.load(Ordering::Relaxed);
+            let buttons = (mem.buttons.load(Ordering::Relaxed) & 0xFFFF) as u16;
+            let trig = mem.triggers.load(Ordering::Relaxed);
+            let tl = mem.thumb_l.load(Ordering::Relaxed);
+            let tr = mem.thumb_r.load(Ordering::Relaxed);
+            fence(Ordering::Acquire);
+            let seq2 = mem.seq.load(Ordering::Relaxed);
+            if seq1 == seq2 {
+                if mem.connected.load(Ordering::Acquire) == 0 {
+                    return None;
+                }
+                return Some((
+                    packet_number,
+                    SharedPadInput {
+                        buttons,
+                        left_trigger: (trig & 0xFF) as u8,
+                        right_trigger: ((trig >> 8) & 0xFF) as u8,
+                        thumb_lx: (tl & 0xFFFF) as u16 as i16,
+                        thumb_ly: ((tl >> 16) & 0xFFFF) as u16 as i16,
+                        thumb_rx: (tr & 0xFFFF) as u16 as i16,
+                        thumb_ry: ((tr >> 16) & 0xFFFF) as u16 as i16,
+                    },
+                ));
+            }
+            std::hint::spin_loop();
+        }
+        None
     }
 
     pub fn write_rumble(&self, low_freq: u16, high_freq: u16) {
@@ -307,9 +365,9 @@ mod tests {
 
     #[test]
     fn shared_memory_pad_roundtrips_state_and_rumble() {
-        let slot = 3u32;
-        let mut host = SharedPadHost::create(slot).expect("create shm host");
-        let client = SharedPadClient::open(slot).expect("open shm client");
+        let test_name = format!("Local\\WarpStationPad_Test_{}", std::process::id());
+        let mut host = SharedPadHost::create_named(&test_name).expect("create shm host");
+        let client = SharedPadClient::open_named(&test_name).expect("open shm client");
         assert!(client.is_connected());
 
         host.write_input(SharedPadInput {

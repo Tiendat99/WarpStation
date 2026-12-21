@@ -33,7 +33,8 @@ if (Test-Path $stageRoot) {
 $stageData = Join-Path $stageRoot "data"
 New-Item -ItemType Directory -Force -Path $stageRoot, $stageData | Out-Null
 
-$exeSrc = Join-Path $repoRoot "host-rust\target\release\warp-station.exe"
+$targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $repoRoot "host-rust\target" }
+$exeSrc = Join-Path $targetDir "release\warp-station.exe"
 $exeDst = Join-Path $stageRoot "warp-station.exe"
 Copy-Item -Force $exeSrc $exeDst
 
@@ -81,18 +82,18 @@ $readmeTxt = @(
 [IO.File]::WriteAllText((Join-Path $stageRoot "README.txt"), $readmeTxt, [System.Text.UTF8Encoding]::new($false))
 Copy-Item -Force (Join-Path $repoRoot "LICENSE") (Join-Path $stageRoot "LICENSE")
 Copy-Item -Force (Join-Path $repoRoot "THIRD_PARTY_NOTICES.md") (Join-Path $stageRoot "THIRD_PARTY_NOTICES.txt")
+Copy-Item -Force (Join-Path $repoRoot "assets\fonts\OFL.txt") (Join-Path $stageRoot "OFL.txt")
 [IO.File]::WriteAllText((Join-Path $stageRoot "windows-sig.txt"), $sigText, [System.Text.UTF8Encoding]::new($false))
 
 $defaultConfigToml = @(
     "# WarpStation Portable Host Configuration",
     "# Stored cleanly inside .\data\config.toml alongside warp-station.exe",
-    'language = "vi"',
+    "# Omit 'language' to auto-detect from your Windows display language ('en' or 'vi').",
     "control_port = 48100",
     "media_port = 48101",
-    "auto_sync_on_startup = true",
+    "auto_sync_on_startup = false",
     "minimize_to_tray_on_close = true",
-    "auto_fetch_artwork = true",
-    "auto_check_updates = true"
+    "auto_fetch_artwork = true"
 ) -join "`r`n"
 [IO.File]::WriteAllText((Join-Path $stageData "config.toml"), $defaultConfigToml, [System.Text.UTF8Encoding]::new($false))
 
@@ -103,6 +104,7 @@ try {
         "README.txt",
         "LICENSE",
         "THIRD_PARTY_NOTICES.txt",
+        "OFL.txt",
         "windows-sig.txt",
         "data/config.toml"
     )

@@ -1,5 +1,4 @@
-# Version catalog skeleton for WarpStation Android Client.
-# Pin exact stable versions during Phase 0/4 Gradle wrapper sync.
+# Version catalog for WarpStation Android Client.
 
 [versions]
 agp = "8.7.3"

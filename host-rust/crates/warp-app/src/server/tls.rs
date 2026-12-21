@@ -1,5 +1,5 @@
 //! TLS 1.3 Host identity certificates (`./data/certs/`), paired client store (`./data/paired_clients.json`),
-//! and `[u32 BE len][UTF-8 JSON]` `ControlMessage` frame transport (`PLAN.md §3`, `§4.2`).
+//! and `[u32 BE len][UTF-8 JSON]` `ControlMessage` frame transport (`docs/PLAN.md`).
 
 use std::io::{BufReader, Read, Write};
 use std::path::Path;
@@ -125,12 +125,23 @@ pub struct PairedClientStore {
 }
 
 impl PairedClientStore {
-    /// Loads paired client records from `path`, returning empty if absent.
+    /// Loads paired client records from `path`, returning empty if absent (backs up corrupt files).
     pub fn load_or_default(path: &Path) -> Self {
         let Ok(raw) = std::fs::read_to_string(path) else {
             return Self::default();
         };
-        serde_json::from_str(&raw).unwrap_or_default()
+        match serde_json::from_str(&raw) {
+            Ok(store) => store,
+            Err(err) => {
+                crate::logger::log_warn(&format!(
+                    "Corrupt paired_clients store at {}: {err}; backing up before defaulting",
+                    path.display()
+                ));
+                let bak = path.with_extension("json.bak");
+                let _ = std::fs::copy(path, &bak);
+                Self::default()
+            }
+        }
     }
 
     /// Atomically saves paired client records to `path`.
@@ -180,7 +191,10 @@ pub enum PolledFrame {
 pub struct FramedJsonStream<S> {
     inner: S,
     read_buf: Vec<u8>,
+    partial_started_at: Option<std::time::Instant>,
 }
+
+const MAX_PARTIAL_FRAME_IDLE: std::time::Duration = std::time::Duration::from_secs(15);
 
 impl<S: Read + Write> FramedJsonStream<S> {
     /// Wraps a connected TLS/TCP stream.
@@ -189,6 +203,7 @@ impl<S: Read + Write> FramedJsonStream<S> {
         Self {
             inner,
             read_buf: Vec::with_capacity(4096),
+            partial_started_at: None,
         }
     }
 
@@ -206,6 +221,9 @@ impl<S: Read + Write> FramedJsonStream<S> {
     /// Sends any JSON-serializable control/pairing payload with a `[u32 BE len]` frame prefix.
     pub fn write_json<T: Serialize>(&mut self, value: &T) -> Result<(), String> {
         let payload = serde_json::to_vec(value).map_err(|e| format!("serialize frame: {e}"))?;
+        if payload.len() > warp_proto::MAX_CONTROL_FRAME_BYTES {
+            return Err(format!("control frame too large: {}", payload.len()));
+        }
         let len = u32::try_from(payload.len())
             .map_err(|_| format!("frame too large: {}", payload.len()))?;
         self.inner
@@ -245,6 +263,14 @@ impl<S: Read + Write> FramedJsonStream<S> {
                 if self.read_buf.len() >= total {
                     let payload = self.read_buf[4..total].to_vec();
                     self.read_buf.drain(..total);
+                    self.partial_started_at = if self.read_buf.is_empty() {
+                        None
+                    } else {
+                        Some(std::time::Instant::now())
+                    };
+                    if self.read_buf.is_empty() && self.read_buf.capacity() > 64 * 1024 {
+                        self.read_buf.shrink_to(4096);
+                    }
                     return Ok(PolledFrame::Frame(payload));
                 }
             }
@@ -256,13 +282,23 @@ impl<S: Read + Write> FramedJsonStream<S> {
                         Err("unexpected EOF mid control frame".into())
                     };
                 }
-                Ok(n) => self.read_buf.extend_from_slice(&temp[..n]),
+                Ok(n) => {
+                    if self.read_buf.is_empty() {
+                        self.partial_started_at = Some(std::time::Instant::now());
+                    }
+                    self.read_buf.extend_from_slice(&temp[..n]);
+                }
                 Err(e)
                     if matches!(
                         e.kind(),
                         std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                     ) =>
                 {
+                    if let Some(started) = self.partial_started_at
+                        && started.elapsed() >= MAX_PARTIAL_FRAME_IDLE
+                    {
+                        return Err("partial control frame timed out".into());
+                    }
                     return Ok(PolledFrame::Idle);
                 }
                 Err(e) => return Err(format!("control stream read: {e}")),

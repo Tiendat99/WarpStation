@@ -12,7 +12,7 @@ pub struct GamepadRumble {
     pub right_motor: u16,
 }
 
-/// Abstract virtual controller sink driven by client `GamepadState` packets (`PLAN.md §4.6`).
+/// Abstract virtual controller sink driven by client `GamepadState` packets (`docs/PLAN.md §4.6`).
 pub trait GamepadBackend: Send {
     /// Human-readable backend identifier.
     fn backend_name(&self) -> &'static str;

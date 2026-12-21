@@ -1,4 +1,4 @@
-//! FOCUS Display Engine: `DisplayNegotiator`, `IddCx` VDD backend probing, and atomic 7-step `FocusDisplaySession` (`PLAN.md §2.2`, `§4.5`).
+//! FOCUS Display Engine: `DisplayNegotiator`, `IddCx` VDD backend probing, and atomic 7-step `FocusDisplaySession` (`docs/docs/PLAN.md §2.2`, `§4.5`).
 
 pub mod vdd;
 
@@ -23,9 +23,11 @@ use windows::Win32::Devices::DeviceAndDriverInstallation::{
     SetupDiGetDeviceRegistryPropertyW,
 };
 use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, GetDisplayConfigBufferSizes,
-    QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
-    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, DISPLAYCONFIG_SOURCE_DEVICE_NAME,
+    DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QDC_ONLY_ACTIVE_PATHS,
+    QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
+    SetDisplayConfig,
 };
 use windows::Win32::Graphics::Gdi::{
     CDS_TEST, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICEW,
@@ -63,13 +65,12 @@ impl DisplayNegotiator {
         focus: &FocusModeConfig,
         host_hdr_supported: bool,
     ) -> NegotiatedDisplayMode {
-        // Normalize orientation to Landscape (`long` x `short`); never subtract `safe_insets`.
-        let raw_w = client.native_width.max(640);
-        let raw_h = client.native_height.max(360);
+        // Normalize orientation to Landscape (`long` x `short`) FIRST, then clamp minimums; never subtract `safe_insets`.
         let (long_side, short_side) = match client.orientation {
-            DisplayOrientation::Landscape | DisplayOrientation::Portrait => {
-                (raw_w.max(raw_h), raw_w.min(raw_h))
-            }
+            DisplayOrientation::Landscape | DisplayOrientation::Portrait => (
+                client.native_width.max(client.native_height).max(640),
+                client.native_width.min(client.native_height).max(360),
+            ),
         };
 
         let (target_w, target_h) = match client.render_scale_preset {
@@ -172,7 +173,7 @@ fn select_refresh_rate(supported: &[f32], preferred_fps: u32, fps_tier: u32) -> 
     }
 }
 
-/// Detected `IddCx` virtual display driver backend (`PLAN.md §4.5.1`).
+/// Detected `IddCx` virtual display driver backend (`docs/PLAN.md §4.5.1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VddBackendKind {
     MttVdd,
@@ -298,7 +299,9 @@ fn find_matching_gdi_display(needle_lower: &str) -> Option<String> {
             idx += 1;
             let name = utf16_slice_to_string(&dd.DeviceName);
             let string = utf16_slice_to_string(&dd.DeviceString).to_ascii_lowercase();
-            if string.contains(needle_lower) || needle_lower.contains(&string) {
+            if !string.is_empty()
+                && (string.contains(needle_lower) || needle_lower.contains(&string))
+            {
                 return Some(name);
             }
         }
@@ -332,7 +335,7 @@ fn utf16_slice_to_string(slice: &[u16]) -> String {
     String::from_utf16_lossy(&slice[..nul])
 }
 
-/// Atomic FOCUS Display Engine session (`PLAN.md §4.5.3`) enforcing write-ahead snapshots,
+/// Atomic FOCUS Display Engine session (`docs/docs/PLAN.md §4.5.3`) enforcing write-ahead snapshots,
 /// `>= 1` active display invariants, and zero `SDC_SAVE_TO_DATABASE` mutation.
 pub struct FocusDisplaySession {
     snapshot_path: PathBuf,
@@ -340,6 +343,7 @@ pub struct FocusDisplaySession {
     negotiated: NegotiatedDisplayMode,
     audio_isolation: Option<AudioIsolationGuard>,
     display_mutated: bool,
+    attach_attempted: bool,
     torn_down: bool,
 }
 
@@ -357,7 +361,7 @@ impl FocusDisplaySession {
     ) -> Result<Self, StreamError> {
         let snapshot_path = snapshot_path.as_ref().to_path_buf();
         let negotiated = DisplayNegotiator::negotiate(client, focus, host_hdr_supported);
-        let driver = detect_vdd_backend();
+        let mut driver = detect_vdd_backend();
 
         // Step 1 (Write-Ahead): Capture current display topology + audio default before mutating anything.
         let (path_bytes, mode_bytes) = capture_display_config_bytes()?;
@@ -380,23 +384,56 @@ impl FocusDisplaySession {
         save_focus_snapshot(&snapshot_path, &snapshot)?;
 
         let mut display_mutated = false;
+        let mut attach_attempted = false;
 
         // Steps 2-5: Hot-attach VDD if needed & apply negotiated virtual mode when FOCUS is enabled.
         if focus.enabled && driver.kind != VddBackendKind::SoftFocusFallback {
-            let _ = vdd_hot_control_attach(
+            attach_attempted = true;
+            let attach_res = vdd_hot_control_attach(
                 &driver.kind,
                 negotiated.width,
                 negotiated.height,
                 negotiated.refresh_hz.round() as u32,
                 negotiated.hdr_mode == HdrMode::Hdr10,
             );
-            if let Some(dev_name) = driver.gdi_device_name.as_deref() {
-                if try_apply_display_mode(dev_name, &negotiated).is_ok() {
-                    display_mutated = true;
+            if let Err(err) = attach_res
+                && focus.disable_physical_monitors
+            {
+                let _ = vdd_hot_control_detach(&driver.kind);
+                let _ = std::fs::remove_file(&snapshot_path);
+                return Err(StreamError::Display(format!(
+                    "aborting physical monitor isolation because VDD attach failed: {err}"
+                )));
+            }
+
+            // Poll briefly for PnP display arrival after hot-attach.
+            if driver.gdi_device_name.is_none() {
+                for _ in 0..15 {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                    let refreshed = detect_vdd_backend();
+                    if refreshed.gdi_device_name.is_some() {
+                        driver.gdi_device_name = refreshed.gdi_device_name;
+                        break;
+                    }
                 }
             }
+
+            if let Some(dev_name) = driver.gdi_device_name.as_deref()
+                && try_apply_display_mode(dev_name, &negotiated).is_ok()
+            {
+                display_mutated = true;
+            }
             if focus.disable_physical_monitors {
-                if let Err(err) = isolate_single_virtual_path() {
+                let Some(virtual_gdi) = driver.gdi_device_name.as_deref() else {
+                    let _ = apply_display_config_bytes(&snapshot.path_bytes, &snapshot.mode_bytes);
+                    let _ = vdd_hot_control_detach(&driver.kind);
+                    let _ = std::fs::remove_file(&snapshot_path);
+                    return Err(StreamError::Display(
+                        "aborting physical monitor isolation: virtual display GDI name not found"
+                            .into(),
+                    ));
+                };
+                if let Err(err) = isolate_single_virtual_path(virtual_gdi) {
                     let _ = apply_display_config_bytes(&snapshot.path_bytes, &snapshot.mode_bytes);
                     let _ = vdd_hot_control_detach(&driver.kind);
                     let _ = std::fs::remove_file(&snapshot_path);
@@ -419,6 +456,7 @@ impl FocusDisplaySession {
             negotiated,
             audio_isolation,
             display_mutated,
+            attach_attempted,
             torn_down: false,
         })
     }
@@ -454,11 +492,23 @@ impl FocusDisplaySession {
         }
 
         if let Some(snapshot) = load_focus_snapshot(&self.snapshot_path)? {
-            if self.display_mutated {
-                apply_display_config_bytes(&snapshot.path_bytes, &snapshot.mode_bytes)?;
+            let restore_res = if self.display_mutated {
+                Some(apply_display_config_bytes(
+                    &snapshot.path_bytes,
+                    &snapshot.mode_bytes,
+                ))
+            } else {
+                None
+            };
+            if self.display_mutated || self.attach_attempted {
                 let _ = vdd_hot_control_detach(&self.driver.kind);
             }
+            if let Some(Err(err)) = restore_res {
+                return Err(err.into());
+            }
             let _ = std::fs::remove_file(&self.snapshot_path);
+        } else if self.attach_attempted {
+            let _ = vdd_hot_control_detach(&self.driver.kind);
         }
         Ok(())
     }
@@ -532,8 +582,8 @@ fn try_apply_display_mode(
     )))
 }
 
-/// Keeps the last active virtual path alone ONLY if >= 2 paths exist (never drops to 0 paths).
-fn isolate_single_virtual_path() -> Result<(), StreamError> {
+/// Keeps ONLY the explicitly matched virtual display path active when >= 2 paths exist.
+fn isolate_single_virtual_path(target_gdi_name: &str) -> Result<(), StreamError> {
     unsafe {
         let mut path_count = 0u32;
         let mut mode_count = 0u32;
@@ -559,8 +609,17 @@ fn isolate_single_virtual_path() -> Result<(), StreamError> {
         paths.truncate(path_count as usize);
         modes.truncate(mode_count as usize);
 
+        let Some(target_idx) = paths.iter().position(|p| {
+            get_path_gdi_source_name(p)
+                .is_some_and(|name| name.eq_ignore_ascii_case(target_gdi_name))
+        }) else {
+            return Err(StreamError::Display(format!(
+                "refusing display isolation: active path for virtual display '{target_gdi_name}' not found"
+            )));
+        };
+
         // Preserve at least 1 active path; never save topology into Windows Display Database.
-        let keep_one = &paths[paths.len() - 1..];
+        let keep_one = &paths[target_idx..=target_idx];
         let rc = SetDisplayConfig(
             Some(keep_one),
             Some(&modes),
@@ -573,6 +632,23 @@ fn isolate_single_virtual_path() -> Result<(), StreamError> {
         }
         Ok(())
     }
+}
+
+fn get_path_gdi_source_name(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
+    let mut source_name = DISPLAYCONFIG_SOURCE_DEVICE_NAME {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+            size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+            adapterId: path.sourceInfo.adapterId,
+            id: path.sourceInfo.id,
+        },
+        ..Default::default()
+    };
+    let rc = unsafe { DisplayConfigGetDeviceInfo(&mut source_name.header) };
+    if rc != 0 {
+        return None;
+    }
+    Some(utf16_slice_to_string(&source_name.viewGdiDeviceName))
 }
 
 #[cfg(test)]

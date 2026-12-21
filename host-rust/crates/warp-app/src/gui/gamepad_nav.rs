@@ -67,6 +67,12 @@ impl GamepadNavPoller {
         }
     }
 
+    /// Clears latched button/stick state when the console window loses focus.
+    pub fn reset(&mut self) {
+        self.prev_buttons = [0; 4];
+        self.prev_stick_dir = [(0, 0); 4];
+    }
+
     #[must_use]
     pub fn poll(&mut self) -> Vec<ConsoleNavEvent> {
         let mut out = Vec::new();

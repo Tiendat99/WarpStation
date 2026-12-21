@@ -2,18 +2,20 @@ package com.warpstation.app.stream.quickmenu
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -22,16 +24,18 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -43,25 +47,30 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.warpstation.app.R
 import com.warpstation.app.data.ClientSettings
-import com.warpstation.app.data.DisplayFramingMode
+import com.warpstation.app.ui.components.FaceLayoutChipRow
+import com.warpstation.app.ui.components.FramingChipRow
+import com.warpstation.app.ui.components.GyroModeChipRow
+import com.warpstation.app.ui.components.TouchModeChipRow
+import com.warpstation.app.ui.i18n.warpString
 import com.warpstation.app.ui.theme.WarpColors
-import com.warpstation.input.gamepad.FaceButtonLayout
-import com.warpstation.input.gyro.GyroActivationMode
 import com.warpstation.input.touch.TouchInputMode
 import com.warpstation.media.session.LiveStreamStats
-import com.warpstation.media.video.FramePacingMode
 import com.warpstation.proto.udp.GamepadState
 import com.warpstation.proto.udp.InputEventKind
 import com.warpstation.proto.udp.XInputButtons
+import java.util.Locale
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
-/** Quick-action keyboard shortcuts sent to Host via `SendInput` scan codes (`PLAN.md §5.2`). */
+/** Quick-action keyboard shortcuts sent to Host via `SendInput` scan codes (`docs/PLAN.md §5.2`). */
 enum class QuickShortcutAction {
     ESC,
     F5,
@@ -84,6 +93,12 @@ fun VirtualGamepadOverlay(
     var leftTrig by remember { mutableIntStateOf(0) }
     var rightTrig by remember { mutableIntStateOf(0) }
 
+    DisposableEffect(Unit) {
+        onDispose {
+            onVirtualGamepad(GamepadState(0, 0, 0, 0, 0, 0, 0, 0))
+        }
+    }
+
     fun emit() {
         onVirtualGamepad(
             GamepadState(
@@ -99,21 +114,28 @@ fun VirtualGamepadOverlay(
         )
     }
 
-    val btnSize = (50f * scale).coerceIn(36f, 72f).dp
-    val stickRadiusPx = 60f * scale
+    val density = LocalDensity.current
 
-    Box(
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
-            .padding(horizontal = 24.dp, vertical = 20.dp)
-            .alpha(opacity.coerceIn(0.2f, 1.0f)),
+            .padding(horizontal = 20.dp, vertical = 14.dp)
+            .alpha(opacity.coerceIn(0.25f, 1.0f)),
     ) {
+        val compactFactor = if (maxHeight < 360.dp) 0.85f else 1.0f
+        val effectiveScale = (scale * compactFactor).coerceIn(0.65f, 1.3f)
+        val btnSize = (50f * effectiveScale).coerceIn(48f, 68f).dp
+        val menuBtnSize = (48f * effectiveScale).coerceAtLeast(48f).dp
+        val stickRadiusDp = (60f * effectiveScale).coerceIn(46f, 78f).dp
+        val stickRadiusPx = with(density) { stickRadiusDp.toPx() }
+        val stickOuterSize = stickRadiusDp * 2f
+
         // Left side: L2/L1, quick PC keys & virtual left analog thumbstick
         Column(
             modifier = Modifier.align(Alignment.BottomStart),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 PadChipButton("L2", btnSize) { down ->
                     leftTrig = if (down) 255 else 0
                     emit()
@@ -126,13 +148,12 @@ fun VirtualGamepadOverlay(
                     Text("Esc", fontSize = 11.sp)
                 }
             }
-            // Virtual thumbstick
             Box(
                 modifier = Modifier
-                    .size((118f * scale).dp)
+                    .size(stickOuterSize)
                     .background(Color(0x55141923), CircleShape)
                     .border(2.dp, WarpColors.Primary.copy(alpha = 0.6f), CircleShape)
-                    .pointerInput(scale) {
+                    .pointerInput(stickRadiusPx) {
                         detectDragGestures(
                             onDragEnd = {
                                 stickX = 0f
@@ -165,7 +186,7 @@ fun VirtualGamepadOverlay(
                                 (stickY * stickRadiusPx * 0.55f).roundToInt(),
                             )
                         }
-                        .size((44f * scale).dp)
+                        .size((44f * effectiveScale).coerceIn(34f, 58f).dp)
                         .background(WarpColors.Primary.copy(alpha = 0.7f), CircleShape),
                 )
             }
@@ -175,9 +196,9 @@ fun VirtualGamepadOverlay(
         Column(
             modifier = Modifier.align(Alignment.BottomEnd),
             horizontalAlignment = Alignment.End,
-            verticalArrangement = Arrangement.spacedBy(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { onShortcut(QuickShortcutAction.F5) }) {
                     Text("F5", fontSize = 11.sp)
                 }
@@ -195,7 +216,7 @@ fun VirtualGamepadOverlay(
                     pressedButtons = toggleBit(pressedButtons, XInputButtons.Y, down)
                     emit()
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(32.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy((28f * effectiveScale).dp)) {
                     PadChipButton("X", btnSize) { down ->
                         pressedButtons = toggleBit(pressedButtons, XInputButtons.X, down)
                         emit()
@@ -212,16 +233,16 @@ fun VirtualGamepadOverlay(
             }
         }
 
-        // Bottom center: Back & Start
+        // Bottom center: Back & Start (>= 48dp touch targets)
         Row(
             modifier = Modifier.align(Alignment.BottomCenter),
             horizontalArrangement = Arrangement.spacedBy(16.dp),
         ) {
-            PadChipButton("BACK", (46f * scale).dp) { down ->
+            PadChipButton("BACK", menuBtnSize) { down ->
                 pressedButtons = toggleBit(pressedButtons, XInputButtons.BACK, down)
                 emit()
             }
-            PadChipButton("START", (46f * scale).dp) { down ->
+            PadChipButton("START", menuBtnSize) { down ->
                 pressedButtons = toggleBit(pressedButtons, XInputButtons.START, down)
                 emit()
             }
@@ -232,7 +253,7 @@ fun VirtualGamepadOverlay(
 @Composable
 private fun PadChipButton(
     label: String,
-    size: androidx.compose.ui.unit.Dp,
+    size: Dp,
     onPressChange: (Boolean) -> Unit,
 ) {
     Box(
@@ -244,8 +265,11 @@ private fun PadChipButton(
                 detectTapGestures(
                     onPress = {
                         onPressChange(true)
-                        tryAwaitRelease()
-                        onPressChange(false)
+                        try {
+                            tryAwaitRelease()
+                        } finally {
+                            onPressChange(false)
+                        }
                     },
                 )
             },
@@ -270,13 +294,22 @@ fun InStreamQuickMenuOverlay(
     onDisconnect: (quitGame: Boolean) -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val isVi = settings.language == com.warpstation.app.data.AppLanguage.VI
     var showAdvanced by remember { mutableStateOf(false) }
+    var showQuitConfirm by remember { mutableStateOf(false) }
+    var draftOpacity by remember(settings.virtualPadOpacity) { mutableFloatStateOf(settings.virtualPadOpacity) }
+    var draftScale by remember(settings.virtualPadScale) { mutableFloatStateOf(settings.virtualPadScale) }
+    var draftGyroSens by remember(settings.gyroSensitivity) { mutableFloatStateOf(settings.gyroSensitivity) }
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(Color(0xC20E141B))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onDismiss,
+            )
+            .displayCutoutPadding()
             .padding(20.dp),
         contentAlignment = Alignment.Center,
     ) {
@@ -284,7 +317,12 @@ fun InStreamQuickMenuOverlay(
             modifier = Modifier
                 .widthIn(max = 520.dp)
                 .fillMaxWidth()
-                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(14.dp)),
+                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(14.dp))
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {}, // Consume taps inside card so scrim doesn't dismiss
+                ),
             colors = CardDefaults.cardColors(containerColor = WarpColors.Surface),
             shape = RoundedCornerShape(14.dp),
         ) {
@@ -301,8 +339,9 @@ fun InStreamQuickMenuOverlay(
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
                         Text(gameName, color = WarpColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
+                        val mbps = String.format(Locale.US, "%.1f", stats.rxBitrateKbps / 1000f)
                         Text(
-                            text = "${stats.fps} FPS • ${"%.1f".format(stats.rxBitrateKbps / 1000f)} Mbps",
+                            text = "${stats.fps} FPS • $mbps Mbps",
                             color = WarpColors.TextMuted,
                             fontSize = 11.sp,
                         )
@@ -312,46 +351,50 @@ fun InStreamQuickMenuOverlay(
                         colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
                         shape = RoundedCornerShape(8.dp),
                     ) {
-                        Text(if (isVi) "Tiếp tục" else "Resume", color = WarpColors.Background, fontWeight = FontWeight.Bold)
-                    }
-                }
-
-                // Essential Quick Shortcuts
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ALT_TAB) }, shape = RoundedCornerShape(8.dp)) { Text("Alt+Tab", fontSize = 11.sp, maxLines = 1, softWrap = false) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }, shape = RoundedCornerShape(8.dp)) { Text("Esc", fontSize = 11.sp, maxLines = 1, softWrap = false) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.WIN_D) }, shape = RoundedCornerShape(8.dp)) { Text("Win+D", fontSize = 11.sp, maxLines = 1, softWrap = false) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.SYNC_CLIPBOARD) }, shape = RoundedCornerShape(8.dp)) { Text(if (isVi) "Dán" else "Paste", fontSize = 11.sp, maxLines = 1, softWrap = false) }
-                }
-
-                // Touch Mode quick switcher
-                Text(if (isVi) "Cảm ứng màn hình" else "Touch Control", color = WarpColors.TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    listOf(
-                        TouchInputMode.TRACKPAD to (if (isVi) "Chạm chuột" else "Trackpad"),
-                        TouchInputMode.VIRTUAL_PAD to (if (isVi) "Tay cầm ảo" else "On-Screen Pad"),
-                        TouchInputMode.OFF to (if (isVi) "Tắt" else "Off"),
-                    ).forEach { (m, lbl) ->
-                        FilterChip(
-                            selected = settings.touchMode == m,
-                            onClick = { onUpdateSettings { it.copy(touchMode = m) } },
-                            label = { Text(lbl, fontSize = 12.sp, maxLines = 1, softWrap = false) },
+                        Text(
+                            text = warpString(R.string.action_resume),
+                            color = WarpColors.Background,
+                            fontWeight = FontWeight.Bold,
                         )
                     }
                 }
 
-                androidx.compose.material3.TextButton(onClick = { showAdvanced = !showAdvanced }) {
+                // Quick Shortcuts
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ALT_TAB) }, shape = RoundedCornerShape(8.dp)) {
+                        Text("Alt+Tab", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }, shape = RoundedCornerShape(8.dp)) {
+                        Text("Esc", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.WIN_D) }, shape = RoundedCornerShape(8.dp)) {
+                        Text("Win+D", fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.SYNC_CLIPBOARD) }, shape = RoundedCornerShape(8.dp)) {
+                        Text(warpString(R.string.stream_send_clipboard), fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+
+                Text(
+                    text = warpString(R.string.stream_touch_control),
+                    color = WarpColors.TextSecondary,
+                    fontWeight = FontWeight.SemiBold,
+                    fontSize = 13.sp,
+                )
+                TouchModeChipRow(
+                    selected = settings.touchMode,
+                    onSelect = { mode -> onUpdateSettings { it.copy(touchMode = mode) } },
+                )
+
+                TextButton(onClick = { showAdvanced = !showAdvanced }) {
                     Text(
                         text = if (showAdvanced) {
-                            if (isVi) "Thu gọn tuỳ chỉnh" else "Hide Advanced"
+                            warpString(R.string.settings_hide_advanced)
                         } else {
-                            if (isVi) "Tuỳ chỉnh thêm..." else "More Options..."
+                            warpString(R.string.settings_more_options)
                         },
                         color = WarpColors.Primary,
                         fontSize = 12.sp,
@@ -361,73 +404,89 @@ fun InStreamQuickMenuOverlay(
                 if (showAdvanced) {
                     if (!focusActive) {
                         Text(
-                            text = if (isVi) "Đang phản chiếu màn hình PC — giữ đúng tỉ lệ. Bật FOCUS Mode + màn hình ảo để phủ kín." else "Mirroring PC monitor — aspect ratio locked. Enable FOCUS Mode + virtual display to fill.",
+                            text = warpString(R.string.stream_mirror_warning),
                             color = WarpColors.Warning,
                             fontSize = 11.sp,
                         )
                     }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        FilterChip(
-                            selected = !focusActive || settings.framingMode == DisplayFramingMode.FIT,
-                            onClick = { onUpdateSettings { it.copy(framingMode = DisplayFramingMode.FIT) } },
-                            label = { Text(if (isVi) "Đúng tỉ lệ" else "Fit", fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                        )
-                        FilterChip(
-                            selected = focusActive && settings.framingMode == DisplayFramingMode.FILL,
-                            enabled = focusActive,
-                            onClick = { onUpdateSettings { it.copy(framingMode = DisplayFramingMode.FILL) } },
-                            label = { Text(if (isVi) "Phủ kín (FOCUS)" else "Fill (FOCUS)", fontSize = 11.sp, maxLines = 1, softWrap = false) },
-                        )
-                        OutlinedButton(onClick = { onShortcut(QuickShortcutAction.REQUEST_IDR) }) {
-                            Text(if (isVi) "Làm nét" else "Refresh", fontSize = 11.sp, maxLines = 1, softWrap = false)
-                        }
+                    FramingChipRow(
+                        selected = settings.framingMode,
+                        fillEnabled = focusActive,
+                        onSelect = { mode -> onUpdateSettings { it.copy(framingMode = mode) } },
+                    )
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.REQUEST_IDR) }) {
+                        Text(warpString(R.string.stream_refresh_picture), fontSize = 11.sp, maxLines = 1, softWrap = false)
                     }
                     if (settings.touchMode == TouchInputMode.VIRTUAL_PAD) {
                         Text(
-                            text = if (isVi) "Độ rõ nút bấm: ${(settings.virtualPadOpacity * 100).roundToInt()}%" else "Button Opacity: ${(settings.virtualPadOpacity * 100).roundToInt()}%",
+                            text = warpString(R.string.stream_pad_opacity, (draftOpacity * 100).roundToInt()),
                             color = WarpColors.TextMuted,
                             fontSize = 11.sp,
                         )
-                        Slider(value = settings.virtualPadOpacity, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadOpacity = v) } }, valueRange = 0.25f..1.0f)
-                        Slider(value = settings.virtualPadScale, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadScale = v) } }, valueRange = 0.7f..1.4f)
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        listOf(
-                            GyroActivationMode.OFF to (if (isVi) "Tắt nghiêng" else "Tilt Off"),
-                            GyroActivationMode.ADS_L2_HOLD to (if (isVi) "Ngắm (L2)" else "Aim (L2)"),
-                            GyroActivationMode.ALWAYS_ON to (if (isVi) "Luôn bật" else "Always On"),
-                        ).forEach { (m, lbl) ->
-                            FilterChip(selected = settings.gyroMode == m, onClick = { onUpdateSettings { it.copy(gyroMode = m) } }, label = { Text(lbl, fontSize = 11.sp, maxLines = 1, softWrap = false) })
-                        }
-                    }
-                    FlowRow(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp),
-                    ) {
-                        FilterChip(
-                            selected = settings.faceButtonLayout == FaceButtonLayout.XBOX,
-                            onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.XBOX) } },
-                            label = { Text("Xbox", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        Slider(
+                            value = draftOpacity,
+                            onValueChange = { draftOpacity = it },
+                            onValueChangeFinished = {
+                                onUpdateSettings { it.copy(virtualPadOpacity = draftOpacity) }
+                            },
+                            valueRange = 0.25f..1.0f,
                         )
-                        FilterChip(
-                            selected = settings.faceButtonLayout == FaceButtonLayout.NINTENDO,
-                            onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.NINTENDO) } },
-                            label = { Text("Switch", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        Text(
+                            text = warpString(R.string.stream_pad_size, (draftScale * 100).roundToInt()),
+                            color = WarpColors.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                        Slider(
+                            value = draftScale,
+                            onValueChange = { draftScale = it },
+                            onValueChangeFinished = {
+                                onUpdateSettings { it.copy(virtualPadScale = draftScale) }
+                            },
+                            valueRange = 0.7f..1.3f,
                         )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (isVi) "Hiện FPS" else "Show FPS", color = WarpColors.TextPrimary, fontSize = 13.sp)
-                        Switch(checked = settings.showTelemetryPill, onCheckedChange = { c -> onUpdateSettings { it.copy(showTelemetryPill = c) } })
+                    GyroModeChipRow(
+                        selected = settings.gyroMode,
+                        onSelect = { mode -> onUpdateSettings { it.copy(gyroMode = mode) } },
+                    )
+                    Text(
+                        text = warpString(R.string.gyro_sensitivity, (draftGyroSens * 100).roundToInt()),
+                        color = WarpColors.TextMuted,
+                        fontSize = 11.sp,
+                    )
+                    Slider(
+                        value = draftGyroSens,
+                        onValueChange = { draftGyroSens = it },
+                        onValueChangeFinished = {
+                            onUpdateSettings { it.copy(gyroSensitivity = draftGyroSens) }
+                        },
+                        valueRange = 0.4f..2.5f,
+                    )
+                    FaceLayoutChipRow(
+                        selected = settings.faceButtonLayout,
+                        onSelect = { layout -> onUpdateSettings { it.copy(faceButtonLayout = layout) } },
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(warpString(R.string.stream_show_overlay), color = WarpColors.TextPrimary, fontSize = 13.sp)
+                        Switch(
+                            checked = settings.showTelemetryPill,
+                            onCheckedChange = { c -> onUpdateSettings { it.copy(showTelemetryPill = c) } },
+                        )
                     }
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text(if (isVi) "Rung phản hồi" else "Rumble", color = WarpColors.TextPrimary, fontSize = 13.sp)
-                        Switch(checked = settings.hapticsEnabled, onCheckedChange = { c -> onUpdateSettings { it.copy(hapticsEnabled = c) } })
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(warpString(R.string.settings_rumble), color = WarpColors.TextPrimary, fontSize = 13.sp)
+                        Switch(
+                            checked = settings.hapticsEnabled,
+                            onCheckedChange = { c -> onUpdateSettings { it.copy(hapticsEnabled = c) } },
+                        )
                     }
                 }
 
@@ -436,16 +495,52 @@ fun InStreamQuickMenuOverlay(
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(8.dp),
                         onClick = { onDisconnect(false) },
-                    ) { Text(if (isVi) "Tạm thoát" else "Leave", fontSize = 12.sp) }
+                    ) { Text(warpString(R.string.action_leave), fontSize = 12.sp) }
                     Button(
                         modifier = Modifier.weight(1f),
                         colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Error),
                         shape = RoundedCornerShape(8.dp),
-                        onClick = { onDisconnect(true) },
-                    ) { Text(if (isVi) "Thoát game" else "Quit Game", color = WarpColors.Background, fontWeight = FontWeight.Bold, fontSize = 12.sp) }
+                        onClick = { showQuitConfirm = true },
+                    ) {
+                        Text(
+                            text = warpString(R.string.stream_quit_game),
+                            color = WarpColors.Background,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
             }
         }
+    }
+
+    if (showQuitConfirm) {
+        AlertDialog(
+            onDismissRequest = { showQuitConfirm = false },
+            containerColor = WarpColors.Surface,
+            title = {
+                Text(warpString(R.string.stream_quit_confirm_title), color = WarpColors.TextPrimary, fontWeight = FontWeight.Bold)
+            },
+            text = {
+                Text(warpString(R.string.stream_quit_confirm_body, gameName), color = WarpColors.TextSecondary)
+            },
+            dismissButton = {
+                TextButton(onClick = { showQuitConfirm = false }) {
+                    Text(warpString(R.string.action_cancel), color = WarpColors.TextSecondary)
+                }
+            },
+            confirmButton = {
+                Button(
+                    colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Error),
+                    onClick = {
+                        showQuitConfirm = false
+                        onDisconnect(true)
+                    },
+                ) {
+                    Text(warpString(R.string.stream_quit_game), color = WarpColors.Background, fontWeight = FontWeight.Bold)
+                }
+            },
+        )
     }
 }
 

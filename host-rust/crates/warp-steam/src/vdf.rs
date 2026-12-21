@@ -458,7 +458,7 @@ fn write_binary_map_entries(entries: &[(String, BinaryVdfValue)], out: &mut Vec<
     }
 }
 
-/// Strongly-typed Steam non-Steam shortcut preserving unknown extra fields (`PLAN.md §4.1`).
+/// Strongly-typed Steam non-Steam shortcut preserving unknown extra fields (`docs/PLAN.md §4.1`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SteamShortcut {
     pub appid: u32,
@@ -482,7 +482,7 @@ pub struct SteamShortcut {
 }
 
 impl SteamShortcut {
-    /// Creates a new shortcut populated with all required Steam fields (`PLAN.md §4.1`).
+    /// Creates a new shortcut populated with all required Steam fields (`docs/PLAN.md §4.1`).
     #[must_use]
     pub fn new_managed(
         appid: u32,
@@ -738,7 +738,8 @@ pub fn parse_shortcuts_vdf(bytes: &[u8]) -> Result<Vec<SteamShortcut>, SteamErro
     Ok(out)
 }
 
-/// Serializes [`SteamShortcut`] entries into Valve's binary `shortcuts.vdf` format (`"shortcuts" -> "0", "1", ...`).
+/// Serializes [`SteamShortcut`] entries into Valve's binary `shortcuts.vdf` format (`"shortcuts" -> "0", "1", ...`)
+/// including Steam's trailing root `0x08` EOF marker.
 #[must_use]
 pub fn serialize_shortcuts_vdf(shortcuts: &[SteamShortcut]) -> Vec<u8> {
     let items: Vec<(String, BinaryVdfValue)> = shortcuts
@@ -747,7 +748,9 @@ pub fn serialize_shortcuts_vdf(shortcuts: &[SteamShortcut]) -> Vec<u8> {
         .map(|(idx, sc)| (idx.to_string(), BinaryVdfValue::Map(sc.to_binary_map())))
         .collect();
     let root = vec![("shortcuts".to_string(), BinaryVdfValue::Map(items))];
-    serialize_binary_vdf(&root)
+    let mut bytes = serialize_binary_vdf(&root);
+    bytes.push(0x08);
+    bytes
 }
 
 // ============================================================================
@@ -846,16 +849,19 @@ fn tokenize_with_spans(input: &str) -> Result<Vec<ByteSpanToken>, SteamError> {
                     if i >= bytes.len() {
                         return Err(SteamError::VdfParse("unterminated escape".to_string()));
                     }
-                    let esc = bytes[i];
-                    match esc {
-                        b'n' => val.push('\n'),
-                        b'r' => val.push('\r'),
-                        b't' => val.push('\t'),
-                        b'\\' => val.push('\\'),
-                        b'"' => val.push('"'),
-                        other => val.push(other as char),
+                    let esc_ch = input[i..]
+                        .chars()
+                        .next()
+                        .ok_or_else(|| SteamError::VdfParse("invalid UTF-8 escape".to_string()))?;
+                    match esc_ch {
+                        'n' => val.push('\n'),
+                        'r' => val.push('\r'),
+                        't' => val.push('\t'),
+                        '\\' => val.push('\\'),
+                        '"' => val.push('"'),
+                        other => val.push(other),
                     }
-                    i += 1;
+                    i += esc_ch.len_utf8();
                 } else {
                     let s = input[i..]
                         .chars()
@@ -985,23 +991,42 @@ pub fn read_localconfig_controller_setting(content: &str, app_id_key: &str) -> O
 
 /// Surgically sets `"UseSteamControllerConfig"` (`"0"` or `"1"`) for each `(app_id_key, value)` pair
 /// inside `UserLocalConfigStore -> Software -> Valve -> Steam -> apps` without altering any other app
-/// block, whitespace, or comment in `localconfig.vdf` (`PLAN.md §7 Phase 2`).
+/// block, whitespace, or comment in `localconfig.vdf` (`docs/docs/PLAN.md §7`).
 pub fn update_localconfig_controller_settings(
     content: &str,
     updates: &[(&str, &str)],
 ) -> Result<String, SteamError> {
-    let mut updated = content.to_string();
-    let newline = if updated.contains("\r\n") {
+    if updates.is_empty() {
+        return Ok(content.to_string());
+    }
+    let newline = if content.contains("\r\n") {
         "\r\n"
     } else {
         "\n"
     };
 
+    // Deduplicate updates keeping the last desired value per app_key while preserving order.
+    let mut deduped: Vec<(&str, &str)> = Vec::new();
     for &(app_key, desired_val) in updates {
-        let tokens = tokenize_with_spans(&updated)?;
-        let mut pos = 0;
-        let (root_entries, _) = parse_span_block(&tokens, &mut pos, false)?;
+        if let Some(pos) = deduped
+            .iter()
+            .position(|(k, _)| k.eq_ignore_ascii_case(app_key))
+        {
+            deduped[pos] = (app_key, desired_val);
+        } else {
+            deduped.push((app_key, desired_val));
+        }
+    }
 
+    let tokens = tokenize_with_spans(content)?;
+    let mut pos = 0;
+    let (root_entries, _) = parse_span_block(&tokens, &mut pos, false)?;
+
+    // Collect non-overlapping byte-range edits `(start, end, replacement)`.
+    let mut edits: Vec<(usize, usize, String)> = Vec::new();
+    let mut missing_apps: Vec<(&str, &str)> = Vec::new();
+
+    for (app_key, desired_val) in deduped {
         if let Some(app_block) = find_object_span(
             &root_entries,
             &[
@@ -1025,47 +1050,79 @@ pub fn update_localconfig_controller_settings(
                 } = &existing.value
                     && value != desired_val
                 {
-                    updated.replace_range(*raw_start..*raw_end, &format!("\"{desired_val}\""));
+                    edits.push((*raw_start, *raw_end, format!("\"{desired_val}\"")));
                 }
             } else {
-                let indent = line_indent_at(&updated, app_block.close_brace);
-                let insertion =
-                    format!("{indent}\t\"UseSteamControllerConfig\"\t\t\"{desired_val}\"{newline}");
-                let insert_at = line_start_at(&updated, app_block.close_brace);
-                updated.insert_str(insert_at, &insertion);
+                let indent = line_indent_at(content, app_block.close_brace);
+                let (insert_at, prefix) =
+                    block_insertion_point(content, app_block.close_brace, newline);
+                let insertion = format!(
+                    "{prefix}{indent}\t\"UseSteamControllerConfig\"\t\t\"{desired_val}\"{newline}"
+                );
+                edits.push((insert_at, insert_at, insertion));
             }
-        } else if let Some(apps_block) = find_object_span(
+        } else {
+            missing_apps.push((app_key, desired_val));
+        }
+    }
+
+    if !missing_apps.is_empty() {
+        if let Some(apps_block) = find_object_span(
             &root_entries,
             &["UserLocalConfigStore", "Software", "Valve", "Steam", "apps"],
         ) {
-            let indent = line_indent_at(&updated, apps_block.close_brace);
-            let insertion = format!(
-                "{indent}\t\"{app_key}\"{newline}{indent}\t{{{newline}{indent}\t\t\"UseSteamControllerConfig\"\t\t\"{desired_val}\"{newline}{indent}\t}}{newline}"
-            );
-            let insert_at = line_start_at(&updated, apps_block.close_brace);
-            updated.insert_str(insert_at, &insertion);
+            let indent = line_indent_at(content, apps_block.close_brace);
+            let (insert_at, prefix) =
+                block_insertion_point(content, apps_block.close_brace, newline);
+            let mut insertion = String::from(prefix);
+            for (app_key, desired_val) in missing_apps {
+                insertion.push_str(&format!(
+                    "{indent}\t\"{app_key}\"{newline}{indent}\t{{{newline}{indent}\t\t\"UseSteamControllerConfig\"\t\t\"{desired_val}\"{newline}{indent}\t}}{newline}"
+                ));
+            }
+            edits.push((insert_at, insert_at, insertion));
         } else if let Some(steam_block) = find_object_span(
             &root_entries,
             &["UserLocalConfigStore", "Software", "Valve", "Steam"],
         ) {
-            let indent = line_indent_at(&updated, steam_block.close_brace);
-            let insertion = format!(
-                "{indent}\t\"apps\"{newline}{indent}\t{{{newline}{indent}\t\t\"{app_key}\"{newline}{indent}\t\t{{{newline}{indent}\t\t\t\"UseSteamControllerConfig\"\t\t\"{desired_val}\"{newline}{indent}\t\t}}{newline}{indent}\t}}{newline}"
-            );
-            let insert_at = line_start_at(&updated, steam_block.close_brace);
-            updated.insert_str(insert_at, &insertion);
+            let indent = line_indent_at(content, steam_block.close_brace);
+            let (insert_at, prefix) =
+                block_insertion_point(content, steam_block.close_brace, newline);
+            let mut insertion = format!("{prefix}{indent}\t\"apps\"{newline}{indent}\t{{{newline}");
+            for (app_key, desired_val) in missing_apps {
+                insertion.push_str(&format!(
+                    "{indent}\t\t\"{app_key}\"{newline}{indent}\t\t{{{newline}{indent}\t\t\t\"UseSteamControllerConfig\"\t\t\"{desired_val}\"{newline}{indent}\t\t}}{newline}"
+                ));
+            }
+            insertion.push_str(&format!("{indent}\t}}{newline}"));
+            edits.push((insert_at, insert_at, insertion));
         } else {
             return Err(SteamError::VdfParse(
                 "localconfig.vdf missing UserLocalConfigStore/Software/Valve/Steam path"
                     .to_string(),
             ));
         }
-
-        // Round-trip syntax verification after every surgical edit.
-        let _ = parse_text_vdf(&updated)?;
     }
 
+    // Apply edits from end to start so byte offsets remain valid.
+    edits.sort_by_key(|(start, end, _)| std::cmp::Reverse((*start, *end)));
+    let mut updated = content.to_string();
+    for (start, end, replacement) in edits {
+        updated.replace_range(start..end, &replacement);
+    }
+
+    // Single round-trip syntax verification after all surgical edits.
+    let _ = parse_text_vdf(&updated)?;
     Ok(updated)
+}
+
+fn block_insertion_point<'a>(text: &str, close_brace: usize, newline: &'a str) -> (usize, &'a str) {
+    let line_start = line_start_at(text, close_brace);
+    if text[line_start..close_brace].trim().is_empty() {
+        (line_start, "")
+    } else {
+        (close_brace, newline)
+    }
 }
 
 fn line_start_at(text: &str, byte_pos: usize) -> usize {
@@ -1163,10 +1220,9 @@ mod tests {
         let reserialized = serialize_shortcuts_vdf(&parsed);
         assert_eq!(bytes, reserialized);
 
-        // Valve Steam appends a trailing `0x08` end-of-map byte at root EOF.
-        let mut with_root_eof = bytes;
-        with_root_eof.push(0x08);
-        let parsed_eof = parse_shortcuts_vdf(&with_root_eof).expect("parse trailing root 0x08");
+        // Valve Steam writes a trailing `0x08` end-of-map byte at root EOF; verify it is present and parses.
+        assert_eq!(bytes.last(), Some(&0x08));
+        let parsed_eof = parse_shortcuts_vdf(&bytes).expect("parse trailing root 0x08");
         assert_eq!(parsed_eof, parsed);
     }
 

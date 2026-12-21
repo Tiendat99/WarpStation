@@ -2,14 +2,15 @@
 
 use std::net::Ipv4Addr;
 
-use windows::Win32::Foundation::{ERROR_BUFFER_OVERFLOW, NO_ERROR};
+use windows::Win32::Foundation::{CloseHandle, ERROR_BUFFER_OVERFLOW, NO_ERROR};
 use windows::Win32::NetworkManagement::IpHelper::{
     GAA_FLAG_SKIP_ANYCAST, GAA_FLAG_SKIP_DNS_SERVER, GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses,
     IP_ADAPTER_ADDRESSES_LH,
 };
 use windows::Win32::NetworkManagement::Ndis::IfOperStatusUp;
 use windows::Win32::Networking::WinSock::{AF_INET, SOCKADDR_IN};
-use windows::Win32::UI::Shell::ShellExecuteW;
+use windows::Win32::System::Threading::{GetExitCodeProcess, WaitForSingleObject};
+use windows::Win32::UI::Shell::{SEE_MASK_NOCLOSEPROCESS, SHELLEXECUTEINFOW, ShellExecuteExW};
 use windows::Win32::UI::WindowsAndMessaging::SW_HIDE;
 use windows::core::{PCWSTR, PWSTR};
 
@@ -102,48 +103,91 @@ pub fn ensure_firewall_rules(
     media_port: u16,
     discovery_port: u16,
 ) -> Result<String, String> {
-    let commands = [
-        format!(
-            "netsh advfirewall firewall delete rule name=\"{FW_RULE_TCP_CTRL}\" >nul 2>&1 & netsh advfirewall firewall add rule name=\"{FW_RULE_TCP_CTRL}\" dir=in action=allow protocol=TCP localport={control_port} profile=any"
-        ),
-        format!(
-            "netsh advfirewall firewall delete rule name=\"{FW_RULE_UDP_MEDIA}\" >nul 2>&1 & netsh advfirewall firewall add rule name=\"{FW_RULE_UDP_MEDIA}\" dir=in action=allow protocol=UDP localport={media_port} profile=any"
-        ),
-        format!(
-            "netsh advfirewall firewall delete rule name=\"{FW_RULE_UDP_DISC}\" >nul 2>&1 & netsh advfirewall firewall add rule name=\"{FW_RULE_UDP_DISC}\" dir=in action=allow protocol=UDP localport={discovery_port} profile=any"
-        ),
+    let rules = [
+        (FW_RULE_TCP_CTRL, "TCP", control_port),
+        (FW_RULE_UDP_MEDIA, "UDP", media_port),
+        (FW_RULE_UDP_DISC, "UDP", discovery_port),
     ];
 
-    let batch = commands.join(" & ");
-    // Try non-elevated first (succeeds immediately if app is elevated).
-    if let Ok(out) = command_no_window("cmd").args(["/C", &batch]).output()
-        && out.status.success()
-    {
+    // Try non-elevated first (succeeds immediately if app is already elevated).
+    let mut all_ok = true;
+    for (name, proto, port) in rules {
+        let _ = command_no_window("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "delete",
+                "rule",
+                &format!("name={name}"),
+            ])
+            .output();
+        let added = command_no_window("netsh")
+            .args([
+                "advfirewall",
+                "firewall",
+                "add",
+                "rule",
+                &format!("name={name}"),
+                "dir=in",
+                "action=allow",
+                &format!("protocol={proto}"),
+                &format!("localport={port}"),
+                "profile=any",
+            ])
+            .output()
+            .is_ok_and(|o| o.status.success());
+        if !added {
+            all_ok = false;
+            break;
+        }
+    }
+    if all_ok {
         return Ok(format!(
             "Windows Firewall rules added (TCP {control_port}, UDP {media_port}/{discovery_port})"
         ));
     }
 
-    // Request single UAC elevation for netsh batch.
+    // Request single UAC elevation for the chained netsh batch and wait for its exit code.
+    let commands: Vec<String> = rules
+        .iter()
+        .map(|(name, proto, port)| {
+            format!(
+                "(netsh advfirewall firewall delete rule name=\"{name}\" >nul 2>&1 & netsh advfirewall firewall add rule name=\"{name}\" dir=in action=allow protocol={proto} localport={port} profile=any)"
+            )
+        })
+        .collect();
+    let batch = commands.join(" && ");
+
     let verb = to_wide("runas");
     let file = to_wide("cmd.exe");
     let params = to_wide(&format!("/C {batch}"));
-    // SAFETY: `ShellExecuteW` launches an elevated hidden `cmd.exe /C netsh ...` with valid wide strings.
-    let rc = unsafe {
-        ShellExecuteW(
-            None,
-            PCWSTR(verb.as_ptr()),
-            PCWSTR(file.as_ptr()),
-            PCWSTR(params.as_ptr()),
-            PCWSTR::null(),
-            SW_HIDE,
-        )
+    let mut sei = SHELLEXECUTEINFOW {
+        cbSize: size_of::<SHELLEXECUTEINFOW>() as u32,
+        fMask: SEE_MASK_NOCLOSEPROCESS,
+        lpVerb: PCWSTR(verb.as_ptr()),
+        lpFile: PCWSTR(file.as_ptr()),
+        lpParameters: PCWSTR(params.as_ptr()),
+        nShow: SW_HIDE.0,
+        ..Default::default()
     };
-    if (rc.0 as isize) <= 32 {
+    // SAFETY: `sei` references live NUL-terminated UTF-16 strings and receives `hProcess` when successful.
+    if unsafe { ShellExecuteExW(&mut sei) }.is_err() {
         return Err("Windows Firewall UAC prompt was cancelled or failed".to_string());
     }
+    if !sei.hProcess.is_invalid() {
+        // SAFETY: Waiting up to 30s for elevated `cmd.exe /C netsh ...` completion and closing handle.
+        let _ = unsafe { WaitForSingleObject(sei.hProcess, 30_000) };
+        let mut exit_code = 1u32;
+        let got_exit = unsafe { GetExitCodeProcess(sei.hProcess, &mut exit_code) }.is_ok();
+        let _ = unsafe { CloseHandle(sei.hProcess) };
+        if !got_exit || exit_code != 0 {
+            return Err(format!(
+                "Windows Firewall update failed (exit code {exit_code})"
+            ));
+        }
+    }
     Ok(format!(
-        "Firewall allow requested for TCP {control_port}, UDP {media_port}/{discovery_port}"
+        "Windows Firewall rules added (TCP {control_port}, UDP {media_port}/{discovery_port})"
     ))
 }
 
@@ -154,7 +198,7 @@ unsafe fn pwstr_to_string(ptr: PWSTR) -> String {
     let mut len = 0usize;
     // SAFETY: Caller guarantees `ptr` is a valid null-terminated UTF-16 string inside Windows buffer.
     unsafe {
-        while *ptr.0.add(len) != 0 && len < 512 {
+        while *ptr.0.add(len) != 0 && len < 4096 {
             len += 1;
         }
         let slice = std::slice::from_raw_parts(ptr.0, len);
@@ -165,18 +209,19 @@ unsafe fn pwstr_to_string(ptr: PWSTR) -> String {
 fn enumerate_via_ip_helper() -> Option<HostNetworkInfo> {
     let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST | GAA_FLAG_SKIP_DNS_SERVER;
     let mut buf_len = 16 * 1024u32;
-    let mut buf = vec![0u8; buf_len as usize];
+    let mut buf = vec![0u64; (buf_len as usize).div_ceil(size_of::<u64>())];
 
     for _ in 0..3 {
         let ptr = buf.as_mut_ptr().cast::<IP_ADAPTER_ADDRESSES_LH>();
-        // SAFETY: `ptr` points to a writable buffer of size `buf_len`.
+        // SAFETY: `buf` is 8-byte aligned and holds at least `buf_len` writable bytes.
         let rc =
             unsafe { GetAdaptersAddresses(AF_INET.0 as u32, flags, None, Some(ptr), &mut buf_len) };
         if rc == NO_ERROR.0 {
             return Some(parse_adapter_list(ptr));
         }
         if rc == ERROR_BUFFER_OVERFLOW.0 {
-            buf.resize(buf_len as usize, 0);
+            buf.resize((buf_len as usize).div_ceil(size_of::<u64>()), 0);
+            buf_len = (buf.len() * size_of::<u64>()) as u32;
             continue;
         }
         return None;

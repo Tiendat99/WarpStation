@@ -129,15 +129,19 @@ fn shell_open_target(target: &str, params: Option<&str>) -> Result<(), String> {
     let target_w: Vec<u16> = target.encode_utf16().chain(std::iter::once(0)).collect();
     let params_w: Option<Vec<u16>> =
         params.map(|p| p.encode_utf16().chain(std::iter::once(0)).collect());
-    let work_dir_w: Option<Vec<u16>> = std::path::Path::new(target)
-        .parent()
-        .filter(|p| p.is_dir())
-        .map(|p| {
-            p.to_string_lossy()
-                .encode_utf16()
-                .chain(std::iter::once(0))
-                .collect()
-        });
+    let work_dir_w: Option<Vec<u16>> = if target.contains("://") {
+        None
+    } else {
+        std::path::Path::new(target)
+            .parent()
+            .filter(|p| p.is_dir())
+            .map(|p| {
+                p.to_string_lossy()
+                    .encode_utf16()
+                    .chain(std::iter::once(0))
+                    .collect()
+            })
+    };
     // SAFETY: Invokes Windows shell `ShellExecuteW` with null-terminated UTF-16 strings.
     let rc = unsafe {
         ShellExecuteW(
@@ -150,12 +154,15 @@ fn shell_open_target(target: &str, params: Option<&str>) -> Result<(), String> {
         )
     };
     if (rc as isize) <= 32 {
-        return Err(format!("ShellExecuteW({target}) failed with code {rc:?}"));
+        return Err(format!(
+            "ShellExecuteW({target}) failed with code {}",
+            rc as isize
+        ));
     }
     Ok(())
 }
 
-/// State machine enforcing the 15-second Instant Resume grace period (`PLAN.md §4.6`).
+/// State machine enforcing the 15-second Instant Resume grace period (`docs/PLAN.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InstantResumeState {
     Active,
@@ -258,7 +265,7 @@ pub struct ActiveStreamSession {
 }
 
 /// Computes aspect-preserving output dimensions fitting `(src_w, src_h)` inside `(max_w, max_h)`
-/// rounded to multiples of 8 (minimum `640x360` or `src` if smaller) so mirroring a physical monitor
+/// rounded to multiples of 8 (minimum `64x64`) so mirroring a physical monitor
 /// never stretches horizontally on a phone with a different aspect ratio.
 #[must_use]
 pub fn fit_dimensions_preserving_aspect(
@@ -483,7 +490,15 @@ impl ActiveStreamSession {
         warp_proto::control::ControlMessage::HostTelemetry {
             session_id: self.info.session_id,
             encode_time_us: self.runtime.last_encode_us.load(Ordering::Relaxed),
-            capture_fps_x100: (self.info.negotiated.refresh_hz.round() as u32) * 100,
+            capture_fps_x100: {
+                let hz = self.info.negotiated.refresh_hz;
+                let safe_hz = if hz.is_finite() && hz > 0.0 {
+                    hz.round().min(1000.0) as u32
+                } else {
+                    60
+                };
+                safe_hz.saturating_mul(100)
+            },
             bitrate_kbps: self.runtime.target_bitrate_kbps.load(Ordering::Relaxed),
             uac_secure_desktop: self.runtime.uac_secure_desktop.load(Ordering::Relaxed),
             focus_active: self.info.focus_active,
@@ -590,18 +605,18 @@ fn run_input_telemetry_loop(rx_sock: UdpSocket, initial_kbps: u32, rt: &SessionR
                     && slot.as_ref() != Some(&src_addr)
                 {
                     *slot = Some(src_addr);
-                    if !qos_attached {
-                        let (_status, guard) = attach_qwave_flow(&rx_sock, Some(src_addr));
-                        _qos_guard = guard;
-                        qos_attached = true;
-                    }
+                    let (_status, guard) = attach_qwave_flow(&rx_sock, Some(src_addr));
+                    _qos_guard = guard;
+                    qos_attached = true;
                 }
+                let _ = qos_attached;
                 if let Ok(mut st) = rt.resume_state.lock()
                     && matches!(*st, InstantResumeState::PausedGrace { .. })
                 {
                     *st = st.try_resume(Instant::now());
                     if *st == InstantResumeState::Active {
                         rt.paused_flag.store(false, Ordering::Release);
+                        rt.idr_requested.store(true, Ordering::Release);
                     }
                 }
 
@@ -656,15 +671,22 @@ fn run_input_telemetry_loop(rx_sock: UdpSocket, initial_kbps: u32, rt: &SessionR
 
 fn run_audio_loop(tx_sock: UdpSocket, audio_first_isolation: bool, rt: &SessionRuntime) {
     let _mmcss = MmcssThreadGuard::enter("Pro Audio");
-    let Ok(mut capturer) =
-        WasapiLoopbackCapturer::open(WasapiCaptureRequest::PreferIsolatedEndpoint {
+    let mut capturer =
+        match WasapiLoopbackCapturer::open(WasapiCaptureRequest::PreferIsolatedEndpoint {
             audio_first_isolation,
-        })
-    else {
-        return;
-    };
-    let Ok(mut opus) = OpusEncoderWrapper::new(128_000, 5) else {
-        return;
+        }) {
+            Ok(c) => c,
+            Err(err) => {
+                crate::logger::log_error(&format!("WASAPI audio capture open failed: {err}"));
+                return;
+            }
+        };
+    let mut opus = match OpusEncoderWrapper::new(128_000, 5) {
+        Ok(o) => o,
+        Err(err) => {
+            crate::logger::log_error(&format!("Opus encoder init failed: {err}"));
+            return;
+        }
     };
     let mut red = AudioRedundancyEncoder::default();
     let start = Instant::now();
@@ -712,21 +734,35 @@ fn run_video_loop(
     rt: &SessionRuntime,
 ) {
     let _mmcss = MmcssThreadGuard::enter("Capture");
-    let mut dxgi_opt = DxgiDesktopCapturer::open(None).ok();
+    let mut dxgi_opt = match DxgiDesktopCapturer::open(None) {
+        Ok(d) => Some(d),
+        Err(err) => {
+            crate::logger::log_warn(&format!(
+                "DXGI capture open failed, falling back to WGC: {err}"
+            ));
+            None
+        }
+    };
     let mut wgc_opt = if dxgi_opt.is_none() {
-        WgcCapturer::open_primary().ok()
+        match WgcCapturer::open_primary() {
+            Ok(w) => Some(w),
+            Err(err) => {
+                crate::logger::log_error(&format!("WGC capture fallback open failed: {err}"));
+                None
+            }
+        }
     } else {
         None
     };
 
-    let device = if let Some(d) = &dxgi_opt {
+    let mut device = if let Some(d) = &dxgi_opt {
         d.d3d11_device().clone()
     } else if let Some(w) = &wgc_opt {
         w.d3d11_device().clone()
     } else {
         return;
     };
-    let context = if let Some(d) = &dxgi_opt {
+    let mut context = if let Some(d) = &dxgi_opt {
         d.d3d11_context().clone()
     } else if let Some(w) = &wgc_opt {
         w.d3d11_context().clone()
@@ -745,7 +781,7 @@ fn run_video_loop(
     let (enc_w, enc_h) =
         fit_dimensions_preserving_aspect(src_w, src_h, negotiated.width, negotiated.height);
 
-    let Ok(mut converter) = D3D11VideoConverter::new(
+    let mut converter = match D3D11VideoConverter::new(
         device.clone(),
         &context,
         src_w,
@@ -753,22 +789,35 @@ fn run_video_loop(
         enc_w,
         enc_h,
         negotiated.hdr_mode != HdrMode::Sdr8Bit,
-    ) else {
-        return;
+    ) {
+        Ok(c) => c,
+        Err(err) => {
+            crate::logger::log_error(&format!("D3D11 video converter init failed: {err}"));
+            return;
+        }
     };
 
-    let Ok(enc) = MfEncodeThread::spawn(
-        device,
+    let safe_fps = if negotiated.refresh_hz.is_finite() && negotiated.refresh_hz > 0.0 {
+        negotiated.refresh_hz.round().clamp(1.0, 240.0) as u32
+    } else {
+        60
+    };
+    let mut enc = match MfEncodeThread::spawn(
+        device.clone(),
         EncoderConfig {
             width: enc_w,
             height: enc_h,
-            fps: negotiated.refresh_hz.round() as u32,
+            fps: safe_fps,
             bitrate_kbps: rt.target_bitrate_kbps.load(Ordering::Relaxed),
             codec,
             hdr_mode: negotiated.hdr_mode,
         },
-    ) else {
-        return;
+    ) {
+        Ok(e) => e,
+        Err(err) => {
+            crate::logger::log_error(&format!("Media Foundation encoder init failed: {err}"));
+            return;
+        }
     };
 
     let pacer = AdaptivePacer::new(AdaptivePacerConfig::default());
@@ -792,17 +841,98 @@ fn run_video_loop(
                 Ok(CaptureStatus::AccessLost) => {
                     if let Ok(reopened) = DxgiDesktopCapturer::open(None) {
                         *dx = reopened;
+                        std::thread::sleep(Duration::from_millis(16));
                     } else if let Ok(wgc) = WgcCapturer::open_primary() {
-                        wgc_opt = Some(wgc);
-                        dxgi_opt = None;
+                        device = wgc.d3d11_device().clone();
+                        context = wgc.d3d11_context().clone();
+                        let (nw, nh) = wgc.output_dimensions();
+                        let (ew, eh) = fit_dimensions_preserving_aspect(
+                            nw,
+                            nh,
+                            negotiated.width,
+                            negotiated.height,
+                        );
+                        if let (Ok(new_conv), Ok(new_enc)) = (
+                            D3D11VideoConverter::new(
+                                device.clone(),
+                                &context,
+                                nw,
+                                nh,
+                                ew,
+                                eh,
+                                negotiated.hdr_mode != HdrMode::Sdr8Bit,
+                            ),
+                            MfEncodeThread::spawn(
+                                device.clone(),
+                                EncoderConfig {
+                                    width: ew,
+                                    height: eh,
+                                    fps: safe_fps,
+                                    bitrate_kbps: cur_bitrate,
+                                    codec,
+                                    hdr_mode: negotiated.hdr_mode,
+                                },
+                            ),
+                        ) {
+                            converter = new_conv;
+                            enc = new_enc;
+                            wgc_opt = Some(wgc);
+                            dxgi_opt = None;
+                            rt.idr_requested.store(true, Ordering::Release);
+                        } else {
+                            crate::logger::log_error("Failed to rebuild pipeline for WGC fallback");
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                     continue;
                 }
                 Ok(st) => st,
-                Err(_) => {
+                Err(err) => {
+                    crate::logger::log_warn(&format!("DXGI acquire error: {err}"));
                     if let Ok(wgc) = WgcCapturer::open_primary() {
-                        wgc_opt = Some(wgc);
-                        dxgi_opt = None;
+                        device = wgc.d3d11_device().clone();
+                        context = wgc.d3d11_context().clone();
+                        let (nw, nh) = wgc.output_dimensions();
+                        let (ew, eh) = fit_dimensions_preserving_aspect(
+                            nw,
+                            nh,
+                            negotiated.width,
+                            negotiated.height,
+                        );
+                        if let (Ok(new_conv), Ok(new_enc)) = (
+                            D3D11VideoConverter::new(
+                                device.clone(),
+                                &context,
+                                nw,
+                                nh,
+                                ew,
+                                eh,
+                                negotiated.hdr_mode != HdrMode::Sdr8Bit,
+                            ),
+                            MfEncodeThread::spawn(
+                                device.clone(),
+                                EncoderConfig {
+                                    width: ew,
+                                    height: eh,
+                                    fps: safe_fps,
+                                    bitrate_kbps: cur_bitrate,
+                                    codec,
+                                    hdr_mode: negotiated.hdr_mode,
+                                },
+                            ),
+                        ) {
+                            converter = new_conv;
+                            enc = new_enc;
+                            wgc_opt = Some(wgc);
+                            dxgi_opt = None;
+                            rt.idr_requested.store(true, Ordering::Release);
+                        } else {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                    } else {
+                        std::thread::sleep(Duration::from_millis(50));
                     }
                     continue;
                 }
@@ -810,7 +940,10 @@ fn run_video_loop(
         } else if let Some(wgc) = &mut wgc_opt {
             match wgc.acquire_next_frame(16) {
                 Ok(st) => st,
-                Err(_) => continue,
+                Err(_) => {
+                    std::thread::sleep(Duration::from_millis(16));
+                    continue;
+                }
             }
         } else {
             break;
@@ -819,6 +952,7 @@ fn run_video_loop(
         let CaptureStatus::Frame(captured) = status else {
             if matches!(status, CaptureStatus::SecureDesktopActive) {
                 rt.uac_secure_desktop.store(true, Ordering::Release);
+                std::thread::sleep(Duration::from_millis(40));
             }
             continue;
         };
@@ -858,8 +992,21 @@ fn run_video_loop(
         );
 
         let approx_data = pkt.data.len().div_ceil(DEFAULT_MAX_SHARD_BYTES);
-        let parity =
-            compute_parity_shards(approx_data, if pkt.is_keyframe { 20 } else { 15 }).max(1);
+        let max_parity = 255usize.saturating_sub(approx_data);
+        if max_parity == 0 {
+            crate::logger::log_warn(&format!(
+                "Encoded frame too large for RS(255) FEC ({} bytes, {approx_data} shards); trimming bitrate & requesting IDR",
+                pkt.data.len()
+            ));
+            let lowered = cur_bitrate.saturating_mul(85) / 100;
+            rt.target_bitrate_kbps
+                .store(lowered.max(6_000), Ordering::Relaxed);
+            rt.idr_requested.store(true, Ordering::Release);
+            continue;
+        }
+        let parity = compute_parity_shards(approx_data, if pkt.is_keyframe { 20 } else { 15 })
+            .max(1)
+            .min(max_parity);
         let Ok(shards) = packetize_video_frame(
             frame_id,
             pkt.capture_timestamp_us,
@@ -871,14 +1018,18 @@ fn run_video_loop(
         };
         frame_id = frame_id.wrapping_add(1);
 
-        let window = pacer.window_for_packet_count(shards.len());
-        let step_delay = if shards.len() > 1 && !window.is_zero() {
-            window / (shards.len() as u32)
-        } else {
-            Duration::ZERO
-        };
+        let offsets = pacer.compute_offsets(shards.len());
+        let frame_tx_start = Instant::now();
 
         for (idx, shard) in shards.into_iter().enumerate() {
+            if let Some(&target_offset) = offsets.get(idx)
+                && !target_offset.is_zero()
+            {
+                let deadline = frame_tx_start + target_offset;
+                while Instant::now() < deadline {
+                    std::hint::spin_loop();
+                }
+            }
             let mut flags = 0u8;
             if pkt.is_keyframe {
                 flags |= packet_flags::KEYFRAME;
@@ -893,9 +1044,6 @@ fn run_video_loop(
                 seal_udp_packet(&rt.aead_key, PacketDirection::HostToClient, &hdr, &payload)
             {
                 let _ = tx_sock.send_to(&dgram, dst);
-            }
-            if !step_delay.is_zero() && idx > 0 {
-                std::thread::sleep(step_delay);
             }
         }
     }

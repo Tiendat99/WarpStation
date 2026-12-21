@@ -12,7 +12,7 @@ enum class TouchInputMode {
 }
 
 /**
- * Relative Touch Trackpad gesture translator (`PLAN.md §5.2`):
+ * Relative Touch Trackpad gesture translator (`docs/PLAN.md §5.2`):
  * - 1-finger slide -> relative MouseMove
  * - 1-finger quick tap -> Left Click
  * - 2-finger tap -> Right Click
@@ -93,6 +93,12 @@ class TouchTrackpadHandler(
                 }
                 return true
             }
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upIndex = event.actionIndex
+                lastX = centroidXExcluding(event, upIndex)
+                lastY = centroidYExcluding(event, upIndex)
+                return true
+            }
             MotionEvent.ACTION_UP -> {
                 val elapsed = event.eventTime - downTimeMs
                 if (!movedBeyondTap && elapsed <= TAP_MAX_DURATION_MS) {
@@ -100,10 +106,24 @@ class TouchTrackpadHandler(
                     onInput(InputEventKind.MouseButton(button = button, pressed = true))
                     onInput(InputEventKind.MouseButton(button = button, pressed = false))
                 }
+                resetGesture()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                resetGesture()
                 return true
             }
         }
         return false
+    }
+
+    private fun resetGesture() {
+        maxPointers = 0
+        movedBeyondTap = false
+        remX = 0f
+        remY = 0f
+        scrollRemX = 0f
+        scrollRemY = 0f
     }
 
     private fun centroidX(ev: MotionEvent): Float {
@@ -116,6 +136,28 @@ class TouchTrackpadHandler(
         var sum = 0f
         for (i in 0 until ev.pointerCount) sum += ev.getY(i)
         return sum / ev.pointerCount.coerceAtLeast(1)
+    }
+
+    private fun centroidXExcluding(ev: MotionEvent, excludeIdx: Int): Float {
+        var sum = 0f
+        var count = 0
+        for (i in 0 until ev.pointerCount) {
+            if (i == excludeIdx) continue
+            sum += ev.getX(i)
+            count++
+        }
+        return if (count > 0) sum / count else 0f
+    }
+
+    private fun centroidYExcluding(ev: MotionEvent, excludeIdx: Int): Float {
+        var sum = 0f
+        var count = 0
+        for (i in 0 until ev.pointerCount) {
+            if (i == excludeIdx) continue
+            sum += ev.getY(i)
+            count++
+        }
+        return if (count > 0) sum / count else 0f
     }
 
     companion object {

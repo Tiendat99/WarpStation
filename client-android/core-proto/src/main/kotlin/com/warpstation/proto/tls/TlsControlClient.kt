@@ -13,7 +13,7 @@ import javax.net.ssl.TrustManager
 import javax.net.ssl.X509TrustManager
 
 /**
- * Synchronous length-prefixed JSON control & pairing session over TLS 1.3 (`PLAN.md §4.2`).
+ * Synchronous length-prefixed JSON control & pairing session over TLS 1.3 (`docs/PLAN.md §4.2`).
  * Supports pinned SHA-256 certificate validation for paired hosts and TOFU capture during initial pairing.
  */
 class HostTlsClient private constructor(
@@ -46,43 +46,14 @@ class HostTlsClient private constructor(
     fun readPairing(): PairingMessage = PairingFraming.readFrame(input)
 
     /**
-     * Executes pairing flow with either a 6-digit PIN or a high-entropy QR pairing token:
+     * Executes pairing flow with a high-entropy QR pairing token:
      * `Request -> Challenge (verify host TLS fp matches Challenge fp) -> Verify (HMAC) -> Result`.
      */
-    fun performPinPairing(
-        clientUuid: String,
-        deviceName: String,
-        clientCertFingerprintHex: String,
-        pin: String,
-    ): PairingMessage.Result =
-        performSecretPairing(
-            clientUuid = clientUuid,
-            deviceName = deviceName,
-            clientCertFingerprintHex = clientCertFingerprintHex,
-            secret = pin,
-            requireSixDigitPin = true,
-        )
-
     fun performQrTokenPairing(
         clientUuid: String,
         deviceName: String,
         clientCertFingerprintHex: String,
         qrToken: String,
-    ): PairingMessage.Result =
-        performSecretPairing(
-            clientUuid = clientUuid,
-            deviceName = deviceName,
-            clientCertFingerprintHex = clientCertFingerprintHex,
-            secret = qrToken,
-            requireSixDigitPin = false,
-        )
-
-    private fun performSecretPairing(
-        clientUuid: String,
-        deviceName: String,
-        clientCertFingerprintHex: String,
-        secret: String,
-        requireSixDigitPin: Boolean,
     ): PairingMessage.Result {
         val clientNonce = ByteArray(16).also { SecureRandom().nextBytes(it) }
         sendPairing(
@@ -102,23 +73,13 @@ class HostTlsClient private constructor(
 
         val hostNonce = HexCodec.decode(challenge.hostNonceHex)
         val clientFpBytes = HexCodec.decode(clientCertFingerprintHex)
-        val proof = if (requireSixDigitPin) {
-            PairingPinProof.computeProof(
-                pin = secret,
-                clientNonce = clientNonce,
-                hostNonce = hostNonce,
-                clientCertFp = clientFpBytes,
-                hostCertFp = peerCertFingerprintBytes,
-            )
-        } else {
-            PairingPinProof.computeTokenProof(
-                secret = secret,
-                clientNonce = clientNonce,
-                hostNonce = hostNonce,
-                clientCertFp = clientFpBytes,
-                hostCertFp = peerCertFingerprintBytes,
-            )
-        }
+        val proof = PairingPinProof.computeTokenProof(
+            secret = qrToken,
+            clientNonce = clientNonce,
+            hostNonce = hostNonce,
+            clientCertFp = clientFpBytes,
+            hostCertFp = peerCertFingerprintBytes,
+        )
 
         sendPairing(
             PairingMessage.Verify(
@@ -229,23 +190,34 @@ class HostTlsClient private constructor(
             val ctx = try {
                 SSLContext.getInstance("TLSv1.3")
             } catch (_: Exception) {
-                SSLContext.getInstance("TLS")
+                SSLContext.getInstance("TLSv1.2")
             }
             ctx.init(null, arrayOf<TrustManager>(tm), SecureRandom())
 
             val sock = ctx.socketFactory.createSocket() as SSLSocket
-            if (sock.supportedProtocols.contains("TLSv1.3")) {
-                sock.enabledProtocols = arrayOf("TLSv1.3")
-            }
-            sock.tcpNoDelay = true
-            sock.soTimeout = readTimeoutMs
-            sock.connect(InetSocketAddress(host, port), connectTimeoutMs)
-            sock.startHandshake()
+            try {
+                when {
+                    sock.supportedProtocols.contains("TLSv1.3") -> {
+                        sock.enabledProtocols = arrayOf("TLSv1.3")
+                    }
+                    sock.supportedProtocols.contains("TLSv1.2") -> {
+                        sock.enabledProtocols = arrayOf("TLSv1.2")
+                    }
+                    else -> error("Neither TLSv1.3 nor TLSv1.2 is supported")
+                }
+                sock.tcpNoDelay = true
+                sock.soTimeout = readTimeoutMs
+                sock.connect(InetSocketAddress(host, port), connectTimeoutMs)
+                sock.startHandshake()
 
-            val fpBytes = observedFpBytes
-                ?: PairingPinProof.certFingerprintSha256(sock.session.peerCertificates.first().encoded)
-            val fpHex = observedFpHex ?: HexCodec.encodeLower(fpBytes)
-            return HostTlsClient(sock, fpHex, fpBytes)
+                val fpBytes = observedFpBytes
+                    ?: PairingPinProof.certFingerprintSha256(sock.session.peerCertificates.first().encoded)
+                val fpHex = observedFpHex ?: HexCodec.encodeLower(fpBytes)
+                return HostTlsClient(sock, fpHex, fpBytes)
+            } catch (t: Throwable) {
+                runCatching { sock.close() }
+                throw t
+            }
         }
     }
 }

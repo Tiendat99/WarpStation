@@ -4,9 +4,11 @@
 
 [![CI](https://github.com/Tiendat99/WarpStation/actions/workflows/ci.yml/badge.svg)](https://github.com/Tiendat99/WarpStation/actions/workflows/ci.yml)
 [![Release](https://github.com/Tiendat99/WarpStation/actions/workflows/release.yml/badge.svg)](https://github.com/Tiendat99/WarpStation/releases/latest)
+[![Latest Version](https://img.shields.io/github/v/release/Tiendat99/WarpStation)](https://github.com/Tiendat99/WarpStation/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Tiendat99/WarpStation/total)](https://github.com/Tiendat99/WarpStation/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-![Windows Host](https://img.shields.io/badge/Windows%2010%2F11-Rust%20Portable%20EXE-0078D4)
-![Android Client](https://img.shields.io/badge/Android%208.0%2B-Kotlin%20Compose%20APK-3DDC84)
+![Windows Host](https://img.shields.io/badge/Windows%2010%2F11-Rust%20%2B%20GPUI-0078D4)
+![Android Client](https://img.shields.io/badge/Android%208.0%2B-Kotlin%20Compose-3DDC84)
 
 ---
 
@@ -84,8 +86,7 @@ WarpStation follows one strict Windows principle: **the only external applicatio
 ```text
 WarpStation/
 ├── .github/                 # CI & Release CD (`warp-station-windows-x64.zip`, `WarpStation-android.apk`, `SHA256SUMS.txt`)
-├── CHANGELOG.md             # Release history (v0.1.0 -> v0.4.0)
-├── PLAN.md                  # Full technical architecture blueprint & completion status (§10)
+├── CHANGELOG.md             # Release history (v0.1.0 -> v1.0.0)
 ├── LICENSE                  # MIT License
 ├── THIRD_PARTY_NOTICES.md   # Open-source dependency attributions
 ├── CONTRIBUTING.md          # Clean-room policy, dev setup, coding invariants, test/QA guide
@@ -105,7 +106,7 @@ WarpStation/
 │   ├── core-input/          # Unbuffered Gamepad mapper, Gyroscope ADS, Haptics, Touch Trackpad
 │   └── app/                 # Orbital Console UI, CameraX QR scanner, updater, DisplayProfileProbe & StreamActivity
 ├── shared/test-vectors/     # Cross-language Rust <-> Kotlin golden crypto/framing vectors
-├── docs/                    # Architecture, protocol, signing & development docs
+├── docs/                    # Architecture, protocol, signing, development & final PLAN.md
 └── scripts/                 # PowerShell build, test & ZIP release packaging helpers
 ```
 
@@ -119,7 +120,7 @@ WarpStation/
 - **[docs/protocol.md](docs/protocol.md)** — Two-channel (`TLS 1.3` + `UDP AEAD/FEC`) wire specification
 - **[docs/development.md](docs/development.md)** — Quick build & CLI test commands
 - **[SECURITY.md](SECURITY.md)** — Security model & responsible disclosure
-- **[PLAN.md](PLAN.md)** — Original full technical design document
+- **[docs/PLAN.md](docs/PLAN.md)** — Final Version (`v1.0.0`) architecture, audit ledger & UX/UI design plan
 
 ---
 

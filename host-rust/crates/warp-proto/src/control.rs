@@ -1,7 +1,5 @@
 //! Control channel (TCP + TLS 1.3) length-prefixed JSON framing and typed session/display messages.
 
-use std::io::{Read, Write};
-
 use serde::{Deserialize, Serialize};
 
 use crate::{MAX_CONTROL_FRAME_BYTES, ProtoError};
@@ -79,7 +77,7 @@ pub struct SafeInsets {
     pub bottom: u32,
 }
 
-/// Client display capabilities sent before launching a stream (`PLAN.md §2.2`).
+/// Client display capabilities sent before launching a stream (`docs/PLAN.md §2.2`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ClientDisplayProfile {
     pub client_uuid: String,
@@ -130,11 +128,6 @@ pub enum ArtworkKind {
     Hero,
     Logo,
     Icon,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct HelloAckMeta {
-    pub host_version: String,
 }
 
 /// Update phase reported by the Windows Host during remote/self-update.
@@ -296,28 +289,4 @@ pub fn decode_control_frame(buf: &[u8]) -> Result<(ControlMessage, usize), Proto
     }
     let msg = serde_json::from_slice::<ControlMessage>(&buf[CONTROL_FRAME_HEADER_LEN..total])?;
     Ok((msg, total))
-}
-
-/// Writes one length-prefixed control frame to a synchronous stream (`TcpStream` / `TlsStream`).
-pub fn write_control_frame<W: Write>(
-    writer: &mut W,
-    msg: &ControlMessage,
-) -> Result<(), ProtoError> {
-    let frame = encode_control_frame(msg)?;
-    writer.write_all(&frame)?;
-    writer.flush()?;
-    Ok(())
-}
-
-/// Reads one length-prefixed control frame from a synchronous stream.
-pub fn read_control_frame<R: Read>(reader: &mut R) -> Result<ControlMessage, ProtoError> {
-    let mut len_buf = [0u8; CONTROL_FRAME_HEADER_LEN];
-    reader.read_exact(&mut len_buf)?;
-    let len = u32::from_be_bytes(len_buf) as usize;
-    if len > MAX_CONTROL_FRAME_BYTES {
-        return Err(ProtoError::ControlFrameTooLarge(len));
-    }
-    let mut payload = vec![0u8; len];
-    reader.read_exact(&mut payload)?;
-    Ok(serde_json::from_slice(&payload)?)
 }

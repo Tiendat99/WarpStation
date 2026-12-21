@@ -52,7 +52,28 @@ pub struct ScannedGame {
     pub local_art: LocalArtworkCandidates,
 }
 
-/// Returns `true` for installer, crash-handler, redistributable, and updater `.exe` files (`PLAN.md §4.1`).
+/// Shared auxiliary subdirectory names skipped by both directory and storefront scanners.
+pub(crate) const AUXILIARY_SUBDIRS: &[&str] = &[
+    "redist",
+    "_commonredist",
+    "directx",
+    "easyanticheat",
+    "battleye",
+    "__installer",
+    "support",
+    "bonus",
+    "soundtrack",
+    "artbook",
+    "crashreport",
+];
+
+/// Returns `true` when `dir_name` matches a known non-game auxiliary subdirectory.
+pub(crate) fn is_auxiliary_subdir(dir_name: &str) -> bool {
+    let lower = dir_name.to_ascii_lowercase();
+    AUXILIARY_SUBDIRS.iter().any(|s| *s == lower)
+}
+
+/// Returns `true` for installer, crash-handler, redistributable, and updater `.exe` files (`docs/PLAN.md §4.1`).
 #[must_use]
 pub fn is_auxiliary_executable(file_name: &str) -> bool {
     let lower = file_name.to_ascii_lowercase();
@@ -61,13 +82,19 @@ pub fn is_auxiliary_executable(file_name: &str) -> bool {
     }
     let stem = lower.trim_end_matches(".exe");
     stem.starts_with("unins")
-        || stem.contains("setup")
+        || stem == "setup"
+        || stem.ends_with("_setup")
+        || stem.ends_with("-setup")
+        || stem.ends_with("setup")
         || stem == "dxsetup"
         || stem.starts_with("vcredist")
         || stem.starts_with("vc_redist")
         || stem.starts_with("unitycrashhandler")
         || stem.starts_with("crashreportclient")
-        || stem.contains("updater")
+        || stem == "updater"
+        || stem.ends_with("updater")
+        || stem.ends_with("_updater")
+        || stem.ends_with("-updater")
         || stem.starts_with("ue4prereq")
         || stem.starts_with("ueprereq")
         || stem.starts_with("redist")
@@ -107,17 +134,21 @@ pub fn scan_game_directories(roots: &[PathBuf]) -> Vec<ScannedGame> {
         }
 
         // Subfolders inside a root directory (e.g. `D:\Games\Hades\...`).
+        let mut found_in_subdirs = false;
         for game_dir in subdirs {
             if let Some(scanned) = scan_single_game_folder(&game_dir) {
                 let norm = scanned.exe_path.to_string_lossy().to_ascii_lowercase();
                 if seen_exes.insert(norm) {
                     games.push(scanned);
+                    found_in_subdirs = true;
                 }
             }
         }
 
-        // Also support pointing directly at a single game's root folder if it contains `.exe` directly.
+        // Only treat `root` itself as a single game folder when it contains a direct `.exe`
+        // and no subfolder games were already discovered (avoids duplicating a stray exe in `D:\Games`).
         if !direct_exes.is_empty()
+            && !found_in_subdirs
             && let Some(scanned) = scan_single_game_folder(root)
         {
             let norm = scanned.exe_path.to_string_lossy().to_ascii_lowercase();
@@ -157,9 +188,10 @@ fn scan_single_game_folder(game_dir: &Path) -> Option<ScannedGame> {
         let is_ue_shipping =
             path_lower.contains("binaries\\win64\\") && file_name.ends_with("-win64-shipping.exe");
         let matches_folder = !folder_norm.is_empty()
+            && stem_norm.len() >= 3
             && (stem_norm == folder_norm
-                || stem_norm.contains(&folder_norm)
-                || folder_norm.contains(&stem_norm));
+                || (folder_norm.len() >= 4 && stem_norm.contains(&folder_norm))
+                || (stem_norm.len() >= 4 && folder_norm.contains(&stem_norm)));
         let top_level = path.parent() == Some(game_dir);
         let file_size = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
 
@@ -170,8 +202,10 @@ fn scan_single_game_folder(game_dir: &Path) -> Option<ScannedGame> {
         std::cmp::Reverse(score)
     });
 
-    let best_exe = candidates.into_iter().next()?;
-    let pe = inspect_pe_executable(&best_exe).ok()?;
+    // Try ranked candidates until one parses cleanly as a valid PE executable.
+    let (best_exe, pe) = candidates
+        .into_iter()
+        .find_map(|exe| inspect_pe_executable(&exe).ok().map(|pe| (exe, pe)))?;
     let start_dir = best_exe.parent().unwrap_or(game_dir).to_path_buf();
 
     let display_name = choose_display_name(&folder_name, &pe);
@@ -206,10 +240,7 @@ fn collect_exe_candidates(dir: &Path, depth: usize, max_depth: usize, out: &mut 
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if matches!(
-                dir_name.as_str(),
-                "redist" | "_commonredist" | "directx" | "easyanticheat" | "battleye"
-            ) {
+            if is_auxiliary_subdir(&dir_name) {
                 continue;
             }
             collect_exe_candidates(&path, depth + 1, max_depth, out);
@@ -259,7 +290,8 @@ fn slugify_id(name: &str, exe_path: &Path) -> String {
         })
         .collect();
     let trimmed = slug.trim_matches('_');
-    let hash = crc32fast::hash(exe_path.to_string_lossy().as_bytes());
+    let norm_path = exe_path.to_string_lossy().to_ascii_lowercase();
+    let hash = crc32fast::hash(norm_path.as_bytes());
     if trimmed.is_empty() {
         format!("game_{hash:08x}")
     } else {
@@ -337,8 +369,13 @@ impl DirectoryWatcher {
         .map_err(|e| SteamError::Sync(format!("notify watcher init failed: {e}")))?;
 
         for root in roots {
-            if root.is_dir() {
-                let _ = watcher.watch(root, RecursiveMode::Recursive);
+            if root.is_dir()
+                && let Err(err) = watcher.watch(root, RecursiveMode::Recursive)
+            {
+                eprintln!(
+                    "warp-steam: DirectoryWatcher failed to watch {}: {err}",
+                    root.display()
+                );
             }
         }
 

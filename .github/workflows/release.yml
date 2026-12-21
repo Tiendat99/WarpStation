@@ -54,10 +54,10 @@ jobs:
             [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
             $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" | Sort-Object FullName -Descending | Select-Object -First 1
             if ($signtool) {
-              $args = @("sign", "/fd", "SHA256", "/f", $pfxPath, "/tr", "http://timestamp.digicert.com", "/td", "SHA256")
-              if ($env:WINDOWS_CERT_PASSWORD) { $args += @("/p", $env:WINDOWS_CERT_PASSWORD) }
-              $args += $outExe
-              & $signtool.FullName @args
+              $stArgs = @("sign", "/fd", "SHA256", "/f", $pfxPath, "/tr", "http://timestamp.digicert.com", "/td", "SHA256")
+              if ($env:WINDOWS_CERT_PASSWORD) { $stArgs += @("/p", $env:WINDOWS_CERT_PASSWORD) }
+              $stArgs += $outExe
+              & $signtool.FullName @stArgs
               if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
               & $signtool.FullName verify /pa $outExe
               "WINDOWS_SIGNING=Authenticode (SHA-256 Timestamped)" | Out-File -Append dist/windows-sig.txt -Encoding utf8
@@ -82,22 +82,22 @@ jobs:
           [IO.File]::WriteAllText((Join-Path (Resolve-Path "dist/WarpStation") "README.txt"), $readmeLines, [System.Text.UTF8Encoding]::new($false))
           Copy-Item -Force "LICENSE" "dist/WarpStation/LICENSE"
           Copy-Item -Force "THIRD_PARTY_NOTICES.md" "dist/WarpStation/THIRD_PARTY_NOTICES.txt"
+          Copy-Item -Force "assets/fonts/OFL.txt" "dist/WarpStation/OFL.txt"
           Copy-Item -Force "dist/windows-sig.txt" "dist/WarpStation/windows-sig.txt"
           $cfgLines = @(
             "# WarpStation Portable Host Configuration",
-            'language = "vi"',
+            "# Omit 'language' to auto-detect from your Windows display language ('en' or 'vi').",
             "control_port = 48100",
             "media_port = 48101",
-            "auto_sync_on_startup = true",
+            "auto_sync_on_startup = false",
             "minimize_to_tray_on_close = true",
-            "auto_fetch_artwork = true",
-            "auto_check_updates = true"
+            "auto_fetch_artwork = true"
           ) -join "`r`n"
           [IO.File]::WriteAllText((Join-Path (Resolve-Path "dist/WarpStation/data") "config.toml"), $cfgLines, [System.Text.UTF8Encoding]::new($false))
 
           Push-Location "dist/WarpStation"
           try {
-            $innerHashes = @("warp-station.exe", "README.txt", "LICENSE", "THIRD_PARTY_NOTICES.txt", "windows-sig.txt", "data/config.toml") | ForEach-Object {
+            $innerHashes = @("warp-station.exe", "README.txt", "LICENSE", "THIRD_PARTY_NOTICES.txt", "OFL.txt", "windows-sig.txt", "data/config.toml") | ForEach-Object {
               $h = (Get-FileHash -Algorithm SHA256 $_).Hash.ToLowerInvariant()
               "$h  $_"
             }
@@ -140,7 +140,7 @@ jobs:
       - name: Build R8 Release APK & run unit tests
         working-directory: client-android
         env:
-          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '0.3.0' }}
+          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '1.0.0' }}
         run: |
           chmod +x gradlew
           VER_CLEAN="${WARP_VERSION_NAME#v}"

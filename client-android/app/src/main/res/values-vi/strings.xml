@@ -1,0 +1,201 @@
+<resources>
+    <string name="app_name">WarpStation</string>
+
+    <!-- Navigation Tabs -->
+    <string name="tab_home">Trang chủ</string>
+    <string name="tab_library">Thư viện</string>
+    <string name="tab_link_pc">Kết nối</string>
+    <string name="tab_settings">Cài đặt</string>
+
+    <!-- Shell & Common -->
+    <string name="status_ready">Sẵn sàng</string>
+    <string name="status_linked">ĐÃ KẾT NỐI</string>
+    <string name="status_not_linked">Chưa kết nối</string>
+    <string name="shell_scan_and_play">Quét QR là chơi</string>
+    <string name="cd_scan_qr">Quét mã QR</string>
+    <string name="cd_quality">Chất lượng hình ảnh</string>
+    <string name="cd_refresh">Làm mới</string>
+    <string name="cd_clear_search">Xoá tìm kiếm</string>
+    <string name="cd_info">Chi tiết game</string>
+    <string name="cd_flash">Bật/tắt đèn flash</string>
+    <string name="legend_play">Chơi</string>
+    <string name="legend_info">Chi tiết</string>
+    <string name="legend_quality">Chất lượng</string>
+    <string name="legend_tab">Tab</string>
+    <string name="action_close">Đóng</string>
+    <string name="action_cancel">Huỷ</string>
+    <string name="action_confirm">Xác nhận</string>
+    <string name="action_remove">Huỷ ghép</string>
+    <string name="action_show">Mở rộng</string>
+    <string name="action_hide">Thu gọn</string>
+    <string name="action_refresh">Làm mới</string>
+    <string name="action_retry">Thử lại</string>
+    <string name="action_leave">Tạm thoát</string>
+    <string name="action_resume">Tiếp tục</string>
+
+    <!-- Controller / Connection Status -->
+    <string name="status_invalid_qr">Mã QR không hợp lệ</string>
+    <string name="status_connecting_to">Đang kết nối %1$s…</string>
+    <string name="status_unreachable_pc">Không tìm thấy PC. Hãy dùng chung Wi-Fi và cho phép kết nối trên PC.</string>
+    <string name="status_connected_to">Đã kết nối %1$s</string>
+    <string name="status_qr_link_failed">Kết nối QR chưa thành công, hãy quét lại</string>
+    <string name="status_connected_resume">Đã kết nối • Sẵn sàng tiếp tục</string>
+    <string name="status_connected_games">Đã kết nối (%1$d game)</string>
+    <string name="status_could_not_reach_pc">Chưa kết nối được PC</string>
+    <string name="status_connect_pc_first">Hãy kết nối PC trước</string>
+    <string name="status_no_pc_linked">Chưa kết nối PC</string>
+    <string name="status_waking_pc">Đang gửi tín hiệu bật %1$s…</string>
+    <string name="status_cannot_wake">Chưa thể bật PC này từ xa</string>
+    <string name="status_wake_failed">Chưa gửi được tín hiệu bật PC</string>
+
+    <!-- Updates -->
+    <string name="update_checking">Đang kiểm tra bản mới…</string>
+    <string name="update_available_ver">Có bản mới %1$s</string>
+    <string name="update_up_to_date">Bạn đang dùng bản mới nhất</string>
+    <string name="update_check_failed">Không kiểm tra được lúc này</string>
+    <string name="update_downloading_ver">Đang tải %1$s…</string>
+    <string name="update_downloading_pct">Đang tải (%1$d%%)…</string>
+    <string name="update_allow_install">Hãy cho phép cài đặt rồi bấm Cập nhật lại</string>
+    <string name="update_signature_mismatch">Đã chặn cập nhật: chữ ký ứng dụng không khớp</string>
+    <string name="update_ready_install">Sẵn sàng cài đặt</string>
+    <string name="update_failed">Không cập nhật được lúc này</string>
+    <string name="update_pc_checking">Đang kiểm tra bản mới trên PC…</string>
+    <string name="update_pc_available">PC có bản mới %1$s</string>
+    <string name="update_pc_up_to_date">PC đã ở bản mới nhất</string>
+    <string name="update_pc_check_failed">Chưa kiểm tra được bản cập nhật PC</string>
+    <string name="update_pc_updating">Đang cập nhật %1$s…</string>
+    <string name="update_pc_downloading">Đang tải trên PC (%1$d%%)…</string>
+    <string name="update_pc_preparing">Đang chuẩn bị cài đặt trên PC…</string>
+    <string name="update_pc_installing">Đang cài đặt trên PC…</string>
+    <string name="update_pc_restarting">PC đang khởi động lại…</string>
+    <string name="update_pc_failed">Chưa cập nhật được PC</string>
+
+    <!-- Home & Library -->
+    <string name="home_play_now">CHƠI NGAY</string>
+    <string name="home_details">Chi tiết</string>
+    <string name="home_recent_games">Chơi gần đây</string>
+    <string name="home_game_count">%1$d game</string>
+    <string name="desktop_name">Màn hình Windows</string>
+    <string name="library_search_hint">Tìm tên game…</string>
+    <string name="library_filter_all">Tất cả</string>
+    <string name="library_filter_controller">Tay cầm</string>
+    <string name="library_empty_search">Không tìm thấy game phù hợp</string>
+    <string name="library_empty_filter">Không có game hỗ trợ tay cầm</string>
+    <string name="empty_link_title">Kết nối với WarpStation PC</string>
+    <string name="empty_link_desc">Mở WarpStation trên PC, đưa camera vào mã QR để vào ngay kho game.</string>
+    <string name="empty_scan_qr">Quét mã QR</string>
+    <string name="empty_saved_pcs">PC đã lưu</string>
+
+    <!-- Game Details -->
+    <string name="compat_controller">Hỗ trợ tay cầm</string>
+    <string name="compat_kb_mouse">Chuột &amp; Phím</string>
+    <string name="compat_notice">Lưu ý chống gian lận</string>
+    <string name="compat_notice_desc">Game này có cơ chế chống gian lận hoặc Windows Store, có thể hạn chế tay cầm từ xa.</string>
+    <string name="btn_quality">Chất lượng</string>
+
+    <!-- Hosts Screen -->
+    <string name="hosts_connect_title">Kết nối với PC</string>
+    <string name="hosts_connect_desc">Mở WarpStation trên PC và quét mã QR để chơi ngay.</string>
+    <string name="hosts_scan_qr">Quét QR</string>
+    <string name="hosts_none_yet">Chưa có PC nào được liên kết. Hãy quét mã QR trên ứng dụng WarpStation PC để bắt đầu.</string>
+    <string name="hosts_linked_section">PC đã liên kết</string>
+    <string name="hosts_badge_connected">Đang kết nối</string>
+    <string name="hosts_badge_online">Sẵn sàng</string>
+    <string name="hosts_badge_offline">Ngoại tuyến</string>
+    <string name="hosts_sub_connected">Sẵn sàng chơi ngay</string>
+    <string name="hosts_sub_online">Đã tìm thấy trên cùng mạng Wi-Fi</string>
+    <string name="hosts_sub_offline">Đang chờ PC mở WarpStation</string>
+    <string name="hosts_btn_connect">Kết nối</string>
+    <string name="hosts_btn_wake">Bật PC</string>
+    <string name="hosts_confirm_remove_title">Huỷ ghép nối PC?</string>
+    <string name="hosts_confirm_remove_body">Bạn sẽ cần quét lại mã QR trên %1$s để kết nối lại.</string>
+
+    <!-- QR Scanner -->
+    <string name="qr_title">Quét QR ghép nối PC</string>
+    <string name="qr_hint">Đưa mã QR trên PC vào khung ngắm</string>
+    <string name="qr_bottom_hint">Mở WarpStation trên PC để hiện mã QR</string>
+    <string name="qr_not_warpstation">Không phải mã QR của WarpStation</string>
+    <string name="qr_camera_unavailable">Không mở được camera. Hãy thử lại.</string>
+    <string name="qr_perm_title">Cần quyền Camera để quét QR</string>
+    <string name="qr_perm_desc">Đưa camera vào mã QR trên WarpStation PC để kết nối ngay trong 1 giây.</string>
+    <string name="qr_perm_denied_desc">Quyền Camera đã bị tắt trong cài đặt máy. Hãy mở Cài đặt ứng dụng để bật lại.</string>
+    <string name="qr_enable_camera">Cấp quyền Camera</string>
+    <string name="qr_open_settings">Mở Cài đặt ứng dụng</string>
+
+    <!-- Settings & Stream Tune -->
+    <string name="settings_stream_quality">Chất lượng hình ảnh</string>
+    <string name="preset_recommended">Đề xuất</string>
+    <string name="preset_recommended_desc">Mượt và nét nhất cho máy của bạn</string>
+    <string name="preset_smooth">Siêu mượt (%1$d FPS)</string>
+    <string name="preset_smooth_desc">Ưu tiên tốc độ khung hình cho game hành động</string>
+    <string name="preset_battery">Tiết kiệm pin</string>
+    <string name="preset_battery_desc">Mát máy, nhẹ Wi-Fi, chơi lâu hơn</string>
+    <string name="preset_max">Siêu nét</string>
+    <string name="preset_max_desc">Hình ảnh sắc nét tối đa cho Wi-Fi mạnh</string>
+    <string name="preset_custom">Tuỳ chỉnh</string>
+
+    <string name="settings_updates_title">Cập nhật ứng dụng &amp; PC</string>
+    <string name="settings_android_app">Ứng dụng Android</string>
+    <string name="settings_btn_check">Kiểm tra</string>
+    <string name="settings_btn_update">Cập nhật %1$s</string>
+    <string name="settings_pc_not_linked">PC (Chưa kết nối)</string>
+    <string name="settings_pc_link_to_update">Kết nối PC để cập nhật</string>
+    <string name="settings_btn_check_pc">Kiểm tra PC</string>
+    <string name="settings_btn_update_pc">Cập nhật PC</string>
+
+    <string name="settings_language">Ngôn ngữ / Language</string>
+    <string name="settings_advanced">Tuỳ chỉnh nâng cao</string>
+    <string name="settings_more_options">Tuỳ chỉnh thêm…</string>
+    <string name="settings_hide_advanced">Ẩn tuỳ chỉnh nâng cao</string>
+    <string name="settings_focus_mode_toggle">Màn hình riêng cho điện thoại</string>
+    <string name="settings_focus_ready">Tự tạo màn hình khớp tỉ lệ máy</string>
+    <string name="settings_focus_mirror">Phản chiếu màn hình PC</string>
+    <string name="settings_turn_off_pc_monitor">Tắt sáng màn hình PC khi chơi</string>
+    <string name="settings_audio_phone">Phát âm thanh qua điện thoại</string>
+    <string name="settings_avoid_cutout">Tránh tai thỏ / camera</string>
+    <string name="settings_rumble">Rung phản hồi</string>
+    <string name="settings_frame_rate">Tốc độ khung hình</string>
+    <string name="settings_sharpness">Độ sắc nét</string>
+    <string name="settings_scale_native">Gốc</string>
+    <string name="settings_scale_balanced">Cân bằng</string>
+    <string name="settings_speed_mbps">Mức băng thông (%1$d Mbps)</string>
+    <string name="settings_video_format">Định dạng video</string>
+    <string name="codec_h264">H.264 (Tương thích)</string>
+    <string name="codec_hevc">HEVC (Cân bằng)</string>
+    <string name="codec_av1">AV1 (Tiết kiệm)</string>
+    <string name="settings_screen_fit">Khung hình</string>
+    <string name="settings_screen_fit_note">Phủ kín chỉ hoạt động khi bật màn hình riêng cho điện thoại.</string>
+    <string name="settings_fit">Đúng tỉ lệ</string>
+    <string name="settings_fill">Phủ kín</string>
+    <string name="settings_controls">Điều khiển</string>
+    <string name="ctrl_gamepad">Tay cầm</string>
+    <string name="ctrl_kb_mouse">Chuột &amp; Phím</string>
+    <string name="touch_trackpad">Chạm chuột</string>
+    <string name="touch_virtual_pad">Tay cầm ảo</string>
+    <string name="touch_off">Tắt</string>
+    <string name="gyro_off">Tắt nghiêng</string>
+    <string name="gyro_aim">Ngắm (L2)</string>
+    <string name="gyro_always">Luôn bật</string>
+    <string name="gyro_sensitivity">Độ nhạy nghiêng (%1$d%%)</string>
+    <string name="pacing_fast">Phản hồi nhanh</string>
+    <string name="pacing_smooth">Mượt đều</string>
+
+    <!-- In-Stream & Quick Menu -->
+    <string name="stream_connecting">Đang kết nối…</string>
+    <string name="stream_reconnecting_badge">ĐANG KẾT NỐI LẠI</string>
+    <string name="stream_reconnecting_desc">Đang đưa bạn trở lại game…</string>
+    <string name="stream_back_in_game">Đã trở lại game</string>
+    <string name="stream_connect_failed">Không kết nối được PC</string>
+    <string name="stream_lock_screen">Màn hình khóa</string>
+    <string name="stream_menu_btn">Menu</string>
+    <string name="stream_touch_control">Cảm ứng màn hình</string>
+    <string name="stream_send_clipboard">Gửi bộ nhớ tạm</string>
+    <string name="stream_refresh_picture">Làm nét hình</string>
+    <string name="stream_show_overlay">Hiện thanh thông số</string>
+    <string name="stream_mirror_warning">Đang phản chiếu màn hình PC — giữ đúng tỉ lệ. Bật màn hình riêng cho điện thoại để phủ kín.</string>
+    <string name="stream_pad_opacity">Độ rõ nút bấm (%1$d%%)</string>
+    <string name="stream_pad_size">Kích thước nút (%1$d%%)</string>
+    <string name="stream_quit_game">Thoát game</string>
+    <string name="stream_quit_confirm_title">Thoát hẳn game đang chạy?</string>
+    <string name="stream_quit_confirm_body">Tiến trình chưa lưu của %1$s có thể bị mất. Chọn Tạm thoát nếu chỉ muốn ngắt kết nối.</string>
+</resources>

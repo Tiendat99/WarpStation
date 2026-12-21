@@ -1,11 +1,16 @@
 package com.warpstation.proto.udp
 
 import java.math.BigInteger
+import java.security.GeneralSecurityException
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /**
- * Pure-Kotlin RFC 8439 ChaCha20-Poly1305 AEAD implementation matching Rust `chacha20poly1305`.
+ * RFC 8439 ChaCha20-Poly1305 AEAD implementation matching Rust `chacha20poly1305`.
  *
- * Works identically on JVM 17 and all Android API levels (`minSdk = 26+`) without provider quirks.
+ * Uses native JCA `ChaCha20-Poly1305` (JVM 11+ / Android API 28+ Conscrypt) when available,
+ * with a pure-Kotlin RFC 8439 fallback for Android API 26–27.
  */
 object ChaCha20Poly1305 {
     const val KEY_LEN: Int = 32
@@ -13,6 +18,34 @@ object ChaCha20Poly1305 {
     const val TAG_LEN: Int = 16
 
     private val P_130_5: BigInteger = BigInteger.ONE.shiftLeft(130).subtract(BigInteger.valueOf(5))
+
+    private val jcaCipherAvailable: Boolean by lazy {
+        runCatching {
+            val c = Cipher.getInstance("ChaCha20-Poly1305")
+            c.init(
+                Cipher.ENCRYPT_MODE,
+                SecretKeySpec(ByteArray(KEY_LEN), "ChaCha20"),
+                IvParameterSpec(ByteArray(NONCE_LEN)),
+            )
+            c.doFinal(ByteArray(0)).size == TAG_LEN
+        }.getOrDefault(false)
+    }
+
+    private val threadLocalEncCipher: ThreadLocal<Cipher?> = ThreadLocal.withInitial {
+        if (jcaCipherAvailable) {
+            runCatching { Cipher.getInstance("ChaCha20-Poly1305") }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    private val threadLocalDecCipher: ThreadLocal<Cipher?> = ThreadLocal.withInitial {
+        if (jcaCipherAvailable) {
+            runCatching { Cipher.getInstance("ChaCha20-Poly1305") }.getOrNull()
+        } else {
+            null
+        }
+    }
 
     fun seal(
         key: ByteArray,
@@ -22,6 +55,17 @@ object ChaCha20Poly1305 {
     ): ByteArray {
         require(key.size == KEY_LEN) { "Key must be 32 bytes" }
         require(nonce.size == NONCE_LEN) { "Nonce must be 12 bytes" }
+
+        val jca = threadLocalEncCipher.get()
+        if (jca != null) {
+            return try {
+                jca.init(Cipher.ENCRYPT_MODE, SecretKeySpec(key, "ChaCha20"), IvParameterSpec(nonce))
+                if (aad.isNotEmpty()) jca.updateAAD(aad)
+                jca.doFinal(plaintext)
+            } catch (e: GeneralSecurityException) {
+                throw SecurityException("ChaCha20-Poly1305 encryption failed", e)
+            }
+        }
 
         val polyKey = chacha20Block(key, 0, nonce).copyOfRange(0, 32)
         val ciphertext = chacha20Xor(key, 1, nonce, plaintext)
@@ -43,6 +87,27 @@ object ChaCha20Poly1305 {
         require(nonce.size == NONCE_LEN) { "Nonce must be 12 bytes" }
         if (ciphertextAndTag.size < TAG_LEN) {
             throw SecurityException("Ciphertext shorter than 16-byte Poly1305 tag")
+        }
+
+        val jca = threadLocalDecCipher.get()
+        if (jca != null) {
+            val spec = SecretKeySpec(key, "ChaCha20")
+            val iv = IvParameterSpec(nonce)
+            return try {
+                try {
+                    jca.init(Cipher.DECRYPT_MODE, spec, iv)
+                } catch (_: java.security.InvalidKeyException) {
+                    // SunJCE forbids reusing the exact same (key, nonce) on one Cipher instance even in DECRYPT_MODE.
+                    val fresh = Cipher.getInstance("ChaCha20-Poly1305")
+                    fresh.init(Cipher.DECRYPT_MODE, spec, iv)
+                    if (aad.isNotEmpty()) fresh.updateAAD(aad)
+                    return fresh.doFinal(ciphertextAndTag)
+                }
+                if (aad.isNotEmpty()) jca.updateAAD(aad)
+                jca.doFinal(ciphertextAndTag)
+            } catch (e: GeneralSecurityException) {
+                throw SecurityException("ChaCha20-Poly1305 authentication failed", e)
+            }
         }
 
         val ctLen = ciphertextAndTag.size - TAG_LEN

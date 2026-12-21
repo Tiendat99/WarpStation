@@ -1,5 +1,5 @@
 //! D3D11 GPU `BGRA/R10G10B10A2/FP16 -> NV12/P010` converter + HDR->SDR tone-mapping via `ID3D11VideoProcessor`
-//! backed by a 4-texture VRAM ring-pool (`PLAN.md §4.3 & §8.1`).
+//! backed by a 4-texture VRAM ring-pool (`docs/PLAN.md §4.3 & §8.1`).
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
@@ -27,7 +27,6 @@ const RING_POOL_SIZE: usize = 4;
 
 /// GPU color-space converter (`BGRA8` / `HDR10` -> `NV12` / `P010`) with a 4-texture VRAM ring-pool.
 pub struct D3D11VideoConverter {
-    device: ID3D11Device,
     video_device: ID3D11VideoDevice,
     video_context: ID3D11VideoContext,
     video_context1: Option<ID3D11VideoContext1>,
@@ -36,6 +35,9 @@ pub struct D3D11VideoConverter {
     width: u32,
     height: u32,
     output_format: DXGI_FORMAT,
+    output_color_space: DXGI_COLOR_SPACE_TYPE,
+    last_in_color_space: Option<DXGI_COLOR_SPACE_TYPE>,
+    last_out_color_space: Option<DXGI_COLOR_SPACE_TYPE>,
     pool_textures: Vec<ID3D11Texture2D>,
     pool_views: Vec<ID3D11VideoProcessorOutputView>,
     ring_cursor: usize,
@@ -131,8 +133,13 @@ impl D3D11VideoConverter {
             pool_views.push(view);
         }
 
+        let output_color_space = if output_p010 {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+        } else {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+        };
+
         Ok(Self {
-            device,
             video_device,
             video_context,
             video_context1,
@@ -141,10 +148,22 @@ impl D3D11VideoConverter {
             width: out_w,
             height: out_h,
             output_format,
+            output_color_space,
+            last_in_color_space: None,
+            last_out_color_space: None,
             pool_textures,
             pool_views,
             ring_cursor: 0,
         })
+    }
+
+    /// Configures whether P010 output uses SDR 10-bit (Rec.709 G2.2) or HDR10 (Rec.2020 PQ G2084).
+    pub fn set_output_hdr(&mut self, hdr10: bool) {
+        self.output_color_space = if self.output_format == DXGI_FORMAT_P010 && hdr10 {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+        } else {
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
+        };
     }
 
     #[must_use]
@@ -164,22 +183,22 @@ impl D3D11VideoConverter {
         src_texture: &ID3D11Texture2D,
         src_format: DXGI_FORMAT,
     ) -> Result<ID3D11Texture2D, StreamError> {
-        let _ = &self.device;
         let idx = self.ring_cursor;
         self.ring_cursor = (self.ring_cursor + 1) % self.pool_textures.len();
 
         let in_cs = input_color_space(src_format);
-        let out_cs = if self.output_format == DXGI_FORMAT_P010 {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
-        } else {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
-        };
-        if let Some(vc1) = &self.video_context1 {
-            // SAFETY: Configures input/output color spaces (enabling GPU HDR->SDR tone-mapping when needed).
+        let out_cs = self.output_color_space;
+        if let Some(vc1) = &self.video_context1
+            && (self.last_in_color_space != Some(in_cs)
+                || self.last_out_color_space != Some(out_cs))
+        {
+            // SAFETY: Configures input/output color spaces only when changed.
             unsafe {
                 vc1.VideoProcessorSetStreamColorSpace1(&self.processor, 0, in_cs);
                 vc1.VideoProcessorSetOutputColorSpace1(&self.processor, out_cs);
             }
+            self.last_in_color_space = Some(in_cs);
+            self.last_out_color_space = Some(out_cs);
         }
 
         let iv_desc = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC {
@@ -203,7 +222,7 @@ impl D3D11VideoConverter {
             StreamError::Encoder("CreateVideoProcessorInputView returned null".into())
         })?;
 
-        let stream = D3D11_VIDEO_PROCESSOR_STREAM {
+        let mut stream = D3D11_VIDEO_PROCESSOR_STREAM {
             Enable: true.into(),
             OutputIndex: 0,
             InputFrameOrField: 0,
@@ -223,9 +242,14 @@ impl D3D11VideoConverter {
                 &self.processor,
                 &self.pool_views[idx],
                 0,
-                &[stream],
+                std::slice::from_ref(&stream),
             )
         };
+        // SAFETY: Release the cloned COM interface inside `ManuallyDrop` after `VideoProcessorBlt`.
+        unsafe {
+            std::mem::ManuallyDrop::drop(&mut stream.pInputSurface);
+            std::mem::ManuallyDrop::drop(&mut stream.pInputSurfaceRight);
+        }
         drop(input_view);
         blt_res?;
 

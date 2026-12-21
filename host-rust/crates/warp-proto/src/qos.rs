@@ -16,7 +16,7 @@ mod win_impl {
     use std::net::{SocketAddr, UdpSocket};
     use std::os::windows::io::AsRawSocket;
 
-    use windows::Win32::Foundation::{CloseHandle, GetLastError, HANDLE};
+    use windows::Win32::Foundation::{GetLastError, HANDLE};
     use windows::Win32::NetworkManagement::QoS::{
         QOS_NON_ADAPTIVE_FLOW, QOS_VERSION, QOSAddSocketToFlow, QOSCloseHandle, QOSCreateHandle,
         QOSRemoveSocketFromFlow, QOSTrafficTypeAudioVideo,
@@ -50,16 +50,13 @@ mod win_impl {
                     unsafe { QOSRemoveSocketFromFlow(self.qos_handle, self.socket, flow_id, 0) };
             }
             if !self.qos_handle.is_invalid() {
-                // SAFETY: `qos_handle` was created by `QOSCreateHandle`.
-                let ok = unsafe { QOSCloseHandle(self.qos_handle) };
-                if !ok.as_bool() {
-                    let _ = unsafe { CloseHandle(self.qos_handle) };
-                }
+                // SAFETY: `qos_handle` was created by `QOSCreateHandle` and must only be closed with `QOSCloseHandle`.
+                let _ = unsafe { QOSCloseHandle(self.qos_handle) };
             }
         }
     }
 
-    /// Attaches a bound `UdpSocket` to a Windows qWave `AudioVideo` flow (`PLAN.md §2.2`).
+    /// Attaches a bound `UdpSocket` to a Windows qWave `AudioVideo` flow (`docs/PLAN.md §2.2`).
     ///
     /// Note: The `UdpSocket` must already be bound via `bind()` before calling this function.
     pub fn attach_qwave_flow(
@@ -156,7 +153,7 @@ mod win_impl {
                     "QOSAddSocketToFlow failed (code {:#010x})",
                     err.0
                 )),
-                Some(guard),
+                None,
             );
         }
 

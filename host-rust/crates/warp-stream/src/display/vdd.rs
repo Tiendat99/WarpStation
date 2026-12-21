@@ -1,5 +1,5 @@
 //! 1-Click FOCUS `IddCx` Virtual Display Driver provisioning, SHA-256 verification,
-//! and `vdd_settings.xml` dGPU Affinity generator (`PLAN.md §4.5.1 & §7 Phase 6`).
+//! and `vdd_settings.xml` dGPU Affinity generator (`docs/PLAN.md §4.5.1 & §7 Phase 6`).
 //!
 //! Strictly avoids self-signed root certificate injection: supports official MIT SignPath-signed
 //! `Virtual-Display-Driver` (`MttVDD`) packages verified by SHA-256 or pre-installed `SudoVDA`/`Parsec VDD`.
@@ -156,12 +156,18 @@ pub fn install_vdd_driver_package(
     let inf_path = if ext == "inf" {
         package_or_inf_path.to_path_buf()
     } else if ext == "zip" {
+        if extract_dir.exists() {
+            let _ = std::fs::remove_dir_all(extract_dir);
+        }
         std::fs::create_dir_all(extract_dir)?;
         let zf = std::fs::File::open(package_or_inf_path)?;
         let mut archive = zip::ZipArchive::new(zf)
             .map_err(|e| StreamError::Display(format!("Failed to open VDD zip: {e}")))?;
+        const MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+        const MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+        let mut total_extracted: u64 = 0;
         for idx in 0..archive.len() {
-            let mut entry = archive
+            let entry = archive
                 .by_index(idx)
                 .map_err(|e| StreamError::Display(format!("Failed to read VDD zip entry: {e}")))?;
             let Some(rel) = entry.enclosed_name() else {
@@ -175,7 +181,18 @@ pub fn install_vdd_driver_package(
                     std::fs::create_dir_all(parent)?;
                 }
                 let mut bytes = Vec::new();
-                entry.read_to_end(&mut bytes)?;
+                entry.take(MAX_ENTRY_BYTES + 1).read_to_end(&mut bytes)?;
+                if bytes.len() as u64 > MAX_ENTRY_BYTES {
+                    return Err(StreamError::Display(
+                        "VDD zip entry exceeds maximum allowed size (128 MiB)".into(),
+                    ));
+                }
+                total_extracted = total_extracted.saturating_add(bytes.len() as u64);
+                if total_extracted > MAX_TOTAL_BYTES {
+                    return Err(StreamError::Display(
+                        "VDD zip extracted size exceeds maximum allowed limit (256 MiB)".into(),
+                    ));
+                }
                 atomic_write_bytes(&dest, &bytes)?;
             }
         }
@@ -202,8 +219,18 @@ pub fn install_vdd_driver_package(
     } else {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let stdout = String::from_utf8_lossy(&output.stdout);
+        let combined_l = format!("{stdout} {stderr}").to_ascii_lowercase();
+        let hint = if combined_l.contains("access is denied")
+            || combined_l.contains("error 5")
+            || combined_l.contains("0x00000005")
+            || combined_l.contains("elevation")
+        {
+            " (Administrator privileges required)"
+        } else {
+            ""
+        };
         Err(StreamError::Display(format!(
-            "pnputil requires Administrator privileges ({}): {}{}",
+            "pnputil failed ({}){hint}: {}{}",
             output.status,
             stdout.trim(),
             stderr.trim()
@@ -212,15 +239,13 @@ pub fn install_vdd_driver_package(
 }
 
 /// Downloads the latest official MIT SignPath-signed `Virtual-Display-Driver` (`MttVDD`) x64
-/// release from GitHub, verifies SHA-256 (when digest/checksums are published), writes
-/// `vdd_settings.xml` for dGPU affinity, and installs via `pnputil.exe`.
+/// release from GitHub, enforces SHA-256 verification (fail-closed unless `WARP_ALLOW_UNVERIFIED_VDD=1`),
+/// installs via `pnputil.exe`, and writes `vdd_settings.xml` for dGPU affinity after success.
 pub fn provision_online_vdd(
     drivers_dir: &Path,
     preferred_gpu_friendly_name: Option<&str>,
 ) -> Result<String, String> {
     std::fs::create_dir_all(drivers_dir).map_err(|e| e.to_string())?;
-    let xml_out = write_vdd_settings_xml(drivers_dir, preferred_gpu_friendly_name, &[])
-        .map_err(|e| e.to_string())?;
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(std::time::Duration::from_secs(10))
@@ -231,7 +256,7 @@ pub fn provision_online_vdd(
         "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest";
     let resp = agent
         .get(api_url)
-        .set("User-Agent", "WarpStation/0.4")
+        .set("User-Agent", "WarpStation/1.0")
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("GitHub release query failed: {e}"))?;
@@ -247,9 +272,16 @@ pub fn provision_online_vdd(
         .iter()
         .find(|a| {
             let name = a["name"].as_str().unwrap_or_default().to_ascii_lowercase();
-            name.ends_with(".zip") && (name.contains("x64") || !name.contains("arm64"))
+            name.ends_with(".zip")
+                && !name.contains("arm64")
+                && (name.contains("vdd")
+                    || name.contains("virtual")
+                    || name.contains("driver")
+                    || name.contains("mtt"))
         })
-        .ok_or_else(|| "No x64 .zip asset found in Virtual-Display-Driver release".to_string())?;
+        .ok_or_else(|| {
+            "No x64 driver .zip asset found in Virtual-Display-Driver release".to_string()
+        })?;
 
     let asset_name = zip_asset["name"]
         .as_str()
@@ -259,17 +291,24 @@ pub fn provision_online_vdd(
         .as_str()
         .ok_or_else(|| "Missing browser_download_url for VDD asset".to_string())?;
 
-    // Extract optional GitHub asset SHA-256 digest (`sha256:<hex>`).
+    // Require GitHub asset SHA-256 digest (`sha256:<hex>`) unless explicitly opted out.
     let expected_sha256 = zip_asset["digest"]
         .as_str()
         .and_then(|d| d.strip_prefix("sha256:"))
         .map(str::to_string);
+    let allow_unverified = std::env::var("WARP_ALLOW_UNVERIFIED_VDD")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    if expected_sha256.is_none() && !allow_unverified {
+        return Err(
+            "VDD release asset is missing a SHA-256 digest; refusing unverified driver install (set WARP_ALLOW_UNVERIFIED_VDD=1 to override)".to_string(),
+        );
+    }
 
     let zip_path = drivers_dir.join(&asset_name);
-    let tmp_zip_path = drivers_dir.join(format!("{asset_name}.warp.tmp"));
+    let tmp_zip_path = drivers_dir.join(format!("{asset_name}.{}.warp.tmp", std::process::id()));
     let dl = agent
         .get(download_url)
-        .set("User-Agent", "WarpStation/0.4")
+        .set("User-Agent", "WarpStation/1.0")
         .call()
         .map_err(|e| format!("Download {asset_name} failed: {e}"))?;
     {
@@ -282,9 +321,10 @@ pub fn provision_online_vdd(
             .sync_all()
             .map_err(|e| format!("Flush download {asset_name}: {e}"))?;
     }
-    let _ = std::fs::remove_file(&zip_path);
-    std::fs::rename(&tmp_zip_path, &zip_path)
-        .map_err(|e| format!("Finalize download {asset_name}: {e}"))?;
+    move_file_replace(&tmp_zip_path, &zip_path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp_zip_path);
+        format!("Finalize download {asset_name}: {e}")
+    })?;
 
     let actual_sha = sha256_file(&zip_path).map_err(|e| e.to_string())?;
     if let Some(ref exp) = expected_sha256
@@ -301,11 +341,40 @@ pub fn provision_online_vdd(
         install_vdd_driver_package(&zip_path, expected_sha256.as_deref(), &extract_dir)
             .map_err(|e| e.to_string())?;
 
+    let xml_out = write_vdd_settings_xml(drivers_dir, preferred_gpu_friendly_name, &[])
+        .map_err(|e| e.to_string())?;
+
     Ok(format!(
         "{install_res} • SHA-256: {} • {}",
         &actual_sha[..12.min(actual_sha.len())],
         xml_out.message
     ))
+}
+
+fn move_file_replace(src: &Path, dst: &Path) -> Result<(), String> {
+    use windows::Win32::Storage::FileSystem::{
+        MOVEFILE_REPLACE_EXISTING, MOVEFILE_WRITE_THROUGH, MoveFileExW,
+    };
+    use windows::core::PCWSTR;
+
+    let src_w: Vec<u16> = src
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let dst_w: Vec<u16> = dst
+        .to_string_lossy()
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    unsafe {
+        MoveFileExW(
+            PCWSTR(src_w.as_ptr()),
+            PCWSTR(dst_w.as_ptr()),
+            MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+        )
+    }
+    .map_err(|e| e.to_string())
 }
 
 /// Formats `MTTVirtualDisplayPipe` control commands (`DISPLAY_COUNT`, `HDRPLUS`, `SDR10BIT`).
@@ -377,8 +446,14 @@ fn send_mtt_pipe_commands(commands: &[String]) -> Result<(), StreamError> {
         writeln!(pipe, "{cmd}")
             .map_err(|e| StreamError::Display(format!("write {pipe_path} ({cmd}): {e}")))?;
     }
-    let _ = pipe.flush();
+    pipe.flush()
+        .map_err(|e| StreamError::Display(format!("flush {pipe_path}: {e}")))?;
     Ok(())
+}
+
+fn experimental_vdd_ioctl_enabled() -> bool {
+    std::env::var("WARP_EXPERIMENTAL_VDD_IOCTL")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 fn send_sudovda_ioctl(
@@ -387,6 +462,11 @@ fn send_sudovda_ioctl(
     height: u32,
     refresh_hz: u32,
 ) -> Result<(), StreamError> {
+    if !experimental_vdd_ioctl_enabled() {
+        return Err(StreamError::Display(
+            "SudoVDA direct IOCTL hot-control is disabled (unverified IOCTL codes); use MttVDD Named Pipe or set WARP_EXPERIMENTAL_VDD_IOCTL=1".into(),
+        ));
+    }
     use windows::Win32::Foundation::{
         CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
     };
@@ -461,6 +541,11 @@ fn send_sudovda_ioctl(
 }
 
 fn send_parsec_vdd_ioctl(attach: bool) -> Result<(), StreamError> {
+    if !experimental_vdd_ioctl_enabled() {
+        return Err(StreamError::Display(
+            "ParsecVda direct IOCTL hot-control is disabled (unverified IOCTL codes); use MttVDD Named Pipe or set WARP_EXPERIMENTAL_VDD_IOCTL=1".into(),
+        ));
+    }
     use windows::Win32::Foundation::{
         CloseHandle, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
     };

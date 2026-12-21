@@ -469,8 +469,11 @@ data class PointerUpdate(
     val bgraPixels: ByteArray,
 ) {
     fun encode(): ByteArray {
-        val expected = width * height * 4
-        require(bgraPixels.isEmpty() || bgraPixels.size == expected) {
+        require(width in 0..MAX_CURSOR_DIM && height in 0..MAX_CURSOR_DIM) {
+            "Cursor dimensions out of bounds: ${width}x$height"
+        }
+        val expected = width.toLong() * height.toLong() * 4L
+        require(bgraPixels.isEmpty() || bgraPixels.size.toLong() == expected) {
             "Pointer pixel buffer mismatch: expected $expected, got ${bgraPixels.size}"
         }
         val buf = ByteBuffer.allocate(21 + bgraPixels.size).order(ByteOrder.BIG_ENDIAN)
@@ -487,6 +490,8 @@ data class PointerUpdate(
     }
 
     companion object {
+        const val MAX_CURSOR_DIM: Int = 512
+
         fun decode(bytes: ByteArray): PointerUpdate {
             require(bytes.size >= 21) { "Short pointer packet: ${bytes.size}" }
             val buf = ByteBuffer.wrap(bytes).order(ByteOrder.BIG_ENDIAN)
@@ -498,9 +503,13 @@ data class PointerUpdate(
             val shapeId = buf.getInt().toLong() and 0xFFFF_FFFFL
             val width = buf.getShort().toInt() and 0xFFFF
             val height = buf.getShort().toInt() and 0xFFFF
+            require(width in 0..MAX_CURSOR_DIM && height in 0..MAX_CURSOR_DIM) {
+                "Cursor dimensions out of bounds: ${width}x$height"
+            }
+            val expected = width.toLong() * height.toLong() * 4L
             val bgraPixels = ByteArray(bytes.size - 21)
             buf.get(bgraPixels)
-            require(bgraPixels.isEmpty() || bgraPixels.size == width * height * 4) {
+            require(bgraPixels.isEmpty() || bgraPixels.size.toLong() == expected) {
                 "Pointer pixel payload length mismatch"
             }
             return PointerUpdate(visible, x, y, hotspotX, hotspotY, shapeId, width, height, bgraPixels)

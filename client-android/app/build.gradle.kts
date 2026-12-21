@@ -14,8 +14,8 @@ android {
         applicationId = "com.warpstation.app"
         minSdk = 26
         targetSdk = 35
-        versionCode = (System.getenv("WARP_VERSION_CODE")?.toIntOrNull()) ?: 4
-        versionName = System.getenv("WARP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "0.4.0"
+        versionCode = (System.getenv("WARP_VERSION_CODE")?.toIntOrNull()) ?: 5
+        versionName = System.getenv("WARP_VERSION_NAME")?.takeIf { it.isNotBlank() } ?: "1.0.0"
     }
 
     val keystorePath = System.getenv("WARP_KEYSTORE_PATH")
@@ -44,6 +44,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = true
+            isShrinkResources = true
             signingConfig = signingConfigs.findByName("release")
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -80,7 +81,7 @@ dependencies {
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.ui)
     implementation(libs.androidx.ui.graphics)
-    implementation(libs.androidx.ui.tooling.preview)
+    debugImplementation(libs.androidx.ui.tooling.preview)
     implementation(libs.androidx.material3)
     implementation(libs.androidx.camera.core)
     implementation(libs.androidx.camera.camera2)

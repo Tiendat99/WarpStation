@@ -1252,6 +1252,7 @@ impl WarpHostState {
                         .iter()
                         .filter(|g| !g.hidden)
                         .count()
+                        .min(16)
                         .saturating_sub(1);
                     if self.home_focused_idx < max_idx {
                         self.home_focused_idx += 1;
@@ -1341,12 +1342,15 @@ impl WarpConsoleView {
         self.state.update(cx, |st, cx| {
             if st.focused_input != FocusedTextInput::None {
                 match key {
-                    "escape" | "enter" => {
-                        if st.focused_input == FocusedTextInput::SgdbQuery {
-                            if let Some(gid) = st.selected_game_id.clone() {
-                                let q = st.sgdb_picker.query.clone();
-                                st.spawn_sgdb_search(gid, q);
-                            }
+                    "escape" => {
+                        st.focused_input = FocusedTextInput::None;
+                    }
+                    "enter" => {
+                        if st.focused_input == FocusedTextInput::SgdbQuery
+                            && let Some(gid) = st.selected_game_id.clone()
+                        {
+                            let q = st.sgdb_picker.query.clone();
+                            st.spawn_sgdb_search(gid, q);
                         }
                         st.focused_input = FocusedTextInput::None;
                     }
@@ -1481,8 +1485,15 @@ impl Render for WarpConsoleView {
             |window, _| window.minimize_window(),
             |window, _| window.zoom_window(),
             move |window, cx| {
-                let min_to_tray = st_title_close.read(cx).config.minimize_to_tray_on_close;
-                if min_to_tray {
+                let (min_to_tray, has_tray, allow_exit) = {
+                    let s = st_title_close.read(cx);
+                    (
+                        s.config.minimize_to_tray_on_close,
+                        s.tray.is_some(),
+                        s.allow_exit,
+                    )
+                };
+                if min_to_tray && has_tray && !allow_exit {
                     st_title_close.update(cx, |s, cx| {
                         s.window_handle = None;
                         cx.notify();
@@ -1505,7 +1516,10 @@ impl Render for WarpConsoleView {
             move |tab, _, cx| {
                 st_nav.update(cx, |s, cx| {
                     s.focused_input = FocusedTextInput::None;
-                    if tab == ActiveTab::LinkQr {
+                    if tab == ActiveTab::LinkQr
+                        && (s.qr_payload.is_none()
+                            || s.qr_expires_at.is_none_or(|exp| exp <= Instant::now()))
+                    {
                         s.refresh_qr_payload();
                     }
                     s.active_tab = tab;
@@ -1550,7 +1564,8 @@ impl Render for WarpConsoleView {
                                     s.launch_game_locally(&gid);
                                 }
                                 StationAction::InspectGame(gid) => {
-                                    s.selected_game_id = Some(gid);
+                                    s.manual_form.open = false;
+                                    s.select_library_game(gid);
                                     s.active_tab = ActiveTab::Library;
                                 }
                                 StationAction::OneClickSetup => {
@@ -1743,6 +1758,7 @@ impl Render for WarpConsoleView {
                     st.qr_image.clone(),
                     &paired,
                     st.firewall_allowed,
+                    st.is_busy,
                     st.server_error.as_deref(),
                     move |act, _, cx| {
                         st_cb.update(cx, |s, cx| {
@@ -1935,28 +1951,25 @@ impl Render for WarpConsoleView {
 fn apply_hwnd_app_icon(title: &str) {
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadImageW,
-        SendMessageW, WM_SETICON,
+        FindWindowW, GetWindowThreadProcessId, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_SHARED,
+        LoadImageW, SendMessageW, WM_SETICON,
     };
     let title_w: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
-    // SAFETY: Looks up the GPUI top-level window by title and applies the embedded `warpstation.ico`
-    // (resource ID 1 from `winresource`) to both `ICON_BIG` (Alt-Tab/taskbar) and `ICON_SMALL` (titlebar).
+    // SAFETY: Looks up our process's GPUI top-level window by title+PID and applies embedded `warpstation.ico`.
     unsafe {
         let hwnd = FindWindowW(std::ptr::null(), title_w.as_ptr());
         if hwnd.is_null() {
             return;
         }
+        let mut owner_pid = 0u32;
+        GetWindowThreadProcessId(hwnd, &mut owner_pid);
+        if owner_pid != std::process::id() {
+            return;
+        }
         let hinst = GetModuleHandleW(std::ptr::null());
         let res_id_1 = std::ptr::without_provenance::<u16>(1);
         let big = LoadImageW(hinst, res_id_1, IMAGE_ICON, 48, 48, LR_SHARED);
-        let small = LoadImageW(
-            hinst,
-            res_id_1,
-            IMAGE_ICON,
-            16,
-            16,
-            LR_SHARED | LR_DEFAULTSIZE,
-        );
+        let small = LoadImageW(hinst, res_id_1, IMAGE_ICON, 16, 16, LR_SHARED);
         if !big.is_null() {
             SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big as isize);
         }
@@ -2000,9 +2013,15 @@ fn open_console_window(state: &Entity<WarpHostState>, cx: &mut App) {
                 st.window_handle = win_handle;
             });
             window.on_window_should_close(cx, move |_window, cx| {
-                let min_to_tray = state_for_close.read(cx).config.minimize_to_tray_on_close;
-                let allow_exit = state_for_close.read(cx).allow_exit;
-                if min_to_tray && !allow_exit {
+                let (min_to_tray, has_tray, allow_exit) = {
+                    let s = state_for_close.read(cx);
+                    (
+                        s.config.minimize_to_tray_on_close,
+                        s.tray.is_some(),
+                        s.allow_exit,
+                    )
+                };
+                if min_to_tray && has_tray && !allow_exit {
                     state_for_close.update(cx, |st, _| {
                         st.window_handle = None;
                     });
@@ -2066,6 +2085,12 @@ pub fn run_gui(
                         apply_hwnd_app_icon("WarpStation");
                         icon_applied = true;
                     }
+
+                    let window_is_active = state_bg
+                        .read(cx)
+                        .window_handle
+                        .and_then(|h| h.update(cx, |_, window, _| window.is_window_active()).ok())
+                        .unwrap_or(false);
 
                     state_bg.update(cx, |st, cx| {
                         let mut changed = false;
@@ -2376,11 +2401,13 @@ pub fn run_gui(
                                     changed = true;
                                 }
                             }
-                            if !is_streaming {
+                            if !is_streaming && window_is_active {
                                 for nav_ev in st.gamepad_poller.poll() {
                                     st.handle_nav_event(nav_ev);
                                     changed = true;
                                 }
+                            } else {
+                                st.gamepad_poller.reset();
                             }
                         }
 

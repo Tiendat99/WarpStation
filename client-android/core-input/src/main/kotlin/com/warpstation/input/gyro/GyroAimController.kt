@@ -5,6 +5,7 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.view.Surface
 import com.warpstation.proto.udp.InputEventKind
 import java.io.Closeable
 import kotlin.math.abs
@@ -18,13 +19,14 @@ enum class GyroActivationMode {
 
 /**
  * Translates device `Sensor.TYPE_GYROSCOPE` angular velocity (`rad/s`) into `InputEventKind.GyroAim`
- * millidegrees (`ALWAYS_ON` or `ADS_L2_HOLD` when `L2/LT` is held, `PLAN.md §5.2`).
+ * millidegrees (`ALWAYS_ON` or `ADS_L2_HOLD` when `L2/LT` is held, `docs/PLAN.md §5.2`).
  */
 class GyroAimController(
     context: Context,
     @Volatile var mode: GyroActivationMode = GyroActivationMode.ADS_L2_HOLD,
     @Volatile var sensitivity: Float = 1.0f,
     @Volatile var deadzoneDegPerSec: Float = 1.5f,
+    @Volatile var displayRotation: Int = Surface.ROTATION_90,
     private val isAdsHeld: () -> Boolean,
     private val onGyroAim: (InputEventKind.GyroAim) -> Unit,
 ) : SensorEventListener, Closeable {
@@ -69,6 +71,7 @@ class GyroAimController(
             dtSec = dtSec,
             sensitivity = sensitivity,
             deadzoneDegPerSec = deadzoneDegPerSec,
+            displayRotation = displayRotation,
         )
         if (yawMdeg != 0 || pitchMdeg != 0) {
             onGyroAim(
@@ -95,10 +98,12 @@ class GyroAimController(
             dtSec: Float,
             sensitivity: Float,
             deadzoneDegPerSec: Float,
+            displayRotation: Int = Surface.ROTATION_90,
         ): Pair<Int, Int> {
+            val sign = if (displayRotation == Surface.ROTATION_270) -1f else 1f
             // In landscape hold, rotating wrist left/right primarily rotates around screen-vertical/Z+Y axis
-            val rawYawDegPerSec = -(gyroYRadPerSec + gyroZRadPerSec * 0.35f) * RAD_TO_DEG
-            val rawPitchDegPerSec = -gyroXRadPerSec * RAD_TO_DEG
+            val rawYawDegPerSec = -(gyroYRadPerSec * sign + gyroZRadPerSec * 0.35f) * RAD_TO_DEG
+            val rawPitchDegPerSec = -(gyroXRadPerSec * sign) * RAD_TO_DEG
 
             val yawDegSec = applyDeadzone(rawYawDegPerSec, deadzoneDegPerSec)
             val pitchDegSec = applyDeadzone(rawPitchDegPerSec, deadzoneDegPerSec)

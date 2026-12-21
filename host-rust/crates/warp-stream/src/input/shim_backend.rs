@@ -1,4 +1,4 @@
-//! Zero-driver Embedded XInput Shim backend (`PLAN.md §4.6`, §7):
+//! Zero-driver Embedded XInput Shim backend (`docs/PLAN.md §4.6`, §7):
 //! deploys matching `x64`/`x86` `xinput*.dll` via Write-Ahead `active_shims.json` + Shared Memory IPC.
 
 use std::path::{Path, PathBuf};
@@ -23,6 +23,7 @@ pub struct EmbeddedShimImages<'a> {
 pub struct EmbeddedXInputShimBackend {
     slots: [Option<SharedPadHost>; MAX_XINPUT_SLOTS as usize],
     journal_path: Option<PathBuf>,
+    deployed_dll_paths: Vec<PathBuf>,
     deployed_shims: bool,
     compatibility: CompatibilityClass,
 }
@@ -39,17 +40,29 @@ impl EmbeddedXInputShimBackend {
         Ok(Self {
             slots,
             journal_path: None,
+            deployed_dll_paths: Vec::new(),
             deployed_shims: false,
             compatibility: CompatibilityClass::ZeroDriverXInputReady,
         })
     }
 
     /// Inspects `game_exe`, logs Write-Ahead `active_shims.json`, deploys matching `x64`/`x86` shim(s),
-    /// and opens Shared Memory slot `0`.
+    /// and opens Shared Memory slot `0` (wrapper delegating to [`Self::deploy_for_game_with_pid`]).
     pub fn deploy_for_game(
         game_exe: &Path,
         journal_path: &Path,
         images: EmbeddedShimImages<'_>,
+    ) -> Result<Self, StreamError> {
+        Self::deploy_for_game_with_pid(game_exe, journal_path, images, std::process::id())
+    }
+
+    /// Inspects `game_exe`, logs Write-Ahead `active_shims.json` bound to `game_pid`,
+    /// deploys matching `x64`/`x86` shim(s), rolls back on partial failure, and opens slot `0`.
+    pub fn deploy_for_game_with_pid(
+        game_exe: &Path,
+        journal_path: &Path,
+        images: EmbeddedShimImages<'_>,
+        game_pid: u32,
     ) -> Result<Self, StreamError> {
         let info = inspect_pe_executable(game_exe)?;
         if info.compatibility == CompatibilityClass::AntiCheatOrUwpWarning {
@@ -79,6 +92,7 @@ impl EmbeddedXInputShimBackend {
         };
 
         let expected_sha = sha256_hex(dll_bytes);
+        let mut deployed_records: Vec<(PathBuf, Option<PathBuf>)> = Vec::new();
 
         for target in targets {
             let Some(dll_name) = xinput_target_filename(target) else {
@@ -88,36 +102,66 @@ impl EmbeddedXInputShimBackend {
             let mut backup_path: Option<PathBuf> = None;
             let mut original_sha256: Option<String> = None;
 
-            if dest.exists() {
-                let existing = std::fs::read(&dest)?;
-                let existing_sha = sha256_hex(&existing);
-                if existing_sha != expected_sha {
-                    let bak = exe_dir.join(format!("{dll_name}.warp.bak"));
-                    if !bak.exists() {
-                        std::fs::rename(&dest, &bak)?;
+            let step_res = (|| -> Result<(), StreamError> {
+                if dest.exists() {
+                    let existing = std::fs::read(&dest)?;
+                    let existing_sha = sha256_hex(&existing);
+                    if existing_sha != expected_sha {
+                        let bak = exe_dir.join(format!("{dll_name}.warp.bak"));
+                        if !bak.exists() {
+                            std::fs::rename(&dest, &bak)?;
+                            original_sha256 = Some(existing_sha);
+                        } else {
+                            // Preserve the hash of the existing `.warp.bak` (original untouched DLL).
+                            original_sha256 = warp_win::sha256_file(&bak).ok();
+                        }
+                        backup_path = Some(bak);
                     }
-                    backup_path = Some(bak);
-                    original_sha256 = Some(existing_sha);
                 }
-            }
 
-            // Write-ahead journal BEFORE writing shim binary to disk.
-            record_active_shim(
-                journal_path,
-                ActiveShimEntry {
-                    target_dll_path: dest.clone(),
-                    shim_sha256: expected_sha.clone(),
-                    backup_original_path: backup_path,
-                    original_sha256,
-                    game_pid: std::process::id(),
-                },
-            )?;
-            atomic_write_bytes(&dest, dll_bytes)?;
+                // Write-ahead journal BEFORE writing shim binary to disk.
+                record_active_shim(
+                    journal_path,
+                    ActiveShimEntry {
+                        target_dll_path: dest.clone(),
+                        shim_sha256: expected_sha.clone(),
+                        backup_original_path: backup_path.clone(),
+                        original_sha256,
+                        game_pid,
+                    },
+                )?;
+                atomic_write_bytes(&dest, dll_bytes)?;
+                Ok(())
+            })();
+
+            if let Err(err) = step_res {
+                rollback_deployed_list(&deployed_records, journal_path);
+                if dest.is_file()
+                    && warp_win::sha256_file(&dest).ok().as_deref() == Some(expected_sha.as_str())
+                {
+                    let _ = std::fs::remove_file(&dest);
+                }
+                if let Some(ref bak) = backup_path
+                    && bak.is_file()
+                    && !dest.exists()
+                {
+                    let _ = std::fs::rename(bak, &dest);
+                }
+                return Err(err);
+            }
+            deployed_records.push((dest, backup_path));
         }
 
-        let mut backend = Self::new_ipc_only()?;
+        let mut backend = match Self::new_ipc_only() {
+            Ok(b) => b,
+            Err(err) => {
+                rollback_deployed_list(&deployed_records, journal_path);
+                return Err(err);
+            }
+        };
         backend.journal_path = Some(journal_path.to_path_buf());
-        backend.deployed_shims = true;
+        backend.deployed_dll_paths = deployed_records.into_iter().map(|(d, _)| d).collect();
+        backend.deployed_shims = !backend.deployed_dll_paths.is_empty();
         backend.compatibility = info.compatibility;
         Ok(backend)
     }
@@ -132,23 +176,77 @@ impl EmbeddedXInputShimBackend {
         if slot >= MAX_XINPUT_SLOTS as usize {
             return Err(StreamError::Input(format!("invalid XInput slot {slot}")));
         }
-        if self.slots[slot].is_none() {
-            let host = SharedPadHost::create(slot as u32)
-                .map_err(|e| StreamError::Input(format!("SharedPadHost({slot}): {e}")))?;
-            self.slots[slot] = Some(host);
+        if let Some(ref mut host) = self.slots[slot] {
+            return Ok(host);
         }
-        Ok(self.slots[slot].as_mut().expect("slot initialized"))
+        let host = SharedPadHost::create(slot as u32)
+            .map_err(|e| StreamError::Input(format!("SharedPadHost({slot}): {e}")))?;
+        Ok(self.slots[slot].insert(host))
     }
 
-    /// Cleans up deployed shim DLLs immediately via `active_shims.json`.
+    /// Cleans up only the shim DLLs deployed by this instance via `active_shims.json`.
     pub fn cleanup(&mut self) -> Result<(), StreamError> {
         if self.deployed_shims {
-            if let Some(journal) = &self.journal_path {
-                cleanup_shims(journal, true)?;
+            if let Some(journal_path) = &self.journal_path {
+                if !self.deployed_dll_paths.is_empty()
+                    && let Ok(mut journal) =
+                        warp_win::watchdog::ActiveShimsJournal::load(journal_path)
+                {
+                    let (mine, others): (Vec<_>, Vec<_>) = journal
+                        .entries
+                        .into_iter()
+                        .partition(|e| self.deployed_dll_paths.contains(&e.target_dll_path));
+                    for entry in mine {
+                        if entry.target_dll_path.is_file()
+                            && warp_win::sha256_file(&entry.target_dll_path)
+                                .ok()
+                                .as_deref()
+                                == Some(entry.shim_sha256.as_str())
+                        {
+                            let _ = std::fs::remove_file(&entry.target_dll_path);
+                            if let Some(ref bak) = entry.backup_original_path
+                                && bak.is_file()
+                            {
+                                let ok = entry.original_sha256.as_ref().is_none_or(|exp| {
+                                    warp_win::sha256_file(bak).ok().as_ref() == Some(exp)
+                                });
+                                if ok
+                                    && let Ok(orig) = std::fs::read(bak)
+                                    && atomic_write_bytes(&entry.target_dll_path, &orig).is_ok()
+                                {
+                                    let _ = std::fs::remove_file(bak);
+                                }
+                            }
+                        }
+                    }
+                    journal.entries = others;
+                    let _ = journal.save(journal_path);
+                } else {
+                    cleanup_shims(journal_path, true)?;
+                }
             }
+            self.deployed_dll_paths.clear();
             self.deployed_shims = false;
         }
         Ok(())
+    }
+}
+
+fn rollback_deployed_list(deployed: &[(PathBuf, Option<PathBuf>)], journal_path: &Path) {
+    for (dest, bak_opt) in deployed {
+        let _ = std::fs::remove_file(dest);
+        if let Some(bak) = bak_opt
+            && bak.is_file()
+            && !dest.exists()
+        {
+            let _ = std::fs::rename(bak, dest);
+        }
+    }
+    if let Ok(mut journal) = warp_win::watchdog::ActiveShimsJournal::load(journal_path) {
+        journal
+            .entries
+            .retain(|e| !deployed.iter().any(|(d, _)| d == &e.target_dll_path));
+        let _ = journal.save(journal_path);
     }
 }
 

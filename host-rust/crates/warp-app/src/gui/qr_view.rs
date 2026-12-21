@@ -32,6 +32,7 @@ pub fn render_qr_view(
     qr_image: Option<Arc<RenderImage>>,
     paired_clients: &[PairedClientRecord],
     firewall_allowed: bool,
+    is_busy: bool,
     server_error: Option<&str>,
     on_action: impl Fn(QrAction, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
 ) -> AnyElement {
@@ -97,6 +98,14 @@ pub fn render_qr_view(
                                 .justify_center()
                                 .when_some(qr_image, |d, tex| {
                                     d.child(img(tex).size_full().object_fit(ObjectFit::Contain))
+                                })
+                                .when(qr_payload.is_none(), |d| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(c_void_canvas())
+                                            .child(strings.refresh_qr),
+                                    )
                                 }),
                         ),
                 )
@@ -179,7 +188,7 @@ pub fn render_qr_view(
                                             strings.allow_firewall,
                                             true,
                                             c_nebula_amber(),
-                                            false,
+                                            is_busy,
                                         )
                                         .on_click(
                                             move |_, w, cx| {

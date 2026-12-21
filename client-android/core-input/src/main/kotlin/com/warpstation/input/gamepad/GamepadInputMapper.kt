@@ -7,10 +7,11 @@ import android.view.MotionEvent
 import android.view.View
 import com.warpstation.proto.udp.GamepadState
 import com.warpstation.proto.udp.XInputButtons
+import java.util.concurrent.atomic.AtomicReferenceArray
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-/** Face-button layout option supporting Xbox vs Nintendo/Switch controllers (`PLAN.md §7 Phase 5`). */
+/** Face-button layout option supporting Xbox vs Nintendo/Switch controllers (`docs/PLAN.md §7 Phase 5`). */
 enum class FaceButtonLayout {
     XBOX,
     NINTENDO,
@@ -18,7 +19,7 @@ enum class FaceButtonLayout {
 
 /**
  * Maps Android controller `KeyEvent` / `MotionEvent` stream into XInput `GamepadState` without
- * polling `InputDevice.getBattery()` (avoids Bluetooth periodic stutter, `PLAN.md §5.2`).
+ * polling `InputDevice.getBattery()` (avoids Bluetooth periodic stutter, `docs/PLAN.md §5.2`).
  */
 class GamepadInputMapper(
     private val stickDeadzone: Float = 0.08f,
@@ -27,7 +28,9 @@ class GamepadInputMapper(
     private val onStateChanged: (GamepadState) -> Unit,
 ) {
     private val slotByDeviceId = LinkedHashMap<Int, Int>()
-    private val states = Array(4) { GamepadState(it, 0, 0, 0, 0, 0, 0, 0) }
+    private val states = AtomicReferenceArray<GamepadState>(4).apply {
+        for (i in 0 until 4) set(i, GamepadState(i, 0, 0, 0, 0, 0, 0, 0))
+    }
     private var chordLatched = false
 
     fun attachUnbufferedDispatch(view: View) {
@@ -39,16 +42,20 @@ class GamepadInputMapper(
     }
 
     /** Returns active Android `InputDevice` IDs associated with connected controller slots. */
-    fun activeDeviceIds(): List<Int> = synchronized(slotByDeviceId) { slotByDeviceId.keys.toList() }
+    fun activeDeviceIds(): List<Int> = synchronized(slotByDeviceId) {
+        pruneDisconnectedLocked()
+        slotByDeviceId.keys.toList()
+    }
 
     /** Returns `true` when slot 0 Left Trigger (`L2/LT`) is depressed (used for Gyro ADS gating). */
-    fun isLeftTriggerHeld(): Boolean = states[0].leftTrigger >= 80
+    fun isLeftTriggerHeld(): Boolean = states.get(0).leftTrigger >= 80
 
     fun onKeyEvent(event: KeyEvent): Boolean {
         if (!isControllerSource(event.source)) return false
+        if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
         val mask = keyCodeToXInputMask(event.keyCode, faceLayout) ?: return false
         val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) }
-        val cur = states[slot]
+        val cur = states.get(slot)
         val pressed = event.action == KeyEvent.ACTION_DOWN
         val nextButtons = if (pressed) {
             cur.buttons or mask
@@ -57,7 +64,7 @@ class GamepadInputMapper(
         }
         if (nextButtons != cur.buttons) {
             val updated = cur.copy(buttons = nextButtons)
-            states[slot] = updated
+            states.set(slot, updated)
             checkQuickMenuChord(nextButtons)
             onStateChanged(updated)
         }
@@ -72,12 +79,12 @@ class GamepadInputMapper(
         }
         view.requestUnbufferedDispatch(event)
         val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) }
-        val cur = states[slot]
+        val cur = states.get(slot)
 
         val lx = normalizeStickAxis(event.getAxisValue(MotionEvent.AXIS_X), stickDeadzone)
         val ly = normalizeStickAxis(-event.getAxisValue(MotionEvent.AXIS_Y), stickDeadzone)
-        val rxAxis = if (hasAxis(event.device, MotionEvent.AXIS_Z)) MotionEvent.AXIS_Z else MotionEvent.AXIS_RX
-        val ryAxis = if (hasAxis(event.device, MotionEvent.AXIS_RZ)) MotionEvent.AXIS_RZ else MotionEvent.AXIS_RY
+        val rxAxis = if (hasAxis(event.device, MotionEvent.AXIS_RX)) MotionEvent.AXIS_RX else MotionEvent.AXIS_Z
+        val ryAxis = if (hasAxis(event.device, MotionEvent.AXIS_RY)) MotionEvent.AXIS_RY else MotionEvent.AXIS_RZ
         val rx = normalizeStickAxis(event.getAxisValue(rxAxis), stickDeadzone)
         val ry = normalizeStickAxis(-event.getAxisValue(ryAxis), stickDeadzone)
 
@@ -108,7 +115,7 @@ class GamepadInputMapper(
             thumbRy = ry,
         )
         if (updated != cur) {
-            states[slot] = updated
+            states.set(slot, updated)
             onStateChanged(updated)
         }
         return true
@@ -124,8 +131,25 @@ class GamepadInputMapper(
         }
     }
 
-    private fun slotForDevice(deviceId: Int): Int =
-        slotByDeviceId.getOrPut(deviceId) { slotByDeviceId.size.coerceAtMost(3) }
+    private fun pruneDisconnectedLocked() {
+        val it = slotByDeviceId.entries.iterator()
+        while (it.hasNext()) {
+            val (devId, slot) = it.next()
+            if (InputDevice.getDevice(devId) == null) {
+                states.set(slot, GamepadState(slot, 0, 0, 0, 0, 0, 0, 0))
+                it.remove()
+            }
+        }
+    }
+
+    private fun slotForDevice(deviceId: Int): Int {
+        slotByDeviceId[deviceId]?.let { return it }
+        pruneDisconnectedLocked()
+        val used = slotByDeviceId.values.toSet()
+        val freeSlot = (0..3).firstOrNull { it !in used } ?: 3
+        slotByDeviceId[deviceId] = freeSlot
+        return freeSlot
+    }
 
     companion object {
         const val QUICK_MENU_CHORD_MASK: Int =

@@ -12,6 +12,7 @@ import com.warpstation.proto.tls.PerfPreset
 import com.warpstation.proto.tls.RenderScalePreset
 import com.warpstation.proto.tls.VideoCodec
 import java.security.SecureRandom
+import java.util.Locale
 import java.util.UUID
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -21,7 +22,6 @@ import kotlinx.serialization.json.Json
 enum class DisplayFramingMode {
     FIT,
     FILL,
-    STRETCH,
 }
 
 @Serializable
@@ -30,12 +30,19 @@ enum class QualityPreset {
     SMOOTH_120,
     BATTERY_SAVER,
     MAX_QUALITY,
+    CUSTOM,
 }
 
 @Serializable
 enum class AppLanguage {
     VI,
     EN,
+    ;
+
+    companion object {
+        fun fromLocale(locale: Locale = Locale.getDefault()): AppLanguage =
+            if (locale.language.equals("vi", ignoreCase = true)) VI else EN
+    }
 }
 
 @Serializable
@@ -51,7 +58,7 @@ data class PairedHostRecord(
 
 @Serializable
 data class ClientSettings(
-    val language: AppLanguage = AppLanguage.VI,
+    val language: AppLanguage = AppLanguage.fromLocale(),
     val preset: QualityPreset = QualityPreset.RECOMMENDED,
     val focusEnabled: Boolean = true,
     val disablePhysicalMonitors: Boolean = true,
@@ -123,6 +130,7 @@ data class ClientSettings(
                 bitrateKbps = 45_000,
                 pacingMode = FramePacingMode.IMMEDIATE,
             )
+            QualityPreset.CUSTOM -> copy(preset = QualityPreset.CUSTOM)
         }
     }
 }
@@ -132,6 +140,7 @@ class ClientPrefsStore(context: Context) {
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
+        coerceInputValues = true
     }
 
     fun getOrCreateClientUuid(): String {

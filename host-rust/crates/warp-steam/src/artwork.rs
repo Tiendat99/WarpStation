@@ -136,17 +136,52 @@ pub fn ensure_game_artwork_with_options(
 
     let fetch_remote = |url_opt: Option<&str>| -> Option<Vec<u8>> {
         let url = url_opt?;
-        client.as_ref()?.download_image_bytes(url).ok()
+        let c = client.as_ref()?;
+        match c.download_image_bytes(url) {
+            Ok(bytes) => Some(bytes),
+            Err(_) if url.ends_with("/library_600x900_2x.jpg") => {
+                let fallback = url.replace("/library_600x900_2x.jpg", "/library_600x900.jpg");
+                c.download_image_bytes(&fallback).ok()
+            }
+            Err(_) => None,
+        }
     };
 
     let mut got_remote_or_custom =
         custom_cover.is_some() || local_art.poster_or_cover.is_some() || local_art.hero.is_some();
 
-    let remote_poster = fetch_remote(remote_bundle.as_ref().and_then(|b| b.poster_url.as_deref()));
-    let remote_grid = fetch_remote(remote_bundle.as_ref().and_then(|b| b.grid_url.as_deref()));
-    let remote_hero = fetch_remote(remote_bundle.as_ref().and_then(|b| b.hero_url.as_deref()));
-    let remote_logo = fetch_remote(remote_bundle.as_ref().and_then(|b| b.logo_url.as_deref()));
-    let remote_icon = fetch_remote(remote_bundle.as_ref().and_then(|b| b.icon_url.as_deref()));
+    // Only download remote slots that are actually missing locally or not overridden.
+    let need_poster = custom_cover.is_none() && local_art.poster_or_cover.is_none();
+    let need_grid = local_art.banner_or_grid.is_none() && custom_cover.is_none();
+    let need_hero = local_art.hero.is_none() && local_art.banner_or_grid.is_none();
+    let need_logo = local_art.logo.is_none();
+    let need_icon = icon_opt.is_none();
+
+    let remote_poster = if need_poster {
+        fetch_remote(remote_bundle.as_ref().and_then(|b| b.poster_url.as_deref()))
+    } else {
+        None
+    };
+    let remote_grid = if need_grid || (need_poster && remote_poster.is_none()) || need_hero {
+        fetch_remote(remote_bundle.as_ref().and_then(|b| b.grid_url.as_deref()))
+    } else {
+        None
+    };
+    let remote_hero = if need_hero {
+        fetch_remote(remote_bundle.as_ref().and_then(|b| b.hero_url.as_deref()))
+    } else {
+        None
+    };
+    let remote_logo = if need_logo {
+        fetch_remote(remote_bundle.as_ref().and_then(|b| b.logo_url.as_deref()))
+    } else {
+        None
+    };
+    let remote_icon = if need_icon {
+        fetch_remote(remote_bundle.as_ref().and_then(|b| b.icon_url.as_deref()))
+    } else {
+        None
+    };
     if remote_poster.is_some() || remote_grid.is_some() || remote_hero.is_some() {
         got_remote_or_custom = true;
     }
@@ -237,12 +272,13 @@ pub fn ensure_game_artwork_with_options(
     let meta = CachedArtMeta {
         source_label: remote_bundle
             .as_ref()
-            .map_or_else(|| "Local/Orbital".to_string(), |b| b.source_label.clone()),
+            .map_or_else(|| "Local".to_string(), |b| b.source_label.clone()),
         is_remote_or_custom: got_remote_or_custom,
         sgdb_game_id: remote_bundle
             .as_ref()
             .and_then(|b| b.remote_game_id)
-            .or(opts.preferred_sgdb_game_id),
+            .or(opts.preferred_sgdb_game_id)
+            .or_else(|| prev_meta.and_then(|m| m.sgdb_game_id)),
     };
     if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
         let _ = warp_win::atomic_write_bytes(&meta_path, &meta_bytes);
@@ -280,19 +316,26 @@ pub fn apply_artwork_bytes_for_slot(
             fit_contain_bytes(raw_bytes, 640, 240)
                 .ok_or_else(|| SteamError::Sync("invalid logo image".into()))?,
         ),
-        _ => (
+        "icon" => (
             cache_art_dir.join(format!("{appid_u32}_icon.png")),
             fit_contain_bytes(raw_bytes, 256, 256)
                 .ok_or_else(|| SteamError::Sync("invalid icon image".into()))?,
         ),
+        other => {
+            return Err(SteamError::Sync(format!("unknown artwork slot: {other}")));
+        }
     };
     save_png(&dest, &img)?;
 
     let meta_path = cache_art_dir.join(format!("{appid_u32}_meta.json"));
+    let prev_sgdb_id = std::fs::read_to_string(&meta_path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<CachedArtMeta>(&s).ok())
+        .and_then(|m| m.sgdb_game_id);
     let meta = CachedArtMeta {
         source_label: "SteamGridDB Selected".to_string(),
         is_remote_or_custom: true,
-        sgdb_game_id: None,
+        sgdb_game_id: prev_sgdb_id,
     };
     if let Ok(meta_bytes) = serde_json::to_vec_pretty(&meta) {
         let _ = warp_win::atomic_write_bytes(&meta_path, &meta_bytes);
@@ -307,11 +350,12 @@ fn compute_art_set_hash(
     logo_path: PathBuf,
     icon_path: PathBuf,
 ) -> Result<GeneratedArtSet, SteamError> {
-    let mut hash_input = Vec::new();
+    // Combine streaming per-file SHA-256 digests so all 5 full PNGs are never buffered simultaneously.
+    let mut combined = String::with_capacity(64 * 5);
     for p in [&poster_path, &grid_path, &hero_path, &logo_path, &icon_path] {
-        hash_input.extend_from_slice(&std::fs::read(p)?);
+        combined.push_str(&warp_win::sha256_file(p)?);
     }
-    let art_sha256 = sha256_hex(&hash_input);
+    let art_sha256 = sha256_hex(combined.as_bytes());
     Ok(GeneratedArtSet {
         poster_path,
         grid_path,
@@ -788,11 +832,20 @@ fn draw_text_line(
                     return;
                 }
                 let dst = canvas.get_pixel_mut(px as u32, py as u32);
-                let inv = 1.0 - alpha;
-                dst[0] = (f32::from(dst[0]) * inv + f32::from(color[0]) * alpha) as u8;
-                dst[1] = (f32::from(dst[1]) * inv + f32::from(color[1]) * alpha) as u8;
-                dst[2] = (f32::from(dst[2]) * inv + f32::from(color[2]) * alpha) as u8;
-                dst[3] = dst[3].max((alpha * 255.0) as u8);
+                let src_a = alpha;
+                let dst_a = f32::from(dst[3]) / 255.0;
+                let out_a = src_a + dst_a * (1.0 - src_a);
+                if out_a <= 0.001 {
+                    return;
+                }
+                let blend = |sc: u8, dc: u8| -> u8 {
+                    ((f32::from(sc) * src_a + f32::from(dc) * dst_a * (1.0 - src_a)) / out_a)
+                        .clamp(0.0, 255.0) as u8
+                };
+                dst[0] = blend(color[0], dst[0]);
+                dst[1] = blend(color[1], dst[1]);
+                dst[2] = blend(color[2], dst[2]);
+                dst[3] = (out_a * 255.0).clamp(0.0, 255.0) as u8;
             });
         }
         caret_x += scaled.h_advance(glyph_id);

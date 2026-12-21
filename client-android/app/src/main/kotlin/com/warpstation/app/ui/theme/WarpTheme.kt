@@ -16,6 +16,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsFocusedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
@@ -43,6 +44,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
@@ -67,8 +69,9 @@ object WarpColors {
     val Warning = Color(0xFFFBBF24)
     val Error = Color(0xFFFB7185)
     val TextPrimary = Color(0xFFF3F6FA)
-    val TextSecondary = Color(0xFFB8C4D4)
-    val TextMuted = Color(0xFF8A99AD)
+    val TextSecondary = Color(0xFFC2CEDD)
+    // Lifted for WCAG AA (>= 4.5:1) contrast on SurfaceSelected (#1E2940)
+    val TextMuted = Color(0xFF9FB0C6)
 }
 
 private val WarpDarkScheme = darkColorScheme(
@@ -102,7 +105,7 @@ fun cardFocusBorder(focused: Boolean): BorderStroke =
 @Composable
 fun Modifier.orbitalFocusScale(focused: Boolean): Modifier {
     val scale by animateFloatAsState(
-        targetValue = if (focused) 1.06f else 1.0f,
+        targetValue = if (focused) 1.05f else 1.0f,
         animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
         label = "steam_focus_scale",
     )
@@ -113,7 +116,7 @@ fun Modifier.orbitalFocusScale(focused: Boolean): Modifier {
 }
 
 /**
- * Tactile console-like spring press bounce + light haptic click on interactive elements.
+ * Tactile console-like spring press bounce + focus ring + accessibility Role.Button + light haptic click.
  */
 @Composable
 fun Modifier.warpTactileClick(
@@ -123,9 +126,10 @@ fun Modifier.warpTactileClick(
 ): Modifier {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val focused by interactionSource.collectIsFocusedAsState()
     val haptics = LocalHapticFeedback.current
     val scale by animateFloatAsState(
-        targetValue = if (pressed && enabled) 0.94f else 1.0f,
+        targetValue = if (pressed && enabled) 0.95f else 1.0f,
         animationSpec = spring(
             dampingRatio = Spring.DampingRatioMediumBouncy,
             stiffness = Spring.StiffnessMedium,
@@ -137,10 +141,18 @@ fun Modifier.warpTactileClick(
             scaleX = scale
             scaleY = scale
         }
+        .then(
+            if (focused && enabled) {
+                Modifier.border(2.dp, WarpColors.FocusRing, RoundedCornerShape(10.dp))
+            } else {
+                Modifier
+            },
+        )
         .clickable(
             interactionSource = interactionSource,
             indication = null,
             enabled = enabled,
+            role = Role.Button,
             onClick = {
                 haptics.performHapticFeedback(
                     if (strongHaptic) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
@@ -161,34 +173,21 @@ fun OrbitalPulseDot(
 ) {
     val transition = rememberInfiniteTransition(label = "warp_pulse_dot")
     val alpha by transition.animateFloat(
-        initialValue = if (pulse) 0.45f else 1f,
+        initialValue = if (pulse) 0.55f else 1f,
         targetValue = 1f,
         animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            animation = tween(durationMillis = 1400, easing = FastOutSlowInEasing),
             repeatMode = RepeatMode.Reverse,
         ),
         label = "warp_pulse_alpha",
     )
-    val haloScale by transition.animateFloat(
-        initialValue = 1.0f,
-        targetValue = if (pulse) 1.65f else 1.0f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "warp_pulse_scale",
-    )
-    Box(modifier = Modifier.size(size * 1.7f), contentAlignment = androidx.compose.ui.Alignment.Center) {
+    Box(modifier = Modifier.size(size * 1.5f), contentAlignment = androidx.compose.ui.Alignment.Center) {
         if (pulse) {
             Box(
                 modifier = Modifier
-                    .size(size)
-                    .graphicsLayer {
-                        scaleX = haloScale
-                        scaleY = haloScale
-                    }
+                    .size(size * 1.4f)
                     .clip(CircleShape)
-                    .background(color.copy(alpha = 0.25f * alpha)),
+                    .background(color.copy(alpha = 0.22f * alpha)),
             )
         }
         Box(
@@ -201,7 +200,7 @@ fun OrbitalPulseDot(
 }
 
 /**
- * Lightweight Space + GameBoy Phosphor breathing dual-nebula backdrop (zero per-frame allocations for 120fps scrolling).
+ * Static Space + GameBoy Phosphor dual-nebula backdrop (zero continuous animation overhead at 120Hz).
  */
 @Composable
 fun SpaceGridBackdrop(
@@ -209,30 +208,20 @@ fun SpaceGridBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
-    val transition = rememberInfiniteTransition(label = "warp_nebula_breath")
-    val glowAlpha by transition.animateFloat(
-        initialValue = 0.07f,
-        targetValue = 0.14f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 4200, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse,
-        ),
-        label = "warp_nebula_alpha",
-    )
     Box(
         modifier = modifier
             .background(WarpColors.Background)
             .drawBehind {
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentColor.copy(alpha = glowAlpha), Color.Transparent),
+                        colors = listOf(accentColor.copy(alpha = 0.10f), Color.Transparent),
                         center = Offset(size.width * 0.22f, 0f),
                         radius = size.maxDimension * 0.85f,
                     ),
                 )
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(WarpColors.Secondary.copy(alpha = glowAlpha * 0.8f), Color.Transparent),
+                        colors = listOf(WarpColors.Secondary.copy(alpha = 0.08f), Color.Transparent),
                         center = Offset(size.width * 0.85f, size.height * 0.16f),
                         radius = size.maxDimension * 0.75f,
                     ),
@@ -264,19 +253,37 @@ fun OrbitalPill(
 }
 
 /**
- * In-memory LRU image cache that decodes artwork off the main UI thread so 60/120Hz scrolling
- * stays completely stutter-free.
+ * Size-bounded in-memory LRU image cache (measured in KB) that downsamples artwork off the main
+ * thread so 60/120Hz scrolling stays smooth without OOM risk.
  */
 object ArtworkBitmapCache {
-    private val cache = object : LruCache<String, ImageBitmap>(64) {}
+    private const val MAX_DECODED_DIM_PX = 1024
+    private val maxCacheKb: Int = (Runtime.getRuntime().maxMemory() / 1024L / 8L)
+        .toInt()
+        .coerceIn(8 * 1024, 32 * 1024)
+
+    private val cache = object : LruCache<String, ImageBitmap>(maxCacheKb) {
+        override fun sizeOf(key: String, value: ImageBitmap): Int =
+            ((value.width.toLong() * value.height.toLong() * 4L) / 1024L).toInt().coerceAtLeast(1)
+    }
 
     fun get(key: String): ImageBitmap? = cache.get(key)
 
-    suspend fun decodeAndStore(key: String, bytes: ByteArray): ImageBitmap? {
+    suspend fun decodeAndStore(key: String, bytes: ByteArray, maxDimPx: Int = MAX_DECODED_DIM_PX): ImageBitmap? {
         cache.get(key)?.let { return it }
         val bmp = withContext(Dispatchers.Default) {
             runCatching {
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+                var sample = 1
+                val largest = maxOf(bounds.outWidth, bounds.outHeight)
+                if (largest > maxDimPx) {
+                    while ((largest / (sample * 2)) >= maxDimPx) {
+                        sample *= 2
+                    }
+                }
+                val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)?.asImageBitmap()
             }.getOrNull()
         } ?: return null
         cache.put(key, bmp)
@@ -285,13 +292,17 @@ object ArtworkBitmapCache {
 }
 
 @Composable
-fun rememberAsyncArtwork(cacheKey: String, bytes: ByteArray?): ImageBitmap? {
+fun rememberAsyncArtwork(
+    cacheKey: String,
+    bytes: ByteArray?,
+    maxDimPx: Int = 1024,
+): ImageBitmap? {
     var bitmap by remember(cacheKey, bytes) {
         mutableStateOf(if (bytes != null) ArtworkBitmapCache.get(cacheKey) else null)
     }
-    LaunchedEffect(cacheKey, bytes) {
+    LaunchedEffect(cacheKey, bytes, maxDimPx) {
         if (bytes != null && bitmap == null) {
-            bitmap = ArtworkBitmapCache.decodeAndStore(cacheKey, bytes)
+            bitmap = ArtworkBitmapCache.decodeAndStore(cacheKey, bytes, maxDimPx)
         } else if (bytes == null) {
             bitmap = null
         }

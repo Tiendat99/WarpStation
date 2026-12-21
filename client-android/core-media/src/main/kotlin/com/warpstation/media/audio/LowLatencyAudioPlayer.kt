@@ -10,16 +10,16 @@ import com.warpstation.proto.udp.EmittedAudioFrame
 import java.io.Closeable
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import java.util.concurrent.ConcurrentLinkedQueue
+import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Low-latency `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`, `USAGE_GAME`, 48 kHz stereo)
- * fed by Android's `"audio/opus"` `MediaCodec` decoder with RFC 7845 `OpusHead` CSD (`PLAN.md §5.2`).
+ * fed by Android's `"audio/opus"` `MediaCodec` decoder with RFC 7845 `OpusHead` CSD (`docs/PLAN.md §5.2`).
  */
 class LowLatencyAudioPlayer : Closeable {
     private val running = AtomicBoolean(true)
-    private val queue = ConcurrentLinkedQueue<EmittedAudioFrame>()
+    private val queue = ArrayBlockingQueue<EmittedAudioFrame>(12)
 
     private val audioTrack: AudioTrack
     private var opusCodec: MediaCodec? = null
@@ -36,7 +36,7 @@ class LowLatencyAudioPlayer : Closeable {
             .setAudioAttributes(
                 AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_GAME)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
                     .build(),
             )
             .setAudioFormat(
@@ -52,7 +52,9 @@ class LowLatencyAudioPlayer : Closeable {
             .build()
 
         opusCodec = runCatching { createOpusMediaCodec() }.getOrNull()
-        audioTrack.play()
+        if (audioTrack.state == AudioTrack.STATE_INITIALIZED) {
+            runCatching { audioTrack.play() }
+        }
 
         worker = Thread({
             Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_AUDIO)
@@ -61,53 +63,65 @@ class LowLatencyAudioPlayer : Closeable {
     }
 
     fun submitOpusFrame(frame: EmittedAudioFrame) {
-        if (!running.get()) return
-        if (queue.size >= 12) {
+        if (!running.get() || opusCodec == null) return
+        if (!queue.offer(frame)) {
             queue.poll() // Keep audio latency bounded (~120ms worst-case)
+            queue.offer(frame)
         }
-        queue.offer(frame)
     }
 
     private fun runLoop() {
+        val codec = opusCodec ?: return
         val outInfo = MediaCodec.BufferInfo()
         while (running.get()) {
-            val frame = queue.poll()
-            if (frame == null) {
-                Thread.sleep(2)
-                continue
-            }
-            val codec = opusCodec ?: continue
+            val frame = try {
+                queue.poll(10L, java.util.concurrent.TimeUnit.MILLISECONDS)
+            } catch (_: InterruptedException) {
+                break
+            } ?: continue
+
             val inIdx = runCatching { codec.dequeueInputBuffer(5_000L) }.getOrDefault(-1)
             if (inIdx >= 0) {
-                val buf = codec.getInputBuffer(inIdx)
-                if (buf != null) {
+                val buf = runCatching { codec.getInputBuffer(inIdx) }.getOrNull()
+                if (buf != null && frame.opusBytes.size <= buf.capacity()) {
                     buf.clear()
                     buf.put(frame.opusBytes)
-                    codec.queueInputBuffer(inIdx, 0, frame.opusBytes.size, frame.frameSeq * 10_000L, 0)
+                    runCatching {
+                        codec.queueInputBuffer(inIdx, 0, frame.opusBytes.size, frame.frameSeq * 10_000L, 0)
+                    }
+                } else if (buf != null) {
+                    runCatching {
+                        codec.queueInputBuffer(inIdx, 0, 0, frame.frameSeq * 10_000L, 0)
+                    }
                 }
             }
 
             while (running.get()) {
                 val outIdx = runCatching { codec.dequeueOutputBuffer(outInfo, 0L) }.getOrDefault(-1)
                 if (outIdx < 0) break
-                val outBuf = codec.getOutputBuffer(outIdx)
-                if (outBuf != null && outInfo.size > 0) {
+                val outBuf = runCatching { codec.getOutputBuffer(outIdx) }.getOrNull()
+                if (outBuf != null && outInfo.size > 0 && audioTrack.state == AudioTrack.STATE_INITIALIZED) {
                     val pcm = ByteArray(outInfo.size)
                     outBuf.position(outInfo.offset)
                     outBuf.get(pcm)
-                    audioTrack.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                    runCatching {
+                        audioTrack.write(pcm, 0, pcm.size, AudioTrack.WRITE_NON_BLOCKING)
+                    }
                 }
-                codec.releaseOutputBuffer(outIdx, false)
+                runCatching { codec.releaseOutputBuffer(outIdx, false) }
             }
         }
     }
 
     override fun close() {
         if (!running.compareAndSet(true, false)) return
+        runCatching { worker.interrupt() }
         runCatching { worker.join(500) }
         runCatching { opusCodec?.stop() }
         runCatching { opusCodec?.release() }
-        runCatching { audioTrack.stop() }
+        if (audioTrack.state == AudioTrack.STATE_INITIALIZED) {
+            runCatching { audioTrack.stop() }
+        }
         runCatching { audioTrack.release() }
     }
 

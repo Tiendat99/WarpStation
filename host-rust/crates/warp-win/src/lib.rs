@@ -13,8 +13,9 @@ pub mod process;
 pub mod registry;
 pub mod watchdog;
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use sha2::{Digest, Sha256};
 use thiserror::Error;
@@ -86,16 +87,36 @@ pub fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
-/// Computes lowercase hex SHA-256 of a file on disk.
+/// Computes lowercase hex SHA-256 of a file on disk using streaming reads.
 pub fn sha256_file(path: &Path) -> Result<String, WinError> {
-    let bytes = std::fs::read(path).map_err(|source| WinError::Io {
-        op: "sha256_file(read)",
+    let mut file = std::fs::File::open(path).map_err(|source| WinError::Io {
+        op: "sha256_file(open)",
         source,
     })?;
-    Ok(sha256_hex(&bytes))
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 64 * 1024];
+    loop {
+        let n = file.read(&mut buf).map_err(|source| WinError::Io {
+            op: "sha256_file(read)",
+            source,
+        })?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write as _;
+        let _ = write!(&mut out, "{b:02x}");
+    }
+    Ok(out)
 }
 
-/// Writes `data` to `<target>.warp.tmp`, flushes via `sync_all()`, and atomically replaces `target`
+static ATOMIC_TMP_SEQ: AtomicU64 = AtomicU64::new(0);
+
+/// Writes `data` to a unique temp sibling, flushes via `sync_all()`, and atomically replaces `target`
 /// using `MoveFileExW(MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)`.
 pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> Result<(), WinError> {
     if let Some(parent) = target.parent()
@@ -111,9 +132,11 @@ pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> Result<(), WinError> {
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("file");
-    let tmp_path = target.with_file_name(format!("{file_name}.warp.tmp"));
+    let seq = ATOMIC_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp_path =
+        target.with_file_name(format!("{file_name}.{}.{seq}.warp.tmp", std::process::id()));
 
-    {
+    let write_res = (|| -> Result<(), WinError> {
         let mut f = std::fs::File::create(&tmp_path).map_err(|source| WinError::Io {
             op: "atomic_write_bytes(create_tmp)",
             source,
@@ -126,19 +149,26 @@ pub fn atomic_write_bytes(target: &Path, data: &[u8]) -> Result<(), WinError> {
             op: "atomic_write_bytes(sync_all)",
             source,
         })?;
+        Ok(())
+    })();
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
     }
 
     let tmp_w = to_wide(&tmp_path.to_string_lossy());
     let dst_w = to_wide(&target.to_string_lossy());
     // SAFETY: `tmp_w` and `dst_w` are NUL-terminated UTF-16 paths; `MoveFileExW` atomically replaces `dst_w`.
-    unsafe {
+    if let Err(e) = unsafe {
         MoveFileExW(
             PCWSTR(tmp_w.as_ptr()),
             PCWSTR(dst_w.as_ptr()),
             MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
         )
+    } {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(WinError::from_windows_err("MoveFileExW", e));
     }
-    .map_err(|e| WinError::from_windows_err("MoveFileExW", e))?;
 
     Ok(())
 }

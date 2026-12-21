@@ -15,13 +15,13 @@ use std::sync::{Mutex, OnceLock};
 
 use windows_sys::Win32::Foundation::{BOOL, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
-use windows_sys::Win32::System::SystemInformation::GetSystemDirectoryW;
+use windows_sys::Win32::System::SystemInformation::{GetSystemDirectoryW, GetTickCount64};
 
 use crate::abi::{
-    BATTERY_LEVEL_FULL, BATTERY_TYPE_WIRED, ERROR_DEVICE_NOT_CONNECTED, ERROR_EMPTY, ERROR_SUCCESS,
-    WinGuid, XINPUT_CAPS_FFB_SUPPORTED, XINPUT_DEVSUBTYPE_GAMEPAD, XINPUT_DEVTYPE_GAMEPAD,
-    XINPUT_GAMEPAD_GUIDE, XinputBatteryInformation, XinputCapabilities, XinputGamepad,
-    XinputKeystroke, XinputState, XinputVibration,
+    BATTERY_LEVEL_FULL, BATTERY_TYPE_WIRED, ERROR_BAD_ARGUMENTS, ERROR_DEVICE_NOT_CONNECTED,
+    ERROR_EMPTY, ERROR_SUCCESS, WinGuid, XINPUT_CAPS_FFB_SUPPORTED, XINPUT_DEVSUBTYPE_GAMEPAD,
+    XINPUT_DEVTYPE_GAMEPAD, XINPUT_GAMEPAD_GUIDE, XinputBatteryInformation, XinputCapabilities,
+    XinputGamepad, XinputKeystroke, XinputState, XinputVibration,
 };
 use crate::shm::{MAX_XINPUT_SLOTS, SharedPadClient};
 
@@ -81,17 +81,24 @@ struct RealXInput {
 unsafe impl Send for RealXInput {}
 unsafe impl Sync for RealXInput {}
 
-static REAL_XINPUT: OnceLock<RealXInput> = OnceLock::new();
-static SHM_SLOTS: OnceLock<[Mutex<Option<SharedPadClient>>; 4]> = OnceLock::new();
+const RECONNECT_COOLDOWN_MS: u64 = 300;
 
-fn slots() -> &'static [Mutex<Option<SharedPadClient>>; 4] {
+struct SlotEntry {
+    client: Option<SharedPadClient>,
+    last_open_ms: Option<u64>,
+}
+
+static REAL_XINPUT: OnceLock<RealXInput> = OnceLock::new();
+static SHM_SLOTS: OnceLock<[Mutex<SlotEntry>; 4]> = OnceLock::new();
+
+fn slots() -> &'static [Mutex<SlotEntry>; 4] {
     SHM_SLOTS.get_or_init(|| {
-        [
-            Mutex::new(None),
-            Mutex::new(None),
-            Mutex::new(None),
-            Mutex::new(None),
-        ]
+        std::array::from_fn(|_| {
+            Mutex::new(SlotEntry {
+                client: None,
+                last_open_ms: None,
+            })
+        })
     })
 }
 
@@ -99,20 +106,24 @@ fn with_slot<T>(user_index: u32, f: impl FnOnce(&SharedPadClient) -> Option<T>) 
     if user_index >= MAX_XINPUT_SLOTS {
         return None;
     }
-    let mut guard = slots()[user_index as usize].lock().ok()?;
-    if guard.is_none() {
-        *guard = SharedPadClient::open(user_index);
-    }
-    let client = guard.as_ref()?;
-    if !client.is_connected() {
-        // Re-check if host re-created the mapping cleanly.
-        if let Some(fresh) = SharedPadClient::open(user_index)
-            && fresh.is_connected()
-        {
-            *guard = Some(fresh);
+    let mut entry = slots()[user_index as usize].lock().ok()?;
+    let needs_open = entry.client.as_ref().is_none_or(|c| !c.is_connected());
+    if needs_open {
+        // SAFETY: `GetTickCount64` is a lock-free monotonic millisecond clock.
+        let now = unsafe { GetTickCount64() };
+        let due = entry
+            .last_open_ms
+            .is_none_or(|last| now.wrapping_sub(last) >= RECONNECT_COOLDOWN_MS);
+        if due {
+            entry.last_open_ms = Some(now);
+            if let Some(fresh) = SharedPadClient::open(user_index)
+                && (entry.client.is_none() || fresh.is_connected())
+            {
+                entry.client = Some(fresh);
+            }
         }
     }
-    let client = guard.as_ref()?;
+    let client = entry.client.as_ref()?;
     if !client.is_connected() {
         return None;
     }
@@ -218,7 +229,7 @@ pub extern "system" fn XInputEnable(enable: BOOL) {
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn XInputGetState(dw_user_index: u32, p_state: *mut XinputState) -> u32 {
     if p_state.is_null() {
-        return 160; // ERROR_BAD_ARGUMENTS
+        return ERROR_BAD_ARGUMENTS; // ERROR_BAD_ARGUMENTS
     }
     if let Some(state) = read_shm_state(dw_user_index, false) {
         // SAFETY: Caller guarantees `p_state` is writable.
@@ -240,7 +251,7 @@ pub unsafe extern "system" fn XInputGetStateEx(
     p_state: *mut XinputState,
 ) -> u32 {
     if p_state.is_null() {
-        return 160;
+        return ERROR_BAD_ARGUMENTS;
     }
     if let Some(state) = read_shm_state(dw_user_index, true) {
         // SAFETY: Caller guarantees `p_state` is writable.
@@ -262,7 +273,7 @@ pub unsafe extern "system" fn XInputSetState(
     p_vibration: *mut XinputVibration,
 ) -> u32 {
     if p_vibration.is_null() {
-        return 160;
+        return ERROR_BAD_ARGUMENTS;
     }
     let handled = with_slot(dw_user_index, |client| {
         // SAFETY: Caller guarantees `p_vibration` is readable.
@@ -289,7 +300,7 @@ pub unsafe extern "system" fn XInputGetCapabilities(
     p_capabilities: *mut XinputCapabilities,
 ) -> u32 {
     if p_capabilities.is_null() {
-        return 160;
+        return ERROR_BAD_ARGUMENTS;
     }
     if let Some(caps) = with_slot(dw_user_index, |_| {
         Some(XinputCapabilities {
@@ -331,7 +342,7 @@ pub unsafe extern "system" fn XInputGetBatteryInformation(
     p_battery: *mut XinputBatteryInformation,
 ) -> u32 {
     if p_battery.is_null() {
-        return 160;
+        return ERROR_BAD_ARGUMENTS;
     }
     if let Some(batt) = with_slot(dw_user_index, |_| {
         Some(XinputBatteryInformation {
@@ -359,7 +370,7 @@ pub unsafe extern "system" fn XInputGetKeystroke(
     p_keystroke: *mut XinputKeystroke,
 ) -> u32 {
     if p_keystroke.is_null() {
-        return 160;
+        return ERROR_BAD_ARGUMENTS;
     }
     if with_slot(dw_user_index, |_| Some(())).is_some() {
         return ERROR_EMPTY;

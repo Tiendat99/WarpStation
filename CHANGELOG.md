@@ -2,6 +2,24 @@
 
 All notable changes to **WarpStation** are documented in this file.
 
+## [v1.0.0] — 2026-12-21
+
+### Final Release Highlights
+- **Full Line-by-Line Audit & Security / Reliability Hardening:**
+  - **Control Auth & Session Ownership (`warp-app`):** Gated all post-pairing control commands and telemetry/rumble/clipboard pushes on authenticated paired identity; tracked `owns_session_id` per socket so unrelated disconnects never pause live streams; atomic single-use QR token consumption with attempt cap; stop-before-start session binding preventing UDP `EADDRINUSE`.
+  - **Windows Host & Streaming Pipeline (`host-rust`):** Fixed System Tray event delivery (forwarding `TrayIconEvent`/`MenuEvent` through channels); gated gamepad navigation on active window focus; fixed `D3D11VideoProcessor` per-frame COM refcount leak; fixed `MFShutdown` drop order UAF and async `MEError`/adapter-LUID handling; fixed `isolate_single_virtual_path` explicit GDI/adapter match; fixed infinite Steam restart loop when `localconfig.vdf` is missing & duplicate shortcut entries; wrapped WASAPI async activation state in `Arc`; preserved original `.warp.bak` hash and real game PID in `shim_backend`; real seqlock + reconnect cooldown in `warp-xinput-shim`; fail-closed online VDD SHA-256 verification; replaced sub-ms `thread::sleep` with `AdaptivePacer::compute_offsets`; clamped RS(255) large I-frames; ZIP-bomb caps & HTTPS checks in `updater.rs`; Win32 clipboard leak/wipe fix; panic-hook `Once` + `try_lock`.
+  - **Android Client (`client-android`):** Atomic `_state.update {}` mutations; safe `StreamActivity` shutdown/abort guards, transient `surfaceDestroyed` preservation, cutout-only padding, touch-blocking reconnect scrim, and Retry UI; fail-closed APK signing-certificate verification; `LowLatencyVideoDecoder` buffer/keyframe/IDR/ladder fixes; runtime JCA `ChaCha20-Poly1305` (API 28+); cached `ReedSolomonGf256` with completed-frame ring & real `unrecoveredFrames`/RTT telemetry; `TouchTrackpadHandler` `ACTION_POINTER_UP`/`ACTION_CANCEL`; `GyroAimController` `ROTATION_270`; `HapticsController` controller cancel; `GamepadInputMapper` disconnect pruning & `AtomicReferenceArray`; KB-bounded downsampling `ArtworkBitmapCache`; `QrScannerSheet` `unbindAll()`, stride fix, flashlight, and permanent-deny settings CTA.
+- **Minimal, Friendly UX/UI & OS Locale Auto-Detect:**
+  - Defaults automatically to the OS display language (`Vietnamese` when system locale is `vi`, `English` otherwise) on both Windows Host and Android Client.
+  - Moved all Android UI copy to `res/values/strings.xml` + `res/values-vi/strings.xml` with live in-app switching (`ProvideWarpLanguage`).
+  - Removed duplicate CTAs, remaining technical jargon, and ambiguous labels; added confirm dialogs (Unpair PC, Quit Game), empty-search states with clear buttons, `>= 48dp` touch targets, WCAG AA `TextMuted`, `Escape`/caret fixes on PC inputs, and neutral gamepad reset on `VirtualGamepadOverlay` dispose.
+  - Enabled `isShrinkResources = true` and enum R8 keep rules for compact, safe Android release builds.
+- **Repository Cleanup & Release Engineering:**
+  - Moved `PLAN.md` to `docs/PLAN.md` for a minimal repository root.
+  - Removed orphaned `assets/icons/ui_doctor.png`, added official `assets/fonts/OFL.txt` (`SIL OFL-1.1`), removed unused dependencies/dead code (`sha2`, `HelloAckMeta`, `write_control_frame`, `read_control_frame`, `performPinPairing`, `FocusVisor`, `probeNow`, etc.).
+  - Updated `THIRD_PARTY_NOTICES.md` (`gpui`/`gpui_platform`/`crc32fast`/`OFL.txt`), `SECURITY.md`, `CONTRIBUTING.md`, `docs/{SIGNING,architecture,protocol}.md`, `.gitignore`, `README.md`.
+  - Fixed `CARGO_TARGET_DIR` handling across `warp-app/build.rs`, `scripts/build-host.ps1`, and `scripts/package-release.ps1`; disabled `auto_sync_on_startup` and removed hardcoded `language = "vi"` in packaged default configs; fixed `release.yml` version fallback and `$stArgs`; added `doctor --json` smoke test to `ci.yml`.
+
 ## [v0.4.0] — 2026-12-21
 
 ### Highlights

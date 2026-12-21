@@ -16,6 +16,10 @@ const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
 pub const OFFICIAL_UPDATE_REPO: &str = "Tiendat99/WarpStation";
 
 const MAX_RELEASE_ZIP_BYTES: usize = 128 * 1024 * 1024;
+const MAX_RELEASE_JSON_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_SHA256SUMS_BYTES: u64 = 1024 * 1024;
+const MAX_ZIP_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_ZIP_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
 const WINDOWS_ZIP_ASSET_NAME: &str = "warp-station-windows-x64.zip";
 
 /// Latest GitHub release metadata resolved from `/repos/<owner>/<repo>/releases/latest`.
@@ -35,7 +39,7 @@ pub struct StagedHostUpdate {
     pub staged_exe_path: PathBuf,
 }
 
-/// Parses a semantic version like `"v0.2.1"` or `"0.2.1-rc1"` into `(major, minor, patch)`.
+/// Parses a semantic version like `"v1.0.0"` or `"1.0.0-rc1"` into `(major, minor, patch)`.
 #[must_use]
 pub fn parse_semver(raw: &str) -> Option<(u64, u64, u64)> {
     let trimmed = raw.trim().trim_start_matches(['v', 'V']);
@@ -96,14 +100,19 @@ pub fn check_latest_release(repo: &str, current_version: &str) -> Result<Release
         .timeout_read(Duration::from_secs(10))
         .build();
 
-    let json: serde_json::Value = agent
+    let resp = agent
         .get(&url)
         .set("Accept", "application/vnd.github+json")
         .set("User-Agent", &format!("WarpStation/{current_version}"))
         .call()
-        .map_err(|e| format!("GitHub release check failed: {e}"))?
-        .into_json()
-        .map_err(|e| format!("GitHub release JSON invalid: {e}"))?;
+        .map_err(|e| format!("GitHub release check failed: {e}"))?;
+    let mut raw_json = String::new();
+    resp.into_reader()
+        .take(MAX_RELEASE_JSON_BYTES)
+        .read_to_string(&mut raw_json)
+        .map_err(|e| format!("GitHub release read failed: {e}"))?;
+    let json: serde_json::Value =
+        serde_json::from_str(&raw_json).map_err(|e| format!("GitHub release JSON invalid: {e}"))?;
 
     let latest_version = json
         .get("tag_name")
@@ -166,6 +175,9 @@ pub fn download_and_stage_update(
         .sha256sums_url
         .as_deref()
         .ok_or_else(|| format!("Release {} is missing SHA256SUMS.txt", info.latest_version))?;
+    if !zip_url.starts_with("https://") || !sums_url.starts_with("https://") {
+        return Err("Refusing non-HTTPS update URL".into());
+    }
 
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(6))
@@ -173,12 +185,16 @@ pub fn download_and_stage_update(
         .build();
 
     on_progress(UpdatePhase::Downloading, 5);
-    let sums_text = agent
+    let sums_resp = agent
         .get(sums_url)
         .set("User-Agent", "WarpStation-Updater")
         .call()
-        .map_err(|e| format!("Download SHA256SUMS.txt failed: {e}"))?
-        .into_string()
+        .map_err(|e| format!("Download SHA256SUMS.txt failed: {e}"))?;
+    let mut sums_text = String::new();
+    sums_resp
+        .into_reader()
+        .take(MAX_SHA256SUMS_BYTES)
+        .read_to_string(&mut sums_text)
         .map_err(|e| format!("Read SHA256SUMS.txt failed: {e}"))?;
 
     let sums = parse_sha256sums(&sums_text);
@@ -209,32 +225,43 @@ pub fn download_and_stage_update(
         .get(zip_url)
         .set("User-Agent", "WarpStation-Updater")
         .call()
-        .map_err(|e| format!("Download {WINDOWS_ZIP_ASSET_NAME} failed: {e}"))?;
+        .map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            format!("Download {WINDOWS_ZIP_ASSET_NAME} failed: {e}")
+        })?;
 
     let total_bytes = resp
         .header("Content-Length")
-        .and_then(|v| v.parse::<usize>().ok())
+        .and_then(|v| v.parse::<u64>().ok())
         .unwrap_or(0);
     let mut reader = resp.into_reader().take((MAX_RELEASE_ZIP_BYTES + 1) as u64);
-    let mut file = std::fs::File::create(&zip_path).map_err(|e| format!("create zip: {e}"))?;
+    let mut file = std::fs::File::create(&zip_path).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        format!("create zip: {e}")
+    })?;
     let mut chunk = [0u8; 32 * 1024];
-    let mut downloaded = 0usize;
+    let mut downloaded = 0u64;
     let mut last_pct = 5u8;
 
     loop {
-        let n = reader
-            .read(&mut chunk)
-            .map_err(|e| format!("read zip stream: {e}"))?;
+        let n = reader.read(&mut chunk).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            format!("read zip stream: {e}")
+        })?;
         if n == 0 {
             break;
         }
-        downloaded += n;
-        if downloaded > MAX_RELEASE_ZIP_BYTES {
+        downloaded += n as u64;
+        if downloaded > MAX_RELEASE_ZIP_BYTES as u64 {
+            drop(file);
+            let _ = std::fs::remove_dir_all(&staging_dir);
             return Err("Update archive exceeds 128 MiB limit".into());
         }
-        file.write_all(&chunk[..n])
-            .map_err(|e| format!("write zip: {e}"))?;
-        if let Some(ratio) = (downloaded * 75).checked_div(total_bytes) {
+        file.write_all(&chunk[..n]).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&staging_dir);
+            format!("write zip: {e}")
+        })?;
+        if let Some(ratio) = downloaded.saturating_mul(75).checked_div(total_bytes) {
             let pct = (10 + ratio).min(85) as u8;
             if pct >= last_pct + 5 {
                 last_pct = pct;
@@ -245,7 +272,10 @@ pub fn download_and_stage_update(
     drop(file);
 
     on_progress(UpdatePhase::Verifying, 88);
-    let actual_sha = sha256_file(&zip_path).map_err(|e| format!("hash zip: {e}"))?;
+    let actual_sha = sha256_file(&zip_path).map_err(|e| {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        format!("hash zip: {e}")
+    })?;
     if !actual_sha.eq_ignore_ascii_case(&expected_sha) {
         let _ = std::fs::remove_dir_all(&staging_dir);
         return Err(format!(
@@ -255,9 +285,13 @@ pub fn download_and_stage_update(
 
     on_progress(UpdatePhase::Applying, 92);
     let extract_root = staging_dir.join("extracted");
-    extract_zip_preserving_data(&zip_path, &extract_root)?;
+    if let Err(err) = extract_zip_preserving_data(&zip_path, &extract_root) {
+        let _ = std::fs::remove_dir_all(&staging_dir);
+        return Err(err);
+    }
 
     let staged_exe = find_staged_exe(&extract_root).ok_or_else(|| {
+        let _ = std::fs::remove_dir_all(&staging_dir);
         format!(
             "Extracted archive missing warp-station.exe inside {}",
             extract_root.display()
@@ -276,8 +310,9 @@ pub fn extract_zip_preserving_data(zip_path: &Path, dest_dir: &Path) -> Result<(
     let file = std::fs::File::open(zip_path).map_err(|e| format!("open zip: {e}"))?;
     let mut archive = zip::ZipArchive::new(file).map_err(|e| format!("parse zip: {e}"))?;
 
+    let mut total_extracted = 0u64;
     for i in 0..archive.len() {
-        let mut entry = archive
+        let entry = archive
             .by_index(i)
             .map_err(|e| format!("zip entry {i}: {e}"))?;
         let Some(rel) = entry.enclosed_name() else {
@@ -299,8 +334,16 @@ pub fn extract_zip_preserving_data(zip_path: &Path, dest_dir: &Path) -> Result<(
             }
             let mut buf = Vec::new();
             entry
+                .take(MAX_ZIP_ENTRY_BYTES + 1)
                 .read_to_end(&mut buf)
                 .map_err(|e| format!("read zip entry: {e}"))?;
+            if buf.len() as u64 > MAX_ZIP_ENTRY_BYTES {
+                return Err("Zip entry exceeds 128 MiB safety limit".into());
+            }
+            total_extracted = total_extracted.saturating_add(buf.len() as u64);
+            if total_extracted > MAX_ZIP_TOTAL_BYTES {
+                return Err("Extracted archive exceeds 256 MiB safety limit".into());
+            }
             atomic_write_bytes(&out_path, &buf).map_err(|e| format!("write zip entry: {e}"))?;
         }
     }
@@ -352,7 +395,10 @@ pub fn spawn_staged_apply_and_exit(
 /// waits for `parent_pid` to exit, swaps `warp-station.exe` + release docs atomically,
 /// and relaunches the updated portable binary cleanly without a console window.
 pub fn run_apply_update(target_dir: &Path, parent_pid: u32, relaunch_minimized: bool) -> i32 {
-    wait_for_pid_exit(parent_pid, Duration::from_secs(15));
+    if !wait_for_pid_exit(parent_pid, Duration::from_secs(15)) {
+        eprintln!("Timed out waiting for parent process {parent_pid} to exit");
+        return 1;
+    }
     // Give Windows filesystem lock release a tiny grace window.
     std::thread::sleep(Duration::from_millis(200));
 
@@ -366,8 +412,11 @@ pub fn run_apply_update(target_dir: &Path, parent_pid: u32, relaunch_minimized: 
     let target_exe = target_dir.join("warp-station.exe");
     let backup_old = target_dir.join("warp-station.exe.old");
     let _ = std::fs::remove_file(&backup_old);
-    if target_exe.is_file() {
-        let _ = std::fs::rename(&target_exe, &backup_old);
+    if target_exe.is_file()
+        && let Err(err) = std::fs::rename(&target_exe, &backup_old)
+    {
+        eprintln!("Failed to back up existing warp-station.exe: {err}");
+        return 1;
     }
 
     if let Err(err) = std::fs::copy(&current_exe, &target_exe) {
@@ -393,7 +442,10 @@ pub fn run_apply_update(target_dir: &Path, parent_pid: u32, relaunch_minimized: 
     if relaunch_minimized {
         relaunch.arg("--minimized");
     }
-    let _ = relaunch.spawn();
+    if let Err(err) = relaunch.spawn() {
+        eprintln!("Failed to relaunch updated warp-station.exe: {err}");
+        return 1;
+    }
     0
 }
 
@@ -403,11 +455,11 @@ pub fn cleanup_old_update_artifacts(updates_dir: &Path) {
         && let Some(dir) = exe.parent()
     {
         // Only clean `.old` when we are NOT running from inside `updates/staging`.
-        if !dir
+        let normalized = dir
             .to_string_lossy()
-            .to_ascii_lowercase()
-            .contains("updates\\staging")
-        {
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        if !normalized.contains("updates/staging") {
             let old_exe = dir.join("warp-station.exe.old");
             if old_exe.is_file() {
                 let _ = std::fs::remove_file(old_exe);
@@ -420,19 +472,20 @@ pub fn cleanup_old_update_artifacts(updates_dir: &Path) {
     }
 }
 
-fn wait_for_pid_exit(pid: u32, timeout: Duration) {
+fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
     if pid == 0 {
-        return;
+        return true;
     }
     // SAFETY: Opening process handle strictly with `PROCESS_SYNCHRONIZE` (0x00100000) to wait for parent exit.
     let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
     if handle.is_null() {
-        return;
+        return true;
     }
     // SAFETY: `handle` is valid and owned here.
     unsafe {
-        let _ = WaitForSingleObject(handle, timeout.as_millis() as u32) == WAIT_OBJECT_0;
+        let res = WaitForSingleObject(handle, timeout.as_millis() as u32);
         CloseHandle(handle);
+        res == WAIT_OBJECT_0
     }
 }
 

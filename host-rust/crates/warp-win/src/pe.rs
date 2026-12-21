@@ -28,7 +28,7 @@ pub enum XInputDllTarget {
     None,
 }
 
-/// 3-tier compatibility classification (`PLAN.md §8.2`).
+/// 3-tier compatibility classification (`docs/PLAN.md §8.2`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompatibilityClass {
@@ -77,6 +77,39 @@ pub fn inspect_pe_executable(exe_path: &Path) -> Result<PeInspection, WinError> 
                     }
                 }
             }
+            if let Some(dd) = file
+                .data_directory()
+                .get(pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+                && dd.VirtualAddress != 0
+            {
+                let image_base = file.optional_header().ImageBase;
+                let max_bytes = (dd.Size as usize).min(256 * 32);
+                if let Ok(bytes) = file.derva_slice::<u8>(dd.VirtualAddress, max_bytes) {
+                    for chunk in bytes.chunks_exact(32) {
+                        let attrs = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let raw_name = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                        if raw_name == 0 {
+                            break;
+                        }
+                        let name_rva = if attrs & 1 != 0 {
+                            raw_name
+                        } else {
+                            let Some(rva) = u64::from(raw_name)
+                                .checked_sub(image_base)
+                                .and_then(|v| u32::try_from(v).ok())
+                            else {
+                                continue;
+                            };
+                            rva
+                        };
+                        if let Ok(cstr) = file.derva_c_str(name_rva)
+                            && let Ok(name) = cstr.to_str()
+                        {
+                            dlls.insert(name.to_string());
+                        }
+                    }
+                }
+            }
             let res = file.resources().ok();
             (PeArch::X64, dlls.into_iter().collect::<Vec<_>>(), res)
         }
@@ -87,6 +120,36 @@ pub fn inspect_pe_executable(exe_path: &Path) -> Result<PeInspection, WinError> 
                 for desc in imports {
                     if let Ok(name) = desc.dll_name() {
                         dlls.insert(name.to_string());
+                    }
+                }
+            }
+            if let Some(dd) = file
+                .data_directory()
+                .get(pelite::image::IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT)
+                && dd.VirtualAddress != 0
+            {
+                let image_base = file.optional_header().ImageBase;
+                let max_bytes = (dd.Size as usize).min(256 * 32);
+                if let Ok(bytes) = file.derva_slice::<u8>(dd.VirtualAddress, max_bytes) {
+                    for chunk in bytes.chunks_exact(32) {
+                        let attrs = u32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                        let raw_name = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+                        if raw_name == 0 {
+                            break;
+                        }
+                        let name_rva = if attrs & 1 != 0 {
+                            raw_name
+                        } else {
+                            let Some(rva) = raw_name.checked_sub(image_base) else {
+                                continue;
+                            };
+                            rva
+                        };
+                        if let Ok(cstr) = file.derva_c_str(name_rva)
+                            && let Ok(name) = cstr.to_str()
+                        {
+                            dlls.insert(name.to_string());
+                        }
                     }
                 }
             }
@@ -131,10 +194,10 @@ pub fn inspect_pe_executable(exe_path: &Path) -> Result<PeInspection, WinError> 
     if path_lower.contains("windowsapps") || path_lower.contains(".msixvc") {
         blocking_markers.push("Windows Store UWP".to_string());
     }
-    if lower_dlls
-        .iter()
-        .any(|d| d.contains("gaming.input") || d.contains("winrt"))
-    {
+    if lower_dlls.iter().any(|d| {
+        d.contains("gaming.input")
+            || (d.contains("winrt") && !d.starts_with("api-ms-win-core-winrt-"))
+    }) {
         blocking_markers.push("Windows.Gaming.Input".to_string());
     }
 
@@ -172,17 +235,30 @@ fn extract_version_strings(resources: &Resources<'_>) -> (Option<String>, Option
         return (None, None);
     };
     let langs = vi.translation();
-    let Some(&lang) = langs.first() else {
-        return (None, None);
+    let en_us = pelite::resources::version_info::Language {
+        lang_id: 0x0409,
+        charset_id: 0x04b0,
     };
-    let desc = vi
-        .value(lang, "FileDescription")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
-    let prod = vi
-        .value(lang, "ProductName")
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty());
+    let candidates = langs.iter().copied().chain(std::iter::once(en_us));
+    let mut desc = None;
+    let mut prod = None;
+    for lang in candidates {
+        if desc.is_none() {
+            desc = vi
+                .value(lang, "FileDescription")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if prod.is_none() {
+            prod = vi
+                .value(lang, "ProductName")
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty());
+        }
+        if desc.is_some() && prod.is_some() {
+            break;
+        }
+    }
     (desc, prod)
 }
 

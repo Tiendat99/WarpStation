@@ -1,4 +1,4 @@
-; Module definition stub for warp-xinput-shim (Phase 3).
+; Module definition file for warp-xinput-shim.
 ; Exports standard XInput symbols plus hidden ordinals 100-103 (Guide button 0x0400).
 EXPORTS
     XInputEnable

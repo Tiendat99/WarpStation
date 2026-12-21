@@ -52,11 +52,12 @@ pub struct RemoteArtworkBundle {
 pub fn clean_game_title(raw: &str) -> String {
     let mut s = raw.trim().to_string();
 
-    // Strip common engine/binary suffixes (case-insensitive).
+    // Strip common engine/binary suffixes (case-insensitive) only at end or separator boundaries.
     for suffix in [
         "-win64-shipping",
         "_win64_shipping",
         "-win32-shipping",
+        "_win32_shipping",
         ".x64",
         "_x64",
         "-x64",
@@ -69,7 +70,25 @@ pub fn clean_game_title(raw: &str) -> String {
         if let Some(idx) = lower.rfind(suffix)
             && idx > 1
         {
-            s.truncate(idx);
+            let end = idx + suffix.len();
+            let before_ok = !suffix.starts_with("win")
+                || matches!(
+                    lower.as_bytes().get(idx - 1),
+                    Some(b'-' | b'_' | b'.' | b' ')
+                );
+            let after_ok = end == lower.len()
+                || matches!(
+                    lower.as_bytes().get(end),
+                    Some(b'-' | b'_' | b'.' | b' ' | b'(' | b'[')
+                );
+            if before_ok && after_ok {
+                let trim_idx = if suffix.starts_with("win") {
+                    idx - 1
+                } else {
+                    idx
+                };
+                s.truncate(trim_idx);
+            }
         }
     }
 
@@ -172,7 +191,7 @@ impl SteamGridDbClient {
             .agent
             .get(&url)
             .set("Authorization", &format!("Bearer {key}"))
-            .set("User-Agent", "WarpStation/0.2")
+            .set("User-Agent", "WarpStation/1.0")
             .call()
             .map_err(|e| SteamError::Sync(format!("SteamGridDB search failed: {e}")))?
             .into_json()
@@ -221,7 +240,7 @@ impl SteamGridDbClient {
             .agent
             .get(&url)
             .set("Authorization", &format!("Bearer {key}"))
-            .set("User-Agent", "WarpStation/0.2")
+            .set("User-Agent", "WarpStation/1.0")
             .call()
             .map_err(|e| SteamError::Sync(format!("SteamGridDB {endpoint} query failed: {e}")))?
             .into_json()
@@ -320,7 +339,7 @@ impl SteamGridDbClient {
         let json: serde_json::Value = self
             .agent
             .get(&url)
-            .set("User-Agent", "WarpStation/0.2")
+            .set("User-Agent", "WarpStation/1.0")
             .call()
             .map_err(|e| SteamError::Sync(format!("Steam Store search failed: {e}")))?
             .into_json()
@@ -380,12 +399,21 @@ impl SteamGridDbClient {
             {
                 return Some(bundle);
             }
-            if let Ok(matches) = self.search_games(raw_title)
-                && let Some(top) = pick_best_sgdb_match(raw_title, &matches)
-                && let Ok(bundle) = self.resolve_sgdb_bundle(top.id)
-                && (bundle.poster_url.is_some() || bundle.hero_url.is_some())
-            {
-                return Some(bundle);
+            match self.search_games(raw_title) {
+                Ok(matches) => {
+                    if let Some(top) = pick_best_sgdb_match(raw_title, &matches)
+                        && let Ok(bundle) = self.resolve_sgdb_bundle(top.id)
+                        && (bundle.poster_url.is_some() || bundle.hero_url.is_some())
+                    {
+                        return Some(bundle);
+                    }
+                }
+                Err(err) => {
+                    let msg = err.to_string();
+                    if msg.contains("401") || msg.contains("403") {
+                        eprintln!("warp-steam: invalid SteamGridDB API key ({msg})");
+                    }
+                }
             }
         }
 
@@ -397,7 +425,7 @@ impl SteamGridDbClient {
         let resp = self
             .agent
             .get(url)
-            .set("User-Agent", "WarpStation/0.2")
+            .set("User-Agent", "WarpStation/1.0")
             .call()
             .map_err(|e| SteamError::Sync(format!("image download failed ({url}): {e}")))?;
 
@@ -420,11 +448,14 @@ fn pick_best_sgdb_match<'a>(
     candidates: &'a [SgdbGameSummary],
 ) -> Option<&'a SgdbGameSummary> {
     let target = normalize_cmp(&clean_game_title(raw_title));
+    if target.len() < 2 || candidates.is_empty() {
+        return None;
+    }
     candidates.iter().max_by_key(|c| {
         let cand = normalize_cmp(&c.name);
         let match_score = if cand == target {
             1000
-        } else if cand.starts_with(&target) || target.starts_with(&cand) {
+        } else if cand.len() >= 2 && (cand.starts_with(&target) || target.starts_with(&cand)) {
             500
         } else {
             100

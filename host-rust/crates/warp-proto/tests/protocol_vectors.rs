@@ -1,4 +1,4 @@
-//! Integration & cross-language test vector verification for `warp-proto` (Phase 1).
+//! Integration & cross-language test vector verification for `warp-proto`.
 
 use std::collections::BTreeMap;
 use std::net::{IpAddr, Ipv4Addr, UdpSocket};

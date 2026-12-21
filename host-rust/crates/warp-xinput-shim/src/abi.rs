@@ -2,6 +2,8 @@
 
 /// Standard XInput success code.
 pub const ERROR_SUCCESS: u32 = 0;
+/// Returned when a caller passes an invalid or null output pointer (`ERROR_BAD_ARGUMENTS`).
+pub const ERROR_BAD_ARGUMENTS: u32 = 160;
 /// Standard XInput disconnected controller code (`ERROR_DEVICE_NOT_CONNECTED`).
 pub const ERROR_DEVICE_NOT_CONNECTED: u32 = 1167;
 /// Returned when an optional query buffer is uninitialized.

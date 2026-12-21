@@ -62,7 +62,10 @@ impl AdaptivePacer {
             .config
             .max_window_us
             .saturating_sub(self.config.min_window_us);
-        let us = self.config.min_window_us + (window_range * excess as u64) / span as u64;
+        let us = self
+            .config
+            .min_window_us
+            .saturating_add(window_range.saturating_mul(excess as u64) / span as u64);
         Duration::from_micros(us)
     }
 
@@ -81,7 +84,7 @@ impl AdaptivePacer {
         let total_us = window.as_micros() as u64;
         let denom = (packet_count - 1) as u64;
         (0..packet_count)
-            .map(|idx| Duration::from_micros((total_us * idx as u64) / denom))
+            .map(|idx| Duration::from_micros(total_us.saturating_mul(idx as u64) / denom))
             .collect()
     }
 }

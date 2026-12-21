@@ -17,7 +17,7 @@ import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Asynchronous `MediaCodec` hardware video decoder rendering directly to `SurfaceView`'s `Surface`.
- * Implements 2-mode frame pacing (`IMMEDIATE` / `BALANCED`) and `500ms` stall fallback (`PLAN.md §8.3`).
+ * Implements 2-mode frame pacing (`IMMEDIATE` / `BALANCED`) and `500ms` stall fallback (`docs/PLAN.md §8.3`).
  */
 class LowLatencyVideoDecoder(
     private val surface: Surface,
@@ -26,11 +26,22 @@ class LowLatencyVideoDecoder(
     private val targetFps: Int,
     initialCodec: VideoCodec,
     hdr10: Boolean,
-    @Volatile var pacingMode: FramePacingMode = FramePacingMode.IMMEDIATE,
+    initialPacingMode: FramePacingMode = FramePacingMode.IMMEDIATE,
     private val onRequestIdr: () -> Unit = {},
 ) : Closeable {
     private val ladder = HardwareDecoderSelector.buildFallbackLadder(initialCodec, hdr10)
     private var ladderIdx = 0
+    private var lastStepRetries = 0
+
+    @Volatile
+    var pacingMode: FramePacingMode = initialPacingMode
+        set(value) {
+            val prev = field
+            field = value
+            if (prev != value && value == FramePacingMode.BALANCED && running.get()) {
+                handler.post { scheduleChoreographerIfNeeded() }
+            }
+        }
 
     private val codecThread = HandlerThread("WarpVideoCodec", Process.THREAD_PRIORITY_URGENT_DISPLAY).apply {
         start()
@@ -45,6 +56,9 @@ class LowLatencyVideoDecoder(
     private val running = AtomicBoolean(true)
     private val firstInputAtNs = AtomicLong(0L)
     private val firstOutputRendered = AtomicBoolean(false)
+    private val waitingForKeyframe = AtomicBoolean(false)
+    private val waitingSinceMs = AtomicLong(0L)
+    private var choreographerActive = false
 
     val lastDecodeTimeUs = AtomicLong(0L)
     val decodedFramesCount = AtomicLong(0L)
@@ -60,37 +74,86 @@ class LowLatencyVideoDecoder(
         val submittedAtNs: Long,
     )
 
+    private val stallWatchdogRunnable = Runnable {
+        if (!running.get() || firstOutputRendered.get()) return@Runnable
+        if (firstInputAtNs.get() != 0L) {
+            stepDownDecoderAndRequestIdr()
+        }
+    }
+
     private val vsyncCallback = object : Choreographer.FrameCallback {
         override fun doFrame(frameTimeNanos: Long) {
+            choreographerActive = false
             if (!running.get()) return
             if (pacingMode == FramePacingMode.BALANCED) {
                 renderNextBalanced(frameTimeNanos)
+                scheduleChoreographerIfNeeded()
             }
-            Choreographer.getInstance().postFrameCallback(this)
         }
     }
 
     init {
         handler.post {
-            startCodecAtCurrentStep()
-            Choreographer.getInstance().postFrameCallback(vsyncCallback)
+            startInitialCodecWithFallback()
+            scheduleChoreographerIfNeeded()
         }
     }
 
-    fun submitFrame(frame: ReassembledVideoFrame) {
+    private fun scheduleChoreographerIfNeeded() {
+        if (!running.get() || choreographerActive || pacingMode != FramePacingMode.BALANCED) return
+        choreographerActive = true
+        Choreographer.getInstance().postFrameCallback(vsyncCallback)
+    }
+
+    fun submitFrame(frame: ReassembledVideoFrame, isKeyframe: Boolean = false) {
         if (!running.get()) return
+        if (waitingForKeyframe.get()) {
+            if (isKeyframe) {
+                waitingForKeyframe.set(false)
+            } else {
+                val waitedMs = (System.nanoTime() / 1_000_000L) - waitingSinceMs.get()
+                if (waitedMs < 1500L) {
+                    droppedStaleFramesCount.incrementAndGet()
+                    return
+                }
+                // Fallback if host never flagged KEYFRAME bit on IDR packets
+                waitingForKeyframe.set(false)
+            }
+        }
         if (pendingFrames.size >= 8) {
-            pendingFrames.poll() // Avoid unbounded queue latency snowball
+            pendingFrames.clear()
+            droppedStaleFramesCount.incrementAndGet()
+            if (!isKeyframe) {
+                waitingForKeyframe.set(true)
+                waitingSinceMs.set(System.nanoTime() / 1_000_000L)
+                onRequestIdr()
+                return
+            }
         }
         pendingFrames.offer(frame)
-        firstInputAtNs.compareAndSet(0L, System.nanoTime())
+        if (firstInputAtNs.compareAndSet(0L, System.nanoTime())) {
+            handler.postDelayed(stallWatchdogRunnable, STALL_TIMEOUT_MS)
+        }
         handler.post {
             drainInputs()
-            checkStallWatchdog()
         }
     }
 
     fun currentQueueDepth(): Int = pendingFrames.size + pendingOutputBuffers.size
+
+    private fun startInitialCodecWithFallback() {
+        while (running.get()) {
+            val started = runCatching { startCodecAtCurrentStep() }.isSuccess
+            if (started) return
+            if (ladderIdx + 1 < ladder.size) {
+                ladderIdx += 1
+            } else {
+                activeCodecName = "unavailable"
+                onRequestIdr()
+                return
+            }
+        }
+    }
 
     private fun startCodecAtCurrentStep() {
         releaseCodecOnly()
@@ -109,9 +172,11 @@ class LowLatencyVideoDecoder(
             MediaCodec.createDecoderByType(mime)
         }
 
-        activeCodecName = "${candidate?.name ?: mime} (ll=${profile.preferLowLatency})"
+        val resolvedName = runCatching { codec.name }.getOrNull() ?: candidate?.name ?: mime
+        activeCodecName = "$resolvedName (ll=${profile.preferLowLatency})"
         firstInputAtNs.set(0L)
         firstOutputRendered.set(false)
+        handler.removeCallbacks(stallWatchdogRunnable)
 
         codec.setCallback(
             object : MediaCodec.Callback() {
@@ -127,7 +192,10 @@ class LowLatencyVideoDecoder(
                     info: MediaCodec.BufferInfo,
                 ) {
                     if (!running.get() || mc !== mediaCodec) return
-                    firstOutputRendered.set(true)
+                    if (firstOutputRendered.compareAndSet(false, true)) {
+                        handler.removeCallbacks(stallWatchdogRunnable)
+                        lastStepRetries = 0
+                    }
                     decodedFramesCount.incrementAndGet()
                     val nowNs = System.nanoTime()
                     if (info.presentationTimeUs > 0L) {
@@ -144,6 +212,7 @@ class LowLatencyVideoDecoder(
                         runCatching { mc.releaseOutputBuffer(index, true) }
                     } else {
                         pendingOutputBuffers.offerLast(PendingOutput(index, info.presentationTimeUs, nowNs))
+                        scheduleChoreographerIfNeeded()
                     }
                 }
 
@@ -164,20 +233,34 @@ class LowLatencyVideoDecoder(
 
     private fun drainInputs() {
         val codec = mediaCodec ?: return
-        while (true) {
+        while (running.get()) {
             val frame = pendingFrames.peek() ?: break
             val inputIdx = availableInputIndices.poll() ?: break
-            pendingFrames.poll()
 
-            val buf = runCatching { codec.getInputBuffer(inputIdx) }.getOrNull() ?: continue
+            val buf = runCatching { codec.getInputBuffer(inputIdx) }.getOrNull()
+            if (buf == null) {
+                // Keep frame queued; drop invalid buffer index and stop spinning on this pass
+                break
+            }
+            if (frame.frameBytes.size > buf.capacity()) {
+                pendingFrames.poll()
+                droppedStaleFramesCount.incrementAndGet()
+                availableInputIndices.offer(inputIdx)
+                waitingForKeyframe.set(true)
+                waitingSinceMs.set(System.nanoTime() / 1_000_000L)
+                onRequestIdr()
+                continue
+            }
+
+            pendingFrames.poll()
             buf.clear()
-            val len = frame.frameBytes.size.coerceAtMost(buf.capacity())
-            buf.put(frame.frameBytes, 0, len)
+            buf.put(frame.frameBytes, 0, frame.frameBytes.size)
             val ptsUs = System.nanoTime() / 1000L
             runCatching {
-                codec.queueInputBuffer(inputIdx, 0, len, ptsUs, 0)
+                codec.queueInputBuffer(inputIdx, 0, frame.frameBytes.size, ptsUs, 0)
             }.onFailure {
                 stepDownDecoderAndRequestIdr()
+                return
             }
         }
     }
@@ -191,30 +274,33 @@ class LowLatencyVideoDecoder(
             droppedStaleFramesCount.incrementAndGet()
         }
         val next = pendingOutputBuffers.pollFirst() ?: return
-        val intervalNs = (1_000_000_000L / targetFps.coerceAtLeast(30))
-        val targetRenderNs = vsyncNs + intervalNs
         runCatching {
-            codec.releaseOutputBuffer(next.index, targetRenderNs)
-        }
-    }
-
-    private fun checkStallWatchdog() {
-        val started = firstInputAtNs.get()
-        if (started == 0L || firstOutputRendered.get()) return
-        val elapsedMs = (System.nanoTime() - started) / 1_000_000L
-        if (elapsedMs >= 500L) {
-            stepDownDecoderAndRequestIdr()
+            codec.releaseOutputBuffer(next.index, vsyncNs)
         }
     }
 
     private fun stepDownDecoderAndRequestIdr() {
-        if (ladderIdx + 1 < ladder.size) {
-            ladderIdx += 1
+        handler.removeCallbacks(stallWatchdogRunnable)
+        while (running.get()) {
+            if (ladderIdx + 1 < ladder.size) {
+                ladderIdx += 1
+                lastStepRetries = 0
+            } else {
+                if (lastStepRetries >= MAX_LAST_STEP_RETRIES) {
+                    return
+                }
+                lastStepRetries += 1
+            }
+            pendingFrames.clear()
+            availableInputIndices.clear()
+            pendingOutputBuffers.clear()
+            waitingForKeyframe.set(true)
+            waitingSinceMs.set(System.nanoTime() / 1_000_000L)
+            if (runCatching { startCodecAtCurrentStep() }.isSuccess) {
+                onRequestIdr()
+                return
+            }
         }
-        availableInputIndices.clear()
-        pendingOutputBuffers.clear()
-        runCatching { startCodecAtCurrentStep() }
-        onRequestIdr()
     }
 
     private fun releaseCodecOnly() {
@@ -231,10 +317,19 @@ class LowLatencyVideoDecoder(
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         handler.post {
-            runCatching { Choreographer.getInstance().removeFrameCallback(vsyncCallback) }
+            handler.removeCallbacks(stallWatchdogRunnable)
+            if (choreographerActive) {
+                choreographerActive = false
+                runCatching { Choreographer.getInstance().removeFrameCallback(vsyncCallback) }
+            }
             releaseCodecOnly()
             codecThread.quitSafely()
         }
         runCatching { codecThread.join(1000) }
+    }
+
+    companion object {
+        private const val STALL_TIMEOUT_MS = 500L
+        private const val MAX_LAST_STEP_RETRIES = 1
     }
 }

@@ -2,10 +2,10 @@ package com.warpstation.app.ui.library
 
 import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -24,10 +24,13 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -36,6 +39,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
@@ -62,10 +66,11 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.warpstation.app.data.AppLanguage
+import com.warpstation.app.R
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.data.PairedHostRecord
 import com.warpstation.app.ui.components.WarpIcons
+import com.warpstation.app.ui.i18n.warpString
 import com.warpstation.app.ui.theme.WarpColors
 import com.warpstation.app.ui.theme.cardFocusBorder
 import com.warpstation.app.ui.theme.orbitalFocusScale
@@ -81,12 +86,24 @@ private fun steamBigPictureEntry() = GameEntry(
     compatibility = GameCompatibilityBadge.ZeroDriverXInputReady,
 )
 
-private fun desktopEntry(isVi: Boolean) = GameEntry(
+private fun desktopEntry(desktopLabel: String) = GameEntry(
     gameId = "desktop",
-    name = if (isVi) "Màn hình Windows" else "Windows Desktop",
+    name = desktopLabel,
     longAppId = 0L,
     compatibility = GameCompatibilityBadge.ZeroDriverXInputReady,
 )
+
+internal fun builtInEntryById(gameId: String, desktopLabel: String): GameEntry? =
+    when (gameId) {
+        "steam_big_picture" -> steamBigPictureEntry()
+        "desktop" -> desktopEntry(desktopLabel)
+        else -> null
+    }
+
+private fun mergeBuiltInEntries(games: List<GameEntry>, desktopLabel: String): List<GameEntry> {
+    val base = games.filterNot { it.gameId == "steam_big_picture" || it.gameId == "desktop" }
+    return (base + steamBigPictureEntry() + desktopEntry(desktopLabel)).distinctBy { it.gameId }
+}
 
 /**
  * Steam Console Home: Full-Bleed Hero Banner + Clean PLAY CTA + Horizontal Jump-Back-In Shelf.
@@ -107,22 +124,20 @@ fun ConsoleHomeScreen(
     onInspectGame: (GameEntry) -> Unit,
     onLaunchGame: (GameEntry) -> Unit,
 ) {
-    val isVi = settings.language == AppLanguage.VI
     if (activeHost == null) {
         EmptyStationPrompt(
-            isVi = isVi,
             onOpenDock = onOpenDock,
             onOpenQr = onOpenQr,
         )
         return
     }
 
-    val shelfGames = remember(games, isVi) {
-        val base = games.filterNot { it.gameId == "steam_big_picture" || it.gameId == "desktop" }
-        (base + steamBigPictureEntry() + desktopEntry(isVi)).distinctBy { it.gameId }
+    val desktopLabel = warpString(R.string.desktop_name)
+    val shelfGames = remember(games, desktopLabel) {
+        mergeBuiltInEntries(games, desktopLabel)
     }
     var focusedIndex by remember(shelfGames.size) { mutableIntStateOf(0) }
-    val featuredGame = shelfGames.getOrElse(focusedIndex) { desktopEntry(isVi) }
+    val featuredGame = shelfGames.getOrElse(focusedIndex) { desktopEntry(desktopLabel) }
 
     val heroBmp = rememberAsyncArtwork("hero_${featuredGame.gameId}_${heroBytes[featuredGame.gameId]?.size}", heroBytes[featuredGame.gameId])
     val logoBmp = rememberAsyncArtwork("logo_${featuredGame.gameId}_${logoBytes[featuredGame.gameId]?.size}", logoBytes[featuredGame.gameId])
@@ -132,7 +147,6 @@ fun ConsoleHomeScreen(
             .fillMaxSize()
             .verticalScroll(rememberScrollState()),
     ) {
-        // Full-bleed Steam Console Hero Banner
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -167,7 +181,6 @@ fun ConsoleHomeScreen(
                     ),
             )
 
-            // Bottom-left Game Logo / Title + Big Steam Blue PLAY Button
             Column(
                 modifier = Modifier
                     .align(Alignment.BottomStart)
@@ -202,7 +215,7 @@ fun ConsoleHomeScreen(
                         onClick = { onLaunchGame(featuredGame) },
                         colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(48.dp),
                     ) {
                         Icon(
                             WarpIcons.Play,
@@ -212,7 +225,7 @@ fun ConsoleHomeScreen(
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = if (isVi) "CHƠI NGAY" else "PLAY NOW",
+                            text = warpString(R.string.home_play_now),
                             color = WarpColors.Background,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
@@ -223,16 +236,16 @@ fun ConsoleHomeScreen(
                     OutlinedButton(
                         onClick = { onInspectGame(featuredGame) },
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(48.dp),
                     ) {
                         Icon(WarpIcons.Info, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
-                        Text(if (isVi) "Chi tiết" else "Details", fontSize = 13.sp, maxLines = 1, softWrap = false)
+                        Text(warpString(R.string.home_details), fontSize = 13.sp, maxLines = 1, softWrap = false)
                     }
                     OutlinedButton(
                         onClick = onOpenTune,
                         shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier.height(44.dp),
+                        modifier = Modifier.height(48.dp),
                     ) {
                         Icon(WarpIcons.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(6.dp))
@@ -242,7 +255,6 @@ fun ConsoleHomeScreen(
             }
         }
 
-        // Clean Horizontal Shelf ("Recent Games")
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -251,13 +263,13 @@ fun ConsoleHomeScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = if (isVi) "Chơi gần đây" else "Recent Games",
+                text = warpString(R.string.home_recent_games),
                 color = WarpColors.TextPrimary,
                 fontSize = 15.sp,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = if (isVi) "${shelfGames.size} game" else "${shelfGames.size} games",
+                text = warpString(R.string.home_game_count, shelfGames.size),
                 color = WarpColors.TextMuted,
                 fontSize = 12.sp,
             )
@@ -293,40 +305,41 @@ fun ConsoleHomeScreen(
 }
 
 /**
- * Clean 2:3 Poster Library Grid with minimal search + controller filter.
+ * Clean 2:3 Poster Library Grid with clearable search, controller filter, and empty states.
  */
 @Composable
 fun LibraryScreen(
     activeHost: PairedHostRecord?,
     games: List<GameEntry>,
     artworkBytes: Map<String, ByteArray>,
-    language: AppLanguage,
+    gridState: LazyGridState = rememberLazyGridState(),
+    searchQuery: String = "",
+    onSearchQueryChange: (String) -> Unit = {},
+    onlyController: Boolean = false,
+    onOnlyControllerChange: (Boolean) -> Unit = {},
+    onSearchFocusChange: (Boolean) -> Unit = {},
     onOpenDock: () -> Unit,
     onOpenQr: () -> Unit,
     onRefreshLibrary: () -> Unit,
     onInspectGame: (GameEntry) -> Unit,
     onLaunchGame: (GameEntry) -> Unit,
 ) {
-    val isVi = language == AppLanguage.VI
     if (activeHost == null) {
         EmptyStationPrompt(
-            isVi = isVi,
             onOpenDock = onOpenDock,
             onOpenQr = onOpenQr,
         )
         return
     }
 
-    var searchQuery by remember { mutableStateOf("") }
-    var onlyController by remember { mutableStateOf(false) }
-
-    val allGames = remember(games, isVi) {
-        val base = games.filterNot { it.gameId == "steam_big_picture" || it.gameId == "desktop" }
-        (base + steamBigPictureEntry() + desktopEntry(isVi)).distinctBy { it.gameId }
+    val desktopLabel = warpString(R.string.desktop_name)
+    val allGames = remember(games, desktopLabel) {
+        mergeBuiltInEntries(games, desktopLabel)
     }
     val filtered = remember(allGames, searchQuery, onlyController) {
+        val q = searchQuery.trim()
         allGames.filter { game ->
-            val matchesQuery = searchQuery.isBlank() || game.name.contains(searchQuery.trim(), ignoreCase = true)
+            val matchesQuery = q.isEmpty() || game.name.contains(q, ignoreCase = true)
             val matchesCtrl = !onlyController || game.compatibility == GameCompatibilityBadge.ZeroDriverXInputReady
             matchesQuery && matchesCtrl
         }
@@ -339,19 +352,34 @@ fun LibraryScreen(
     ) {
         OutlinedTextField(
             value = searchQuery,
-            onValueChange = { searchQuery = it },
+            onValueChange = onSearchQueryChange,
             placeholder = {
                 Text(
-                    if (isVi) "Tìm tên game..." else "Search games...",
+                    warpString(R.string.library_search_hint),
                     fontSize = 13.sp,
                     maxLines = 1,
                     softWrap = false,
                 )
             },
             leadingIcon = { Icon(WarpIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp)) },
+            trailingIcon = if (searchQuery.isNotEmpty()) {
+                {
+                    IconButton(onClick = { onSearchQueryChange("") }) {
+                        Icon(
+                            WarpIcons.Close,
+                            contentDescription = warpString(R.string.cd_clear_search),
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            } else {
+                null
+            },
             singleLine = true,
             shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .onFocusChanged { onSearchFocusChange(it.isFocused) },
         )
         Spacer(Modifier.height(8.dp))
         Row(
@@ -361,47 +389,69 @@ fun LibraryScreen(
         ) {
             FilterChip(
                 selected = !onlyController,
-                onClick = { onlyController = false },
-                label = { Text(if (isVi) "Tất cả" else "All", fontSize = 12.sp, maxLines = 1) },
+                onClick = { onOnlyControllerChange(false) },
+                label = { Text(warpString(R.string.library_filter_all), fontSize = 12.sp, maxLines = 1) },
             )
             FilterChip(
                 selected = onlyController,
-                onClick = { onlyController = !onlyController },
-                label = { Text(if (isVi) "Tay cầm" else "Controller", fontSize = 12.sp, maxLines = 1) },
+                onClick = { onOnlyControllerChange(!onlyController) },
+                label = { Text(warpString(R.string.library_filter_controller), fontSize = 12.sp, maxLines = 1) },
             )
             Spacer(Modifier.weight(1f))
-            OutlinedButton(
+            IconButton(
                 onClick = onRefreshLibrary,
-                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier.size(48.dp),
             ) {
-                Icon(WarpIcons.Refresh, contentDescription = "Refresh", modifier = Modifier.size(18.dp))
+                Icon(WarpIcons.Refresh, contentDescription = warpString(R.string.cd_refresh), modifier = Modifier.size(20.dp))
             }
         }
 
-        Spacer(Modifier.height(12.dp))
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(minSize = 132.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(14.dp),
-            modifier = Modifier
-                .fillMaxSize()
-                .focusGroup(),
-        ) {
-            items(filtered, key = { it.gameId }) { game ->
-                SteamPosterCard(
-                    game = game,
-                    posterBytes = artworkBytes[game.gameId],
-                    isFocusedExternally = false,
-                    modifier = Modifier.fillMaxWidth(),
-                    onFocused = {},
-                    onClick = { onLaunchGame(game) },
-                    onInspect = { onInspectGame(game) },
+        Spacer(Modifier.height(10.dp))
+        if (filtered.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = if (searchQuery.isNotBlank()) {
+                        warpString(R.string.library_empty_search)
+                    } else {
+                        warpString(R.string.library_empty_filter)
+                    },
+                    color = WarpColors.TextMuted,
+                    fontSize = 14.sp,
+                    textAlign = TextAlign.Center,
                 )
+            }
+        } else {
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = 132.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .focusGroup(),
+            ) {
+                items(filtered, key = { it.gameId }) { game ->
+                    SteamPosterCard(
+                        game = game,
+                        posterBytes = artworkBytes[game.gameId],
+                        isFocusedExternally = false,
+                        modifier = Modifier.fillMaxWidth(),
+                        onFocused = {},
+                        onClick = { onLaunchGame(game) },
+                        onInspect = { onInspectGame(game) },
+                    )
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun SteamPosterCard(
     game: GameEntry,
@@ -431,7 +481,10 @@ private fun SteamPosterCard(
                     false
                 }
             }
-            .warpTactileClick(strongHaptic = activeFocus, onClick = onClick),
+            .combinedClickable(
+                onClick = onClick,
+                onLongClick = onInspect,
+            ),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = WarpColors.SurfaceVariant),
         border = cardFocusBorder(activeFocus),
@@ -474,7 +527,31 @@ private fun SteamPosterCard(
                 }
             }
 
-            // Subtle bottom title strip only when focused or when no art exists
+            // Subtle touch info badge in top-right (48dp tap target wrapping compact visual chip)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .size(48.dp)
+                    .warpTactileClick(onClick = onInspect),
+                contentAlignment = Alignment.TopEnd,
+            ) {
+                Box(
+                    modifier = Modifier
+                        .padding(6.dp)
+                        .size(24.dp)
+                        .clip(CircleShape)
+                        .background(WarpColors.Background.copy(alpha = 0.72f)),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = WarpIcons.Info,
+                        contentDescription = warpString(R.string.cd_info),
+                        tint = WarpColors.TextPrimary,
+                        modifier = Modifier.size(14.dp),
+                    )
+                }
+            }
+
             if (bmp != null && activeFocus) {
                 Box(
                     modifier = Modifier
@@ -504,7 +581,6 @@ private fun SteamPosterCard(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyStationPrompt(
-    isVi: Boolean,
     onOpenDock: () -> Unit,
     onOpenQr: () -> Unit,
 ) {
@@ -524,7 +600,7 @@ private fun EmptyStationPrompt(
         )
         Spacer(Modifier.height(14.dp))
         Text(
-            text = if (isVi) "Kết nối với WarpStation PC" else "Link Your Gaming PC",
+            text = warpString(R.string.empty_link_title),
             color = WarpColors.TextPrimary,
             fontSize = 22.sp,
             fontWeight = FontWeight.Bold,
@@ -532,11 +608,7 @@ private fun EmptyStationPrompt(
         )
         Spacer(Modifier.height(6.dp))
         Text(
-            text = if (isVi) {
-                "Mở WarpStation trên PC, đưa camera vào mã QR để vào ngay kho game."
-            } else {
-                "Open WarpStation on your PC and scan its QR code to jump straight in."
-            },
+            text = warpString(R.string.empty_link_desc),
             color = WarpColors.TextMuted,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
@@ -550,12 +622,12 @@ private fun EmptyStationPrompt(
                 onClick = onOpenQr,
                 colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.height(46.dp),
+                modifier = Modifier.height(48.dp),
             ) {
                 Icon(WarpIcons.QrScan, contentDescription = null, tint = WarpColors.Background, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
-                    text = if (isVi) "Quét mã QR" else "Scan PC QR",
+                    text = warpString(R.string.empty_scan_qr),
                     color = WarpColors.Background,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -565,9 +637,9 @@ private fun EmptyStationPrompt(
             OutlinedButton(
                 onClick = onOpenDock,
                 shape = RoundedCornerShape(10.dp),
-                modifier = Modifier.height(46.dp),
+                modifier = Modifier.height(48.dp),
             ) {
-                Text(if (isVi) "PC đã lưu" else "Saved PCs", maxLines = 1, softWrap = false)
+                Text(warpString(R.string.empty_saved_pcs), maxLines = 1, softWrap = false)
             }
         }
     }

@@ -9,13 +9,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -34,8 +38,9 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.warpstation.app.data.AppLanguage
+import com.warpstation.app.R
 import com.warpstation.app.data.ClientSettings
+import com.warpstation.app.ui.i18n.warpString
 import com.warpstation.app.ui.theme.OrbitalPill
 import com.warpstation.app.ui.theme.WarpColors
 import com.warpstation.app.ui.theme.rememberAsyncArtwork
@@ -53,7 +58,6 @@ fun GameDetailSheet(
     onOpenTune: () -> Unit,
     onDismiss: () -> Unit,
 ) {
-    val isVi = settings.language == AppLanguage.VI
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val heroBmp = rememberAsyncArtwork("detail_hero_${game.gameId}_${heroBytes?.size}", heroBytes)
     val logoBmp = rememberAsyncArtwork("detail_logo_${game.gameId}_${logoBytes?.size}", logoBytes)
@@ -66,6 +70,9 @@ fun GameDetailSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .displayCutoutPadding()
+                .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 26.dp),
         ) {
@@ -127,11 +134,11 @@ fun GameDetailSheet(
 
             val (badgeLabel, badgeColor) = when (game.compatibility) {
                 GameCompatibilityBadge.ZeroDriverXInputReady ->
-                    (if (isVi) "Tay cầm" else "Controller") to WarpColors.Success
+                    warpString(R.string.compat_controller) to WarpColors.Success
                 GameCompatibilityBadge.KbMouseOrDirectInput ->
-                    (if (isVi) "Chuột & Phím" else "KB & Mouse") to WarpColors.Secondary
+                    warpString(R.string.compat_kb_mouse) to WarpColors.Secondary
                 GameCompatibilityBadge.AntiCheatOrUwpWarning ->
-                    (if (isVi) "Lưu ý" else "Notice") to WarpColors.Warning
+                    warpString(R.string.compat_notice) to WarpColors.Warning
             }
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -139,6 +146,15 @@ fun GameDetailSheet(
             ) {
                 OrbitalPill(badgeLabel, badgeColor)
                 OrbitalPill("${settings.fpsTier} FPS", WarpColors.Secondary)
+            }
+
+            if (game.compatibility == GameCompatibilityBadge.AntiCheatOrUwpWarning) {
+                Spacer(Modifier.height(10.dp))
+                Text(
+                    text = warpString(R.string.compat_notice_desc),
+                    color = WarpColors.TextMuted,
+                    fontSize = 12.sp,
+                )
             }
 
             Spacer(Modifier.height(18.dp))
@@ -160,7 +176,7 @@ fun GameDetailSheet(
                     Icon(WarpIcons.Play, contentDescription = null, tint = WarpColors.Background, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
-                        text = if (isVi) "CHƠI NGAY" else "PLAY NOW",
+                        text = warpString(R.string.home_play_now),
                         color = WarpColors.Background,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
@@ -174,7 +190,7 @@ fun GameDetailSheet(
                 ) {
                     Icon(WarpIcons.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isVi) "Chất lượng" else "Quality", maxLines = 1, softWrap = false)
+                    Text(warpString(R.string.btn_quality), maxLines = 1, softWrap = false)
                 }
             }
         }

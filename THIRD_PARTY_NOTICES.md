@@ -4,16 +4,17 @@ WarpStation is an original clean-room implementation licensed under the [MIT Lic
 
 ## Fonts & Visual Assets
 
-- **Be Vietnam Pro** (`assets/fonts/BeVietnamPro-Medium.ttf`) — SIL Open Font License 1.1 (`OFL-1.1`), used for bilingual Vietnamese/English UI and procedural Steam Grid artwork generation.
-- **WARP-BOY // ORBITAL CONSOLE Icons** (`assets/icons/`) — Original vector & PNG/ICO icons created for WarpStation (MIT License).
+- **Be Vietnam Pro** (`assets/fonts/BeVietnamPro-Medium.ttf`) — SIL Open Font License 1.1 (`assets/fonts/OFL.txt`), used for bilingual Vietnamese/English UI and procedural Steam Grid artwork generation.
+- **WarpStation Icons** (`assets/icons/`) — Original vector & PNG/ICO icons created for WarpStation (MIT License).
 
 ## Windows Host (`host-rust/`)
 
 - **libopus (`opus-static-sys`)** — BSD-3-Clause (Xiph.Org Foundation / Opus contributors).
-- **rustls / rustls-pemfile / rcgen / ring / webpki-roots** — Apache-2.0 / MIT / ISC / MPL-2.0 (`webpki-roots`).
+- **rustls / rustls-pemfile / rcgen / ring** — Apache-2.0 / MIT / ISC.
 - **chacha20poly1305 / hmac / sha2 / rand_core** — MIT OR Apache-2.0 (RustCrypto).
 - **reed-solomon-erasure** — MIT.
-- **eframe / egui / image / ico / ab_glyph / qrcode / tray-icon / rfd / clap / clap_derive / serde / serde_json / toml / notify / pelite / thiserror / ureq / zip / winresource** — MIT / Apache-2.0.
+- **gpui / gpui_platform** (`0.3.0`) — Apache-2.0 (Zed Industries).
+- **image / ico / ab_glyph / qrcode / tray-icon / rfd / clap (derive) / serde / serde_json / toml / notify / pelite / thiserror / ureq / zip / crc32fast / winresource** — MIT / Apache-2.0.
 - **windows / windows-core / windows-sys** — MIT OR Apache-2.0 (Microsoft).
 
 ## Android Client (`client-android/`)

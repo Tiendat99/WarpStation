@@ -154,16 +154,15 @@ pub fn build_aead_nonce(direction: PacketDirection, packet_seq: u64) -> [u8; AEA
     nonce
 }
 
-/// Encrypts `plaintext` with ChaCha20-Poly1305 using the 16-byte `UdpHeader` as AAD.
-pub fn seal_udp_packet(
-    key: &[u8; AEAD_KEY_LEN],
+/// Encrypts `plaintext` with a reusable `ChaCha20Poly1305` cipher using the 16-byte `UdpHeader` as AAD.
+pub fn seal_with_cipher(
+    cipher: &ChaCha20Poly1305,
     direction: PacketDirection,
     header: &UdpHeader,
     plaintext: &[u8],
 ) -> Result<Vec<u8>, ProtoError> {
     let hdr_bytes = header.to_bytes();
     let nonce_bytes = build_aead_nonce(direction, header.packet_seq);
-    let cipher = ChaCha20Poly1305::new(key.into());
     let nonce = Nonce::from_slice(&nonce_bytes);
     let ciphertext = cipher
         .encrypt(
@@ -181,9 +180,20 @@ pub fn seal_udp_packet(
     Ok(out)
 }
 
-/// Decrypts and authenticates a full WarpStation UDP datagram.
-pub fn open_udp_packet(
+/// Encrypts `plaintext` with ChaCha20-Poly1305 using the 16-byte `UdpHeader` as AAD.
+pub fn seal_udp_packet(
     key: &[u8; AEAD_KEY_LEN],
+    direction: PacketDirection,
+    header: &UdpHeader,
+    plaintext: &[u8],
+) -> Result<Vec<u8>, ProtoError> {
+    let cipher = ChaCha20Poly1305::new(key.into());
+    seal_with_cipher(&cipher, direction, header, plaintext)
+}
+
+/// Decrypts and authenticates a full WarpStation UDP datagram using a reusable `ChaCha20Poly1305` cipher.
+pub fn open_with_cipher(
+    cipher: &ChaCha20Poly1305,
     direction: PacketDirection,
     datagram: &[u8],
 ) -> Result<(UdpHeader, Vec<u8>), ProtoError> {
@@ -195,7 +205,6 @@ pub fn open_udp_packet(
     }
     let header = UdpHeader::from_bytes(&datagram[..UDP_HEADER_LEN])?;
     let nonce_bytes = build_aead_nonce(direction, header.packet_seq);
-    let cipher = ChaCha20Poly1305::new(key.into());
     let nonce = Nonce::from_slice(&nonce_bytes);
     let plaintext = cipher
         .decrypt(
@@ -208,6 +217,16 @@ pub fn open_udp_packet(
         .map_err(|_| ProtoError::AeadFailed)?;
 
     Ok((header, plaintext))
+}
+
+/// Decrypts and authenticates a full WarpStation UDP datagram.
+pub fn open_udp_packet(
+    key: &[u8; AEAD_KEY_LEN],
+    direction: PacketDirection,
+    datagram: &[u8],
+) -> Result<(UdpHeader, Vec<u8>), ProtoError> {
+    let cipher = ChaCha20Poly1305::new(key.into());
+    open_with_cipher(&cipher, direction, datagram)
 }
 
 /// 64-packet sliding-window anti-replay filter for AEAD UDP sequence numbers.
@@ -285,11 +304,19 @@ impl VideoShardHeader {
                 bytes.len()
             )));
         }
+        let data_shards = u16::from_be_bytes([bytes[6], bytes[7]]);
+        let parity_shards = u16::from_be_bytes([bytes[8], bytes[9]]);
+        let total_shards = usize::from(data_shards) + usize::from(parity_shards);
+        if total_shards > 255 {
+            return Err(ProtoError::Fec(format!(
+                "total shards ({total_shards}) exceeds GF(2^8) limit 255"
+            )));
+        }
         Ok(Self {
             frame_id: u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]),
             shard_index: u16::from_be_bytes([bytes[4], bytes[5]]),
-            data_shards: u16::from_be_bytes([bytes[6], bytes[7]]),
-            parity_shards: u16::from_be_bytes([bytes[8], bytes[9]]),
+            data_shards,
+            parity_shards,
             shard_payload_len: u16::from_be_bytes([bytes[10], bytes[11]]),
             frame_byte_len: u32::from_be_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]),
             capture_timestamp_us: u64::from_be_bytes([
@@ -343,8 +370,10 @@ pub fn compute_parity_shards(data_shards: usize, fec_percent: u16) -> usize {
     if data_shards == 0 {
         return 0;
     }
-    let raw = (data_shards * fec_percent as usize).div_ceil(100);
-    let max_parity = 255usize.saturating_sub(data_shards);
+    let raw = data_shards
+        .saturating_mul(fec_percent as usize)
+        .div_ceil(100);
+    let max_parity = 255usize.saturating_sub(data_shards).max(1);
     raw.max(1).min(max_parity)
 }
 
@@ -444,6 +473,7 @@ struct FrameAssemblyState {
 pub struct VideoFrameReassembler {
     in_flight: BTreeMap<u32, FrameAssemblyState>,
     max_in_flight_frames: usize,
+    last_frame_id: Option<u32>,
 }
 
 impl VideoFrameReassembler {
@@ -453,6 +483,7 @@ impl VideoFrameReassembler {
         Self {
             in_flight: BTreeMap::new(),
             max_in_flight_frames: max_in_flight_frames.max(2),
+            last_frame_id: None,
         }
     }
 
@@ -466,14 +497,31 @@ impl VideoFrameReassembler {
         let parity_shards = h.parity_shards as usize;
         let total_shards = data_shards + parity_shards;
         let shard_idx = h.shard_index as usize;
-        if data_shards == 0 || parity_shards == 0 || shard_idx >= total_shards {
+        if data_shards == 0 || parity_shards == 0 || total_shards > 255 || shard_idx >= total_shards
+        {
             return Err(ProtoError::Fec("invalid shard geometry".into()));
         }
+
+        let ref_id = match self.last_frame_id {
+            Some(prev) if (h.frame_id.wrapping_sub(prev) as i32) > 0 => {
+                self.last_frame_id = Some(h.frame_id);
+                h.frame_id
+            }
+            Some(prev) => prev,
+            None => {
+                self.last_frame_id = Some(h.frame_id);
+                h.frame_id
+            }
+        };
 
         while self.in_flight.len() >= self.max_in_flight_frames
             && !self.in_flight.contains_key(&h.frame_id)
         {
-            if let Some(&oldest_id) = self.in_flight.keys().next() {
+            if let Some(&oldest_id) = self
+                .in_flight
+                .keys()
+                .min_by_key(|&&id| id.wrapping_sub(ref_id) as i32)
+            {
                 self.in_flight.remove(&oldest_id);
             } else {
                 break;
@@ -574,6 +622,12 @@ impl AudioFramePacket {
         let prev_slice = self.prev_opus.as_deref().unwrap_or(&[]);
         let prev_len = u16::try_from(prev_slice.len())
             .map_err(|_| ProtoError::InvalidArgument("previous Opus frame exceeds u16".into()))?;
+        if self.sample_rate_hz == 0 || self.sample_rate_hz % 100 != 0 {
+            return Err(ProtoError::InvalidArgument(format!(
+                "invalid sample rate: {}",
+                self.sample_rate_hz
+            )));
+        }
         let sr_div100 = u16::try_from(self.sample_rate_hz / 100)
             .map_err(|_| ProtoError::InvalidArgument("invalid sample rate".into()))?;
 
@@ -605,6 +659,11 @@ impl AudioFramePacket {
         let inband_fec_enabled = bytes[12] != 0;
         let channels = bytes[13];
         let sample_rate_hz = u32::from(u16::from_be_bytes([bytes[14], bytes[15]])) * 100;
+        if channels == 0 || sample_rate_hz == 0 {
+            return Err(ProtoError::InvalidPacketHeader(format!(
+                "invalid audio parameters: channels={channels}, sample_rate_hz={sample_rate_hz}"
+            )));
+        }
 
         let expected = 16 + cur_len + prev_len;
         if bytes.len() != expected {
@@ -681,15 +740,16 @@ impl AudioRedundancyReceiver {
         let mut out = Vec::with_capacity(2);
 
         if let Some(last) = self.last_emitted_seq {
-            if pkt.frame_seq <= last {
+            let diff = pkt.frame_seq.wrapping_sub(last) as i32;
+            if diff <= 0 {
                 return out;
             }
-            let gap = pkt.frame_seq - last;
+            let gap = diff as u32;
             if gap == 2
                 && let Some(prev_bytes) = pkt.prev_opus
             {
                 out.push(EmittedAudioFrame {
-                    frame_seq: pkt.frame_seq - 1,
+                    frame_seq: pkt.frame_seq.wrapping_sub(1),
                     opus_bytes: prev_bytes,
                     recovered_via_piggyback: true,
                     missing_prior_for_inband_fec: false,
@@ -697,7 +757,7 @@ impl AudioRedundancyReceiver {
             } else if gap > 1 {
                 if let Some(prev_bytes) = pkt.prev_opus {
                     out.push(EmittedAudioFrame {
-                        frame_seq: pkt.frame_seq - 1,
+                        frame_seq: pkt.frame_seq.wrapping_sub(1),
                         opus_bytes: prev_bytes,
                         recovered_via_piggyback: true,
                         missing_prior_for_inband_fec: pkt.inband_fec_enabled,
@@ -743,7 +803,10 @@ pub struct PointerUpdate {
 impl PointerUpdate {
     /// Serializes the pointer update into compact big-endian binary format.
     pub fn encode(&self) -> Result<Vec<u8>, ProtoError> {
-        let expected_pixels = usize::from(self.width) * usize::from(self.height) * 4;
+        let expected_pixels = usize::from(self.width)
+            .checked_mul(usize::from(self.height))
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| ProtoError::InvalidArgument("pointer dimensions overflow".into()))?;
         if !self.bgra_pixels.is_empty() && self.bgra_pixels.len() != expected_pixels {
             return Err(ProtoError::InvalidArgument(format!(
                 "pointer pixel buffer mismatch: expected {expected_pixels}, got {}",
@@ -780,9 +843,11 @@ impl PointerUpdate {
         let width = u16::from_be_bytes([bytes[17], bytes[18]]);
         let height = u16::from_be_bytes([bytes[19], bytes[20]]);
         let bgra_pixels = bytes[21..].to_vec();
-        if !bgra_pixels.is_empty()
-            && bgra_pixels.len() != usize::from(width) * usize::from(height) * 4
-        {
+        let expected_pixels = usize::from(width)
+            .checked_mul(usize::from(height))
+            .and_then(|v| v.checked_mul(4))
+            .ok_or_else(|| ProtoError::InvalidPacketHeader("pointer dimensions overflow".into()))?;
+        if !bgra_pixels.is_empty() && bgra_pixels.len() != expected_pixels {
             return Err(ProtoError::InvalidPacketHeader(
                 "pointer pixel payload length mismatch".into(),
             ));

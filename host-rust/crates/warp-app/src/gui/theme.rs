@@ -133,9 +133,10 @@ pub fn generate_qr_render_image(uri: &str) -> Option<Arc<RenderImage>> {
                 for dy in 0..scale {
                     for dx in 0..scale {
                         let idx = ((start_y + dy) * px_size as usize + (start_x + dx)) * 4;
-                        bgra[idx] = 7;
+                        // GPUI RenderImage expects BGRA byte order (`#07090F` -> [0x0F, 0x09, 0x07, 0xFF]).
+                        bgra[idx] = 15;
                         bgra[idx + 1] = 9;
-                        bgra[idx + 2] = 15;
+                        bgra[idx + 2] = 7;
                         bgra[idx + 3] = 255;
                     }
                 }
@@ -301,16 +302,16 @@ pub const fn ui_strings(lang: UiLanguage) -> UiStrings {
             add_manual_game: "+ Thêm game",
             manual_game_title: "Thêm game thủ công",
             manual_name_placeholder: "Tên game...",
-            manual_target_placeholder: "Đường dẫn .exe / .lnk hoặc URI (vd: epic://...)",
+            manual_target_placeholder: "Đường dẫn .exe / .lnk hoặc liên kết mở game (vd: epic://...)",
             manual_args_placeholder: "Tham số (tuỳ chọn, vd: -fullscreen)",
             manual_pick_file: "Chọn .exe / .lnk",
             manual_save: "Lưu game",
             manual_remove: "Xoá game này",
             doctor_checking: "Đang kiểm tra phần cứng...",
-            rescan_sync: "Quét lại",
+            rescan_sync: "Đồng bộ Steam",
             game_folders_title: "Thư mục chứa game",
             steam_list_title: "Trạng thái đồng bộ Steam",
-            steam_list_empty: "Kho game của bạn đã sẵn sàng.",
+            steam_list_empty: "Chưa có thay đổi nào cần đồng bộ sang Steam.",
             backups_title: "Bản sao lưu",
             refresh_backups: "Làm mới",
             restore_backup: "Khôi phục",
@@ -396,16 +397,16 @@ pub const fn ui_strings(lang: UiLanguage) -> UiStrings {
             add_manual_game: "+ Add Game",
             manual_game_title: "Add Game Manually",
             manual_name_placeholder: "Game title...",
-            manual_target_placeholder: ".exe / .lnk path or URI (e.g. epic://...)",
+            manual_target_placeholder: ".exe / .lnk path or launch link (e.g. epic://...)",
             manual_args_placeholder: "Arguments (optional, e.g. -fullscreen)",
             manual_pick_file: "Browse .exe / .lnk",
             manual_save: "Save Game",
             manual_remove: "Remove Game",
             doctor_checking: "Checking hardware...",
-            rescan_sync: "Rescan",
+            rescan_sync: "Sync to Steam",
             game_folders_title: "Game Folders",
             steam_list_title: "Steam Library Status",
-            steam_list_empty: "Your library is ready to play.",
+            steam_list_empty: "No pending changes to sync to Steam.",
             backups_title: "Backups",
             refresh_backups: "Refresh",
             restore_backup: "Restore",

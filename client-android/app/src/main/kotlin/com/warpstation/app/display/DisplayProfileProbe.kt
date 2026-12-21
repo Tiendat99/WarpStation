@@ -20,7 +20,7 @@ import kotlin.math.roundToInt
 
 /**
  * Probes real `Display.getSupportedModes()`, `HdrCapabilities`, and `DisplayCutout` safe insets
- * to construct `ClientDisplayProfile`, and locks SoC/Wi-Fi/refresh rate (`PLAN.md §5.2 & §8.6`).
+ * to construct `ClientDisplayProfile`, and locks SoC/Wi-Fi/refresh rate (`docs/PLAN.md §5.2 & §8.6`).
  */
 object DisplayProfileProbe {
     @Suppress("DEPRECATION")
@@ -52,6 +52,12 @@ object DisplayProfileProbe {
         val hdrCaps = readHdrCapabilities(display)
         val safeInsets = readCutoutInsets(activity)
 
+        val orientation = if (nativeWidth < nativeHeight) {
+            DisplayOrientation.Portrait
+        } else {
+            DisplayOrientation.Landscape
+        }
+
         return ClientDisplayProfile(
             clientUuid = clientUuid,
             nativeWidth = nativeWidth,
@@ -60,7 +66,7 @@ object DisplayProfileProbe {
             supportedRefreshRates = refreshRates,
             preferredFps = preferredFps,
             hdrCapabilities = hdrCaps,
-            orientation = DisplayOrientation.Landscape,
+            orientation = orientation,
             safeInsets = safeInsets,
         )
     }
@@ -105,12 +111,15 @@ object DisplayProfileProbe {
     fun lockRefreshRate(activity: Activity, surface: Surface?, targetFps: Int) {
         val display = currentDisplay(activity)
         val modes = display?.supportedModes?.toList().orEmpty()
+        val maxArea = modes.maxOfOrNull { it.physicalWidth.toLong() * it.physicalHeight.toLong() } ?: 0L
         val bestMode = modes.minByOrNull { mode ->
-            val areaPenalty = if (mode.physicalWidth >= (modes.maxOfOrNull { it.physicalWidth } ?: 0)) 0f else 1000f
+            val area = mode.physicalWidth.toLong() * mode.physicalHeight.toLong()
+            val areaPenalty = if (area >= maxArea) 0f else 1000f
             abs(mode.refreshRate - targetFps.toFloat()) + areaPenalty
         }
         if (bestMode != null) {
             activity.runOnUiThread {
+                if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread
                 val attrs = activity.window.attributes
                 attrs.preferredDisplayModeId = bestMode.modeId
                 activity.window.attributes = attrs
@@ -184,6 +193,10 @@ class StreamPowerAndWifiGuard(private val activity: Activity) {
             runCatching {
                 gm?.setGameState(GameState(false, GameState.MODE_NONE))
             }
+        }
+        val pm = activity.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        if (pm?.isSustainedPerformanceModeSupported == true && !activity.isDestroyed) {
+            runCatching { activity.window.setSustainedPerformanceMode(false) }
         }
     }
 }

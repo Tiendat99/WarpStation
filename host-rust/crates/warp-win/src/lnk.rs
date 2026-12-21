@@ -8,6 +8,7 @@ use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoUninitialize, IPersistFile, STGM_READ,
 };
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::UI::Shell::{IShellLinkW, SLGP_RAWPATH, ShellLink};
 use windows::core::{Interface, PCWSTR};
 
@@ -76,12 +77,14 @@ pub fn resolve_windows_shortcut_lnk(lnk_path: &Path) -> Option<ResolvedShortcut>
         let _ = link.GetDescription(&mut desc_buf);
     }
 
-    let target_str = from_wide_nul(&path_buf);
+    let target_raw = from_wide_nul(&path_buf);
+    let target_str = expand_env_vars(&target_raw);
     if target_str.trim().is_empty() {
         return None;
     }
     let target_path = PathBuf::from(target_str);
-    let working_dir_str = from_wide_nul(&dir_buf);
+    let working_dir_raw = from_wide_nul(&dir_buf);
+    let working_dir_str = expand_env_vars(&working_dir_raw);
     let working_dir = if working_dir_str.trim().is_empty() {
         target_path.parent().map(Path::to_path_buf)
     } else {
@@ -94,4 +97,23 @@ pub fn resolve_windows_shortcut_lnk(lnk_path: &Path) -> Option<ResolvedShortcut>
         arguments: from_wide_nul(&args_buf),
         description: from_wide_nul(&desc_buf),
     })
+}
+
+fn expand_env_vars(input: &str) -> String {
+    if !input.contains('%') {
+        return input.to_string();
+    }
+    let wide = to_wide(input);
+    // SAFETY: First call queries required output buffer length in UTF-16 code units.
+    let needed = unsafe { ExpandEnvironmentStringsW(PCWSTR(wide.as_ptr()), None) };
+    if needed == 0 {
+        return input.to_string();
+    }
+    let mut out = vec![0u16; needed as usize];
+    // SAFETY: `out` is sized to `needed` UTF-16 code units.
+    let written = unsafe { ExpandEnvironmentStringsW(PCWSTR(wide.as_ptr()), Some(&mut out)) };
+    if written == 0 || written as usize > out.len() {
+        return input.to_string();
+    }
+    from_wide_nul(&out)
 }

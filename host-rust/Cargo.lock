@@ -6083,7 +6083,7 @@ dependencies = [
 
 [[package]]
 name = "warp-app"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "crc32fast",
@@ -6113,7 +6113,7 @@ dependencies = [
 
 [[package]]
 name = "warp-proto"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "chacha20poly1305",
  "hmac 0.12.1",
@@ -6128,7 +6128,7 @@ dependencies = [
 
 [[package]]
 name = "warp-steam"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "ab_glyph",
  "crc32fast",
@@ -6136,7 +6136,6 @@ dependencies = [
  "notify",
  "serde",
  "serde_json",
- "sha2 0.10.9",
  "thiserror 2.0.21",
  "ureq",
  "warp-win",
@@ -6144,7 +6143,7 @@ dependencies = [
 
 [[package]]
 name = "warp-stream"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "opus-static-sys",
  "serde",
@@ -6161,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "warp-win"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "ico",
  "pelite",
@@ -6174,7 +6173,7 @@ dependencies = [
 
 [[package]]
 name = "warp-xinput-shim"
-version = "0.4.0"
+version = "1.0.0"
 dependencies = [
  "windows-sys 0.59.0",
 ]

@@ -1,7 +1,8 @@
 //! System Tray icon (`<15 MB` idle footprint) decoupled from UI toolkit for GPUI.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex, Once, OnceLock};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
@@ -10,6 +11,8 @@ use crate::config::UiLanguage;
 
 static TRAY_HANDLERS_INIT: Once = Once::new();
 static GLOBAL_TRAY_WAKE: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+static TRAY_EVENT_RX: OnceLock<Mutex<Receiver<TrayIconEvent>>> = OnceLock::new();
+static MENU_EVENT_RX: OnceLock<Mutex<Receiver<MenuEvent>>> = OnceLock::new();
 
 const TRAY_READY_PNG: &[u8] = include_bytes!("../../../../../assets/icons/tray_ready_64.png");
 const TRAY_STREAMING_PNG: &[u8] =
@@ -104,12 +107,22 @@ impl HostTray {
 
         let shared_wake = GLOBAL_TRAY_WAKE.get_or_init(|| wake_flag).clone();
         TRAY_HANDLERS_INIT.call_once(|| {
+            // `tray-icon`/`muda` suppress built-in receivers once `set_event_handler` is set,
+            // so forward every event into our own channels to drain in `poll_actions()`.
+            let (tray_tx, tray_rx): (Sender<TrayIconEvent>, Receiver<TrayIconEvent>) =
+                mpsc::channel();
+            let (menu_tx, menu_rx): (Sender<MenuEvent>, Receiver<MenuEvent>) = mpsc::channel();
+            let _ = TRAY_EVENT_RX.set(Mutex::new(tray_rx));
+            let _ = MENU_EVENT_RX.set(Mutex::new(menu_rx));
+
             let wake_tray = Arc::clone(&shared_wake);
-            TrayIconEvent::set_event_handler(Some(move |_ev| {
+            TrayIconEvent::set_event_handler(Some(move |ev| {
+                let _ = tray_tx.send(ev);
                 wake_tray.store(true, Ordering::Release);
             }));
             let wake_menu = shared_wake;
-            MenuEvent::set_event_handler(Some(move |_ev| {
+            MenuEvent::set_event_handler(Some(move |ev| {
+                let _ = menu_tx.send(ev);
                 wake_menu.store(true, Ordering::Release);
             }));
         });
@@ -172,28 +185,36 @@ impl HostTray {
     #[must_use]
     pub fn poll_actions(&self) -> Vec<TrayAction> {
         let mut actions = Vec::new();
-        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
-            if let TrayIconEvent::Click {
-                button: MouseButton::Left,
-                ..
-            }
-            | TrayIconEvent::DoubleClick {
-                button: MouseButton::Left,
-                ..
-            } = ev
-            {
-                actions.push(TrayAction::ShowWindow);
+        if let Some(rx) = TRAY_EVENT_RX.get()
+            && let Ok(guard) = rx.lock()
+        {
+            while let Ok(ev) = guard.try_recv() {
+                if let TrayIconEvent::Click {
+                    button: MouseButton::Left,
+                    ..
+                }
+                | TrayIconEvent::DoubleClick {
+                    button: MouseButton::Left,
+                    ..
+                } = ev
+                {
+                    actions.push(TrayAction::ShowWindow);
+                }
             }
         }
-        while let Ok(ev) = MenuEvent::receiver().try_recv() {
-            if ev.id == self.open_id {
-                actions.push(TrayAction::ShowWindow);
-            } else if ev.id == self.qr_id {
-                actions.push(TrayAction::ShowQrLink);
-            } else if ev.id == self.sync_id {
-                actions.push(TrayAction::SyncNow);
-            } else if ev.id == self.quit_id {
-                actions.push(TrayAction::Quit);
+        if let Some(rx) = MENU_EVENT_RX.get()
+            && let Ok(guard) = rx.lock()
+        {
+            while let Ok(ev) = guard.try_recv() {
+                if ev.id == self.open_id {
+                    actions.push(TrayAction::ShowWindow);
+                } else if ev.id == self.qr_id {
+                    actions.push(TrayAction::ShowQrLink);
+                } else if ev.id == self.sync_id {
+                    actions.push(TrayAction::SyncNow);
+                } else if ev.id == self.quit_id {
+                    actions.push(TrayAction::Quit);
+                }
             }
         }
         actions

@@ -53,15 +53,12 @@ captures/
 !gradle-wrapper.jar
 
 # --- Signing, Certs & Releases ---
-*.jks
-*.keystore
 *.pfx
 *.p12
 *.snk
 *.pem
 *.crt
 *.key
-!shared/test-vectors/*.json
 dist/
 releases/
 

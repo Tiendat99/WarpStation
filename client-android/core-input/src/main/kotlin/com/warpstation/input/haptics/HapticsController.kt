@@ -11,7 +11,7 @@ import kotlin.math.roundToInt
 
 /**
  * Dispatches XInput rumble commands (`0..65535`) received from Windows Host to the
- * attached physical game controller vibrators (API 31+) or phone `VibratorManager` fallback (`PLAN.md §5.2`).
+ * attached physical game controller vibrators (API 31+) or phone `VibratorManager` fallback (`docs/PLAN.md §5.2`).
  */
 class HapticsController(context: Context) {
     private val appContext = context.applicationContext
@@ -27,12 +27,16 @@ class HapticsController(context: Context) {
     @Volatile
     var enabled: Boolean = true
 
+    @Volatile
+    private var lastActiveDeviceIds: List<Int> = emptyList()
+
     fun applyRumble(
         lowFreqMotor: Int,
         highFreqMotor: Int,
         activeDeviceIds: List<Int> = emptyList(),
     ) {
         if (!enabled) return
+        lastActiveDeviceIds = activeDeviceIds
         val amp = combineRumbleAmplitude(lowFreqMotor, highFreqMotor)
 
         var dispatchedToController = false
@@ -77,7 +81,15 @@ class HapticsController(context: Context) {
         }
     }
 
-    fun stopAll() {
+    fun stopAll(activeDeviceIds: List<Int> = lastActiveDeviceIds) {
+        for (devId in activeDeviceIds) {
+            val dev = InputDevice.getDevice(devId) ?: continue
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                runCatching { dev.vibratorManager.cancel() }
+            }
+            @Suppress("DEPRECATION")
+            runCatching { dev.vibrator.cancel() }
+        }
         runCatching { systemVibrator?.cancel() }
     }
 

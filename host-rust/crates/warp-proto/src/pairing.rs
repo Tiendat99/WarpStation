@@ -1,4 +1,4 @@
-//! 6-digit PIN pairing, HMAC-SHA256 challenge-response verification, and mTLS certificate fingerprints.
+//! QR-only pairing tokens, HMAC-SHA256 challenge-response verification, and mTLS certificate fingerprints.
 
 use hmac::{Hmac, Mac};
 use rand_core::{OsRng, RngCore};
@@ -62,13 +62,6 @@ impl CertFingerprint {
     }
 }
 
-/// Generates a uniform random 6-digit PIN string (`000000`..`999999`) using `OsRng`.
-#[must_use]
-pub fn generate_pairing_pin() -> String {
-    let n = OsRng.next_u32() % 1_000_000;
-    format!("{n:06}")
-}
-
 /// Generates a 128-bit URL-safe alphanumeric QR pairing token using `OsRng`.
 #[must_use]
 pub fn generate_qr_token() -> String {
@@ -77,9 +70,7 @@ pub fn generate_qr_token() -> String {
     encode_hex_lower(&bytes)
 }
 
-/// Validates that a PIN string contains exactly 6 ASCII digits.
-#[must_use]
-pub fn is_valid_pin_format(pin: &str) -> bool {
+fn has_pin_digits(pin: &str) -> bool {
     pin.len() == PIN_DIGITS && pin.bytes().all(|b| b.is_ascii_digit())
 }
 
@@ -127,7 +118,7 @@ pub fn compute_pin_proof(
     client_cert_fp: &CertFingerprint,
     host_cert_fp: &CertFingerprint,
 ) -> Result<[u8; 32], ProtoError> {
-    if !is_valid_pin_format(pin) {
+    if !has_pin_digits(pin) {
         return Err(ProtoError::InvalidArgument(
             "pairing PIN must be 6 ASCII digits".to_string(),
         ));
@@ -158,7 +149,7 @@ pub fn verify_pairing_proof(
     Ok(diff == 0)
 }
 
-/// Verifies a 6-digit PIN pairing proof in constant time.
+/// Verifies a legacy 6-digit PIN proof in constant time (kept for wire compatibility).
 pub fn verify_pin_proof(
     pin: &str,
     client_nonce: &[u8; 16],
@@ -167,7 +158,7 @@ pub fn verify_pin_proof(
     host_cert_fp: &CertFingerprint,
     presented_proof: &[u8; 32],
 ) -> Result<bool, ProtoError> {
-    if !is_valid_pin_format(pin) {
+    if !has_pin_digits(pin) {
         return Err(ProtoError::InvalidArgument(
             "pairing PIN must be 6 ASCII digits".to_string(),
         ));
@@ -256,7 +247,13 @@ impl QrPairingPayload {
                         ProtoError::InvalidArgument(format!("invalid QR port: {decoded}"))
                     })?;
                 }
-                "fp" => host_fingerprint_hex = decoded.trim().to_ascii_lowercase(),
+                "fp" => {
+                    host_fingerprint_hex = decoded
+                        .chars()
+                        .filter(|&c| c != ':' && c != ' ')
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                }
                 "mac" => mac_address = decoded.trim().to_string(),
                 "tok" => pairing_token = decoded.trim().to_string(),
                 "ttl" => {
@@ -268,6 +265,8 @@ impl QrPairingPayload {
 
         if host_uuid.is_empty()
             || addresses.is_empty()
+            || control_port == 0
+            || ttl_secs == 0
             || !is_valid_pairing_secret(&pairing_token)
             || CertFingerprint::from_hex_str(&host_fingerprint_hex).is_err()
         {
@@ -310,7 +309,12 @@ fn pct_decode(input: &str) -> Result<String, ProtoError> {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(ProtoError::InvalidArgument(
+                    "truncated percent escape in QR URI".into(),
+                ));
+            }
             let hex_slice = std::str::from_utf8(&bytes[i + 1..i + 3])
                 .map_err(|_| ProtoError::InvalidArgument("invalid UTF-8 escape".into()))?;
             let val = u8::from_str_radix(hex_slice, 16)

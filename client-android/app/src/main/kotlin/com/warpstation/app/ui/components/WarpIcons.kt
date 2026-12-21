@@ -133,15 +133,6 @@ object WarpIcons {
         }
     }
 
-    val FocusVisor: ImageVector by lazy {
-        icon24("FocusVisor") {
-            path(stroke = White, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
-                moveTo(3f, 7f); lineTo(21f, 7f); lineTo(21f, 17f); lineTo(3f, 17f); close()
-                moveTo(12f, 10f); arcTo(2f, 2f, 0f, true, true, 11.99f, 10f)
-            }
-        }
-    }
-
     val WakePower: ImageVector by lazy {
         icon24("WakePower") {
             path(stroke = White, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
@@ -189,6 +180,24 @@ object WarpIcons {
                 arcTo(8.5f, 8.5f, 0f, true, true, 11.99f, 3.5f)
                 moveTo(12f, 11f); lineTo(12f, 16.5f)
                 moveTo(12f, 7.8f); lineTo(12f, 8.2f)
+            }
+        }
+    }
+
+    val Close: ImageVector by lazy {
+        icon24("Close") {
+            path(stroke = White, strokeLineWidth = 2f, strokeLineCap = StrokeCap.Round) {
+                moveTo(6f, 6f); lineTo(18f, 18f)
+                moveTo(18f, 6f); lineTo(6f, 18f)
+            }
+        }
+    }
+
+    val Flash: ImageVector by lazy {
+        icon24("Flash") {
+            path(stroke = White, strokeLineWidth = 1.9f, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round) {
+                moveTo(13f, 3f); lineTo(6f, 13f); lineTo(11.5f, 13f)
+                lineTo(10.5f, 21f); lineTo(18f, 11f); lineTo(12.5f, 11f); close()
             }
         }
     }

@@ -1,6 +1,6 @@
 //! `warp-proto`: Pure-Rust wire protocol shared with Android `:core-proto`.
 //!
-//! Covers LAN discovery (mDNS / WoL), PIN pairing & TLS 1.3 control messages,
+//! Covers LAN discovery (mDNS / WoL), QR-only pairing & TLS 1.3 control messages,
 //! UDP media/input packetization with ChaCha20-Poly1305 AEAD, Reed-Solomon FEC,
 //! Opus `N-1` audio redundancy, adaptive UDP micro-pacing, and Windows qWave QoS.
 

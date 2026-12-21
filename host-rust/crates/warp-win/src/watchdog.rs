@@ -43,7 +43,7 @@ use crate::{WinError, atomic_write_bytes, command_no_window, sha256_file, to_wid
 // Write-Ahead Shim Journal (`./data/active_shims.json`)
 // ============================================================================
 
-/// Single Write-Ahead Shim Journal entry (`PLAN.md §8.4`).
+/// Single Write-Ahead Shim Journal entry (`docs/PLAN.md §8.4`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveShimEntry {
     pub target_dll_path: PathBuf,
@@ -93,7 +93,7 @@ pub fn record_active_shim(journal_path: &Path, entry: ActiveShimEntry) -> Result
 }
 
 /// Cleans up temporary shim DLLs whose `game_pid` has exited (or unconditionally if `force_all`),
-/// verifying the file on disk still matches `shim_sha256` before deleting (`PLAN.md §8.4`).
+/// verifying the file on disk still matches `shim_sha256` before deleting (`docs/PLAN.md §8.4`).
 pub fn cleanup_shims(journal_path: &Path, force_all: bool) -> Result<usize, WinError> {
     let mut journal = ActiveShimsJournal::load(journal_path)?;
     if journal.entries.is_empty() {
@@ -110,31 +110,43 @@ pub fn cleanup_shims(journal_path: &Path, force_all: bool) -> Result<usize, WinE
         }
 
         if entry.target_dll_path.is_file() {
-            let actual_hash = sha256_file(&entry.target_dll_path)?;
-            if actual_hash == entry.shim_sha256 {
-                std::fs::remove_file(&entry.target_dll_path).map_err(|source| WinError::Io {
-                    op: "cleanup_shims(remove_file)",
-                    source,
-                })?;
-                if let Some(backup_path) = &entry.backup_original_path
-                    && backup_path.is_file()
-                {
-                    let backup_ok = entry
-                        .original_sha256
-                        .as_ref()
-                        .is_none_or(|exp| sha256_file(backup_path).ok().as_ref() == Some(exp));
-                    if backup_ok {
-                        let orig_bytes =
-                            std::fs::read(backup_path).map_err(|source| WinError::Io {
-                                op: "cleanup_shims(read_backup)",
-                                source,
-                            })?;
-                        atomic_write_bytes(&entry.target_dll_path, &orig_bytes)?;
-                        let _ = std::fs::remove_file(backup_path);
+            let Ok(actual_hash) = sha256_file(&entry.target_dll_path) else {
+                remaining.push(entry);
+                continue;
+            };
+            if actual_hash != entry.shim_sha256 {
+                remaining.push(entry);
+                continue;
+            }
+            if std::fs::remove_file(&entry.target_dll_path).is_err() {
+                remaining.push(entry);
+                continue;
+            }
+            if let Some(backup_path) = &entry.backup_original_path
+                && backup_path.is_file()
+            {
+                let backup_ok = entry
+                    .original_sha256
+                    .as_ref()
+                    .is_none_or(|exp| sha256_file(backup_path).ok().as_ref() == Some(exp));
+                if backup_ok {
+                    match std::fs::read(backup_path) {
+                        Ok(orig_bytes) => {
+                            if atomic_write_bytes(&entry.target_dll_path, &orig_bytes).is_ok() {
+                                let _ = std::fs::remove_file(backup_path);
+                            } else {
+                                remaining.push(entry);
+                                continue;
+                            }
+                        }
+                        Err(_) => {
+                            remaining.push(entry);
+                            continue;
+                        }
                     }
                 }
-                cleaned += 1;
             }
+            cleaned += 1;
         } else {
             cleaned += 1;
         }
@@ -285,7 +297,7 @@ pub fn capture_display_config_bytes() -> Result<(Vec<u8>, Vec<u8>), WinError> {
     Ok((path_bytes, mode_bytes))
 }
 
-/// Applies a saved display topology using `SetDisplayConfig` WITHOUT `SDC_SAVE_TO_DATABASE` (`PLAN.md §4.5.3`).
+/// Applies a saved display topology using `SetDisplayConfig` WITHOUT `SDC_SAVE_TO_DATABASE` (`docs/PLAN.md §4.5.3`).
 pub fn apply_display_config_bytes(path_bytes: &[u8], mode_bytes: &[u8]) -> Result<(), WinError> {
     let paths: Vec<DISPLAYCONFIG_PATH_INFO> = bytes_to_structs(path_bytes)?;
     let modes: Vec<DISPLAYCONFIG_MODE_INFO> = bytes_to_structs(mode_bytes)?;
@@ -396,7 +408,9 @@ pub fn rollback_focus_and_shims(
                 .collect();
             let _ = set_wlan_background_scan_for(&guids, true);
         }
-        let _ = std::fs::remove_file(focus_snapshot_path);
+        if display_res.is_ok() {
+            let _ = std::fs::remove_file(focus_snapshot_path);
+        }
         display_res?;
     }
 
@@ -460,7 +474,17 @@ impl GuardianChildGuard {
         // SAFETY: Creates manual-reset unsignaled named event before spawning `--guardian`.
         let clean_event = unsafe { CreateEventW(None, true, false, PCWSTR(event_w.as_ptr())) }
             .map_err(|e| WinError::from_windows_err("CreateEventW(guardian)", e))?;
-        let _ = unsafe { ResetEvent(clean_event) };
+        struct EventHandleGuard(HANDLE);
+        impl Drop for EventHandleGuard {
+            fn drop(&mut self) {
+                if !self.0.is_invalid() {
+                    // SAFETY: Closes event handle if `spawn()` fails before transferring ownership.
+                    let _ = unsafe { CloseHandle(self.0) };
+                }
+            }
+        }
+        let mut event_guard = EventHandleGuard(clean_event);
+        let _ = unsafe { ResetEvent(event_guard.0) };
 
         let child = command_no_window(exe_path)
             .arg("--data-dir")
@@ -477,7 +501,11 @@ impl GuardianChildGuard {
                 source,
             })?;
 
-        Ok(Self { clean_event, child })
+        let owned_event = std::mem::take(&mut event_guard.0);
+        Ok(Self {
+            clean_event: owned_event,
+            child,
+        })
     }
 
     /// Signals `--guardian` that Focus Mode exited cleanly so it will NOT rollback, and waits briefly.
@@ -553,7 +581,7 @@ pub fn run_guardian_loop(
     0
 }
 
-/// Background thread registering global emergency panic hotkey `Ctrl+Alt+Shift+R` (`PLAN.md §4.5.3`).
+/// Background thread registering global emergency panic hotkey `Ctrl+Alt+Shift+R` (`docs/PLAN.md §4.5.3`).
 pub struct PanicHotkeyGuard {
     stop_flag: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,

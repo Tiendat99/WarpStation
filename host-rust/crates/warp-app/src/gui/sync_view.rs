@@ -123,6 +123,9 @@ pub fn render_sync_view(
                             .justify_between()
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .text_color(c_starlight())
                                     .child(path.to_string_lossy().to_string()),
@@ -180,12 +183,23 @@ pub fn render_sync_view(
                             .child(pill_badge(tag, accent))
                             .child(
                                 div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
                                     .text_xs()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(c_starlight())
                                     .child(entry.app_name.clone()),
                             )
                     }))
+                    .when(diff_entries.len() > 24, |d| {
+                        d.child(
+                            div()
+                                .text_xs()
+                                .text_color(c_nebula_muted())
+                                .child(format!("+{}", diff_entries.len() - 24)),
+                        )
+                    })
                 }
             }),
         )
@@ -250,6 +264,14 @@ pub fn render_sync_view(
                                 }),
                             )
                     }))
+                    .when(backups.len() > 10, |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(c_nebula_muted())
+                                .child(format!("+{}", backups.len() - 10)),
+                        )
+                    })
                 }
             }),
         )

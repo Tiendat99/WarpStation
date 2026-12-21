@@ -1,4 +1,4 @@
-//! Host control + pairing server (`TCP TLS 1.3`) and UDP AEAD streaming orchestrator (`PLAN.md §4.2`).
+//! Host control + pairing server (`TCP TLS 1.3`) and UDP AEAD streaming orchestrator (`docs/PLAN.md`).
 
 pub mod clipboard;
 pub mod session;
@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -77,7 +77,9 @@ struct ServerSharedState {
     active_session: Mutex<Option<ActiveStreamSession>>,
     next_session_id: AtomicU32,
     clipboard: Mutex<ClipboardSyncState>,
+    clipboard_seq: AtomicU64,
     pending_update_restart: Mutex<Option<StagedHostUpdate>>,
+    update_in_progress: AtomicBool,
 }
 
 /// Running background TLS 1.3 control + pairing server for `warp-station.exe`.
@@ -130,7 +132,9 @@ impl WarpHostServer {
             active_session: Mutex::new(None),
             next_session_id: AtomicU32::new(1),
             clipboard: Mutex::new(ClipboardSyncState::default()),
+            clipboard_seq: AtomicU64::new(1),
             pending_update_restart: Mutex::new(None),
+            update_in_progress: AtomicBool::new(false),
         });
 
         let stop_flag = Arc::new(AtomicBool::new(false));
@@ -157,28 +161,53 @@ impl WarpHostServer {
 
                     match listener.accept() {
                         Ok((tcp, _peer)) => {
-                            let cur = active_clients.load(Ordering::Relaxed);
-                            if cur >= MAX_CONCURRENT_CLIENTS {
+                            let reserved = {
+                                let mut ok = false;
+                                let mut cur = active_clients.load(Ordering::Acquire);
+                                while cur < MAX_CONCURRENT_CLIENTS {
+                                    match active_clients.compare_exchange_weak(
+                                        cur,
+                                        cur + 1,
+                                        Ordering::AcqRel,
+                                        Ordering::Acquire,
+                                    ) {
+                                        Ok(_) => {
+                                            ok = true;
+                                            break;
+                                        }
+                                        Err(actual) => cur = actual,
+                                    }
+                                }
+                                ok
+                            };
+                            if !reserved {
                                 drop(tcp);
                                 continue;
                             }
-                            active_clients.fetch_add(1, Ordering::Relaxed);
                             let st = Arc::clone(&shared_clone);
                             let ctr = Arc::clone(&active_clients);
+                            let sf = Arc::clone(&stop_clone);
                             let spawn_res = std::thread::Builder::new()
                                 .name("warp-tls-client".into())
                                 .spawn(move || {
-                                    let _ = handle_tls_client(tcp, st);
-                                    ctr.fetch_sub(1, Ordering::Relaxed);
+                                    if let Err(err) = handle_tls_client(tcp, st, sf) {
+                                        crate::logger::log_warn(&format!(
+                                            "TLS client ended: {err}"
+                                        ));
+                                    }
+                                    ctr.fetch_sub(1, Ordering::AcqRel);
                                 });
                             if spawn_res.is_err() {
-                                active_clients.fetch_sub(1, Ordering::Relaxed);
+                                active_clients.fetch_sub(1, Ordering::AcqRel);
                             }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(50));
                         }
-                        Err(_) => break,
+                        Err(e) => {
+                            crate::logger::log_error(&format!("TLS accept error: {e}"));
+                            break;
+                        }
                     }
                 }
             })
@@ -346,7 +375,11 @@ impl Drop for WarpHostServer {
     }
 }
 
-fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(), String> {
+fn handle_tls_client(
+    tcp: TcpStream,
+    shared: Arc<ServerSharedState>,
+    stop_flag: Arc<AtomicBool>,
+) -> Result<(), String> {
     let _ = tcp.set_nonblocking(false);
     let _ = tcp.set_read_timeout(Some(Duration::from_millis(20)));
     let conn = ServerConnection::new(Arc::clone(&shared.identity.server_config))
@@ -354,41 +387,47 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
     let mut stream = FramedJsonStream::new(StreamOwned::new(conn, tcp));
 
     let mut pairing_ctx: Option<PairingChallengeState> = None;
+    let mut authenticated_uuid: Option<String> = None;
+    let mut owns_session_id: Option<u32> = None;
+    let mut failed_pair_attempts: u8 = 0;
     let mut last_telemetry_push = Instant::now();
 
-    loop {
-        // Forward any XInput rumble feedback from the active stream session immediately.
-        let (rumbles, telemetry_due) = shared
-            .active_session
-            .lock()
-            .ok()
-            .and_then(|g| {
-                g.as_ref().map(|sess| {
-                    let r = sess.drain_rumbles();
-                    let t = if last_telemetry_push.elapsed() >= Duration::from_millis(500) {
-                        Some(sess.host_telemetry_message())
-                    } else {
-                        None
-                    };
-                    (r, t)
+    while !stop_flag.load(Ordering::Acquire) {
+        // Only push rumble/telemetry/clipboard to authenticated paired clients.
+        if authenticated_uuid.is_some() {
+            let (rumbles, telemetry_due) = shared
+                .active_session
+                .lock()
+                .ok()
+                .and_then(|g| {
+                    g.as_ref().map(|sess| {
+                        let r = sess.drain_rumbles();
+                        let t = if last_telemetry_push.elapsed() >= Duration::from_millis(500) {
+                            Some(sess.host_telemetry_message())
+                        } else {
+                            None
+                        };
+                        (r, t)
+                    })
                 })
-            })
-            .unwrap_or_default();
-        for rumble in rumbles {
-            stream.write_control(&ControlMessage::RumbleEvent {
-                controller_index: rumble.slot,
-                low_freq_motor: rumble.left_motor,
-                high_freq_motor: rumble.right_motor,
-            })?;
-        }
-        if let Some(telemetry_msg) = telemetry_due {
-            last_telemetry_push = Instant::now();
-            stream.write_control(&telemetry_msg)?;
-            if let Ok(mut cb) = shared.clipboard.lock() {
-                if let Some(text) = cb.poll_local_change() {
+                .unwrap_or_default();
+            for rumble in rumbles {
+                stream.write_control(&ControlMessage::RumbleEvent {
+                    controller_index: rumble.slot,
+                    low_freq_motor: rumble.left_motor,
+                    high_freq_motor: rumble.right_motor,
+                })?;
+            }
+            if let Some(telemetry_msg) = telemetry_due {
+                last_telemetry_push = Instant::now();
+                stream.write_control(&telemetry_msg)?;
+                if let Ok(mut cb) = shared.clipboard.lock()
+                    && let Some(text) = cb.poll_local_change()
+                {
+                    let seq = shared.clipboard_seq.fetch_add(1, Ordering::Relaxed);
                     stream.write_control(&ControlMessage::ClipboardSync {
                         text,
-                        sequence: last_telemetry_push.elapsed().as_millis() as u64,
+                        sequence: seq,
                     })?;
                 }
             }
@@ -408,7 +447,20 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     client_nonce_hex,
                     client_cert_fingerprint,
                 } => {
-                    let nonce_bytes = decode_hex(&client_nonce_hex).map_err(|e| e.to_string())?;
+                    if failed_pair_attempts >= 5 {
+                        stream.write_json(&PairingMessage::Result {
+                            paired: false,
+                            reason: Some("Too many failed pairing attempts".into()),
+                        })?;
+                        break;
+                    }
+                    let Ok(nonce_bytes) = decode_hex(&client_nonce_hex) else {
+                        stream.write_json(&PairingMessage::Result {
+                            paired: false,
+                            reason: Some("Invalid client nonce format".into()),
+                        })?;
+                        continue;
+                    };
                     if nonce_bytes.len() != 16 {
                         stream.write_json(&PairingMessage::Result {
                             paired: false,
@@ -420,8 +472,14 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     client_nonce.copy_from_slice(&nonce_bytes);
                     let mut host_nonce = [0u8; 16];
                     OsRng.fill_bytes(&mut host_nonce);
-                    let client_fp = CertFingerprint::from_hex_str(&client_cert_fingerprint)
-                        .map_err(|e| e.to_string())?;
+                    let Ok(client_fp) = CertFingerprint::from_hex_str(&client_cert_fingerprint)
+                    else {
+                        stream.write_json(&PairingMessage::Result {
+                            paired: false,
+                            reason: Some("Invalid client certificate fingerprint".into()),
+                        })?;
+                        continue;
+                    };
 
                     pairing_ctx = Some(PairingChallengeState {
                         client_uuid,
@@ -466,28 +524,16 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                         continue;
                     }
 
-                    let now = Instant::now();
-                    let qr_secret = shared.pending_qr.lock().ok().and_then(|g| {
-                        g.as_ref()
-                            .filter(|p| now <= p.expires_at)
-                            .map(|p| p.secret.clone())
-                    });
-                    let prev_qr_secret = shared.prev_qr.lock().ok().and_then(|g| {
-                        g.as_ref()
-                            .filter(|p| now <= p.expires_at)
-                            .map(|p| p.secret.clone())
-                    });
-
-                    if qr_secret.is_none() && prev_qr_secret.is_none() {
+                    let Ok(proof_bytes) = decode_hex(&proof_hex) else {
+                        failed_pair_attempts = failed_pair_attempts.saturating_add(1);
                         stream.write_json(&PairingMessage::Result {
                             paired: false,
-                            reason: Some("QR pairing token expired or not active".into()),
+                            reason: Some("Invalid proof encoding".into()),
                         })?;
                         continue;
-                    }
-
-                    let proof_bytes = decode_hex(&proof_hex).map_err(|e| e.to_string())?;
+                    };
                     if proof_bytes.len() != 32 {
+                        failed_pair_attempts = failed_pair_attempts.saturating_add(1);
                         stream.write_json(&PairingMessage::Result {
                             paired: false,
                             reason: Some("invalid proof length".into()),
@@ -497,61 +543,68 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     let mut proof = [0u8; 32];
                     proof.copy_from_slice(&proof_bytes);
 
-                    let matched_qr = qr_secret.as_deref().is_some_and(|sec| {
-                        verify_pairing_proof(
-                            sec,
-                            &c_nonce,
-                            &h_nonce,
-                            &client_fp,
-                            &shared.identity.cert_fingerprint,
-                            &proof,
-                        )
-                        .unwrap_or(false)
-                    }) || prev_qr_secret.as_deref().is_some_and(|sec| {
-                        verify_pairing_proof(
-                            sec,
-                            &c_nonce,
-                            &h_nonce,
-                            &client_fp,
-                            &shared.identity.cert_fingerprint,
-                            &proof,
-                        )
-                        .unwrap_or(false)
-                    });
-                    let verified = matched_qr;
-
-                    if matched_qr {
-                        if let Ok(mut g) = shared.pending_qr.lock() {
-                            *g = None;
+                    let verified = {
+                        let now = Instant::now();
+                        // Hold both locks across check+consume so concurrent clients cannot reuse one QR token.
+                        let mut p_cur = shared.pending_qr.lock().ok();
+                        let mut p_prev = shared.prev_qr.lock().ok();
+                        let matches_secret = |opt: &Option<PendingSecret>| {
+                            opt.as_ref()
+                                .filter(|p| now <= p.expires_at)
+                                .is_some_and(|p| {
+                                    verify_pairing_proof(
+                                        &p.secret,
+                                        &c_nonce,
+                                        &h_nonce,
+                                        &client_fp,
+                                        &shared.identity.cert_fingerprint,
+                                        &proof,
+                                    )
+                                    .unwrap_or(false)
+                                })
+                        };
+                        let ok = p_cur.as_deref().is_some_and(matches_secret)
+                            || p_prev.as_deref().is_some_and(matches_secret);
+                        if ok {
+                            if let Some(ref mut g) = p_cur {
+                                **g = None;
+                            }
+                            if let Some(ref mut g) = p_prev {
+                                **g = None;
+                            }
                         }
-                        if let Ok(mut g) = shared.prev_qr.lock() {
-                            *g = None;
-                        }
-                    }
+                        ok
+                    };
 
                     if verified {
+                        failed_pair_attempts = 0;
                         let now_ms = SystemTime::now()
                             .duration_since(UNIX_EPOCH)
                             .map(|d| d.as_millis() as u64)
                             .unwrap_or(0);
                         if let Ok(mut store) = shared.paired_store.lock() {
                             store.upsert(PairedClientRecord {
-                                client_uuid,
+                                client_uuid: client_uuid.clone(),
                                 device_name,
                                 cert_fingerprint_hex: encode_hex_lower(&client_fp.0),
                                 paired_unix_ms: now_ms,
                             });
                             let _ = store.save(&shared.paths.paired_clients_json);
                         }
+                        authenticated_uuid = Some(client_uuid);
                         stream.write_json(&PairingMessage::Result {
                             paired: true,
                             reason: None,
                         })?;
                     } else {
+                        failed_pair_attempts = failed_pair_attempts.saturating_add(1);
                         stream.write_json(&PairingMessage::Result {
                             paired: false,
-                            reason: Some("invalid PIN proof".into()),
+                            reason: Some("QR code expired or invalid".into()),
                         })?;
+                        if failed_pair_attempts >= 5 {
+                            break;
+                        }
                     }
                 }
                 _ => {}
@@ -559,8 +612,20 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
             continue;
         }
 
-        let ctrl: ControlMessage =
-            serde_json::from_slice(&raw).map_err(|e| format!("invalid JSON message: {e}"))?;
+        let Ok(ctrl) = serde_json::from_slice::<ControlMessage>(&raw) else {
+            let _ = stream.write_control(&ControlMessage::Error {
+                code: "INVALID_MESSAGE".into(),
+                message: "Malformed control frame".into(),
+            });
+            continue;
+        };
+        if !matches!(ctrl, ControlMessage::Hello { .. }) && authenticated_uuid.is_none() {
+            let _ = stream.write_control(&ControlMessage::Error {
+                code: "UNAUTHORIZED".into(),
+                message: "Please authenticate with Hello before sending commands".into(),
+            });
+            break;
+        }
         match ctrl {
             ControlMessage::Hello { peer_uuid, .. } => {
                 let authorized = shared
@@ -573,8 +638,9 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                         code: "UNAUTHORIZED".into(),
                         message: "client not paired with this WarpStation host".into(),
                     })?;
-                    continue;
+                    break;
                 }
+                authenticated_uuid = Some(peer_uuid);
                 let focus_vdd_available =
                     detect_vdd_backend().kind != VddBackendKind::SoftFocusFallback;
                 stream.write_control(&ControlMessage::HelloAck {
@@ -671,6 +737,23 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     })?;
                     continue;
                 }
+                if shared
+                    .update_in_progress
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+                {
+                    stream.write_control(&ControlMessage::HostUpdateStatus {
+                        current_version,
+                        latest_version: None,
+                        update_available: false,
+                        phase: UpdatePhase::Downloading,
+                        progress_pct: 0,
+                        changelog: None,
+                        error: Some("An update is already in progress".into()),
+                    })?;
+                    continue;
+                }
+                let _reset_guard = UpdateFlagGuard(&shared.update_in_progress);
                 match check_latest_release(OFFICIAL_UPDATE_REPO, &current_version) {
                     Ok(info) if !info.update_available => {
                         stream.write_control(&ControlMessage::HostUpdateStatus {
@@ -784,46 +867,55 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                     udp_bind_port: media_port,
                 };
 
-                if game_id == "steam_big_picture" {
-                    let _ =
-                        crate::server::session::NativeProcessTracker::launch_steam_big_picture();
-                } else if let Some(meta) = asset_meta.as_ref() {
-                    if meta.long_app_id > 0 {
-                        let _ =
-                            crate::server::session::NativeProcessTracker::launch_steam_rungameid(
-                                meta.long_app_id,
-                            );
-                    } else if let Some(uri) = meta.launch_uri.as_deref().filter(|s| !s.is_empty()) {
-                        let _ = crate::server::session::NativeProcessTracker::launch_uri(uri);
-                    } else if meta.exe_path.is_file() {
-                        let _ = crate::server::session::NativeProcessTracker::launch_executable(
-                            &meta.exe_path,
-                            &meta.launch_args,
-                        );
-                    }
+                // Stop any existing session first so binding `media_port` never hits EADDRINUSE.
+                if let Ok(mut guard) = shared.active_session.lock()
+                    && let Some(old) = guard.take()
+                {
+                    old.stop();
                 }
                 match ActiveStreamSession::start(&shared.paths, params) {
                     Ok(session) => {
+                        let started_id = session.info.session_id;
                         let ack = ControlMessage::StartSessionAck {
-                            session_id: session.info.session_id,
+                            session_id: started_id,
                             udp_port: session.info.udp_port,
                             aead_session_key_hex: encode_hex_lower(&session.info.aead_key),
                             negotiated_width: session.info.negotiated.width,
                             negotiated_height: session.info.negotiated.height,
-                            negotiated_fps: session.info.negotiated.refresh_hz.round() as u32,
+                            negotiated_fps: session.info.negotiated.refresh_hz.round().max(1.0)
+                                as u32,
                             codec,
                             hdr_mode: session.info.negotiated.hdr_mode,
                             focus_active: session.info.focus_active,
                         };
                         if let Ok(mut guard) = shared.active_session.lock() {
-                            if let Some(old) = guard.take() {
-                                old.stop();
-                            }
                             *guard = Some(session);
+                        }
+                        owns_session_id = Some(started_id);
+                        if game_id == "steam_big_picture" {
+                            let _ = crate::server::session::NativeProcessTracker::launch_steam_big_picture();
+                        } else if let Some(meta) = asset_meta.as_ref() {
+                            if meta.long_app_id > 0 {
+                                let _ = crate::server::session::NativeProcessTracker::launch_steam_rungameid(
+                                    meta.long_app_id,
+                                );
+                            } else if let Some(uri) =
+                                meta.launch_uri.as_deref().filter(|s| !s.is_empty())
+                            {
+                                let _ =
+                                    crate::server::session::NativeProcessTracker::launch_uri(uri);
+                            } else if meta.exe_path.is_file() {
+                                let _ =
+                                    crate::server::session::NativeProcessTracker::launch_executable(
+                                        &meta.exe_path,
+                                        &meta.launch_args,
+                                    );
+                            }
                         }
                         stream.write_control(&ack)?;
                     }
                     Err(err) => {
+                        crate::logger::log_error(&format!("Session start failed: {err}"));
                         stream.write_control(&ControlMessage::Error {
                             code: "SESSION_START_FAILED".into(),
                             message: err,
@@ -862,33 +954,50 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                 }
             }
             ControlMessage::SessionResumeCheck { client_uuid } => {
-                if let Ok(guard) = shared.active_session.lock() {
-                    if let Some(sess) = guard.as_ref() {
-                        if sess.client_uuid == client_uuid && sess.try_resume() {
-                            stream.write_control(&ControlMessage::SessionResumeAvailable {
-                                session_id: sess.info.session_id,
-                                game_id: sess.game_id.clone(),
-                                udp_port: sess.info.udp_port,
-                            })?;
-                        }
-                    }
+                if let Ok(guard) = shared.active_session.lock()
+                    && let Some(sess) = guard.as_ref()
+                    && sess.client_uuid == client_uuid
+                    && sess.try_resume()
+                {
+                    owns_session_id = Some(sess.info.session_id);
+                    stream.write_control(&ControlMessage::SessionResumeAvailable {
+                        session_id: sess.info.session_id,
+                        game_id: sess.game_id.clone(),
+                        udp_port: sess.info.udp_port,
+                    })?;
                 }
             }
             _ => {}
         }
     }
 
-    if let Ok(guard) = shared.active_session.lock() {
-        if let Some(sess) = guard.as_ref() {
-            sess.pause_for_grace();
-        }
+    // Only pause the live session if this exact socket owned it.
+    if let Some(sid) = owns_session_id
+        && let Ok(guard) = shared.active_session.lock()
+        && let Some(sess) = guard.as_ref()
+        && sess.info.session_id == sid
+    {
+        sess.pause_for_grace();
     }
     Ok(())
 }
 
+struct UpdateFlagGuard<'a>(&'a AtomicBool);
+impl Drop for UpdateFlagGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 fn run_lan_discovery_responder(stop_flag: Arc<AtomicBool>, shared: Arc<ServerSharedState>) {
-    let Ok(sock) = UdpSocket::bind(("0.0.0.0", DEFAULT_DISCOVERY_PORT)) else {
-        return;
+    let sock = match UdpSocket::bind(("0.0.0.0", DEFAULT_DISCOVERY_PORT)) {
+        Ok(s) => s,
+        Err(err) => {
+            crate::logger::log_warn(&format!(
+                "LAN discovery responder could not bind port {DEFAULT_DISCOVERY_PORT}: {err}"
+            ));
+            return;
+        }
     };
     let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
     let mut buf = [0u8; 256];

@@ -1,6 +1,6 @@
 # Architecture Overview
 
-See [PLAN.md](../PLAN.md) for the complete architectural specification.
+See [PLAN.md](PLAN.md) for the complete Final Version (`v1.0.0`) specification.
 
 ## Dependency Graph
 

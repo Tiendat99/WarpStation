@@ -33,11 +33,11 @@ data class QrPairingPayload(
 
         fun fromUri(uri: String): Result<QrPairingPayload> = runCatching {
             val trimmed = uri.trim()
-            val qIdx = trimmed.indexOf('?')
-            require(trimmed.startsWith(SCHEME_PREFIX) && qIdx > 0) {
+            val expectedPrefix = "$SCHEME_PREFIX?"
+            require(trimmed.startsWith(expectedPrefix)) {
                 "Not a valid WarpStation QR pairing URI"
             }
-            val query = trimmed.substring(qIdx + 1)
+            val query = trimmed.substring(expectedPrefix.length)
             val params = mutableMapOf<String, String>()
             for (pair in query.split('&')) {
                 val eq = pair.indexOf('=')
@@ -61,10 +61,14 @@ data class QrPairingPayload(
 
             require(hostUuid.isNotEmpty()) { "QR payload missing host id" }
             require(addrs.isNotEmpty()) { "QR payload has no host IP addresses" }
+            require(port in 1..65535) { "QR payload has invalid port: $port" }
+            require(ttl in 1L..3600L) { "QR payload has invalid ttl: $ttl" }
             require(fp.length == 64 && fp.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' }) {
                 "QR payload has invalid host fingerprint"
             }
-            require(tok.length >= 6) { "QR payload missing pairing token" }
+            require(tok.length >= 6 && tok.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' }) {
+                "QR payload has invalid pairing token"
+            }
 
             QrPairingPayload(
                 hostUuid = hostUuid,

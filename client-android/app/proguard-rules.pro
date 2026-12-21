@@ -11,3 +11,25 @@
 -keepclassmembers class com.warpstation.app.data.** {
     *** Companion;
 }
+
+# Keep enum entries used by kotlinx.serialization & SharedPreferences persistence
+-keepclassmembers enum com.warpstation.app.data.** {
+    <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepclassmembers enum com.warpstation.proto.tls.** {
+    <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepclassmembers enum com.warpstation.input.** {
+    <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}
+-keepclassmembers enum com.warpstation.media.** {
+    <fields>;
+    public static **[] values();
+    public static ** valueOf(java.lang.String);
+}

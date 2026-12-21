@@ -27,7 +27,11 @@ fn main() {
     }
 
     if let Ok(opus_lib) = env::var("DEP_OPUS_LIB") {
-        println!("cargo:rustc-link-arg={opus_lib}");
+        if opus_lib.contains(' ') {
+            println!("cargo:rustc-link-arg=\"{opus_lib}\"");
+        } else {
+            println!("cargo:rustc-link-arg={opus_lib}");
+        }
     }
 
     let out_dir = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
@@ -38,17 +42,21 @@ fn main() {
         .expect("host-rust workspace root");
     let workspace_manifest = workspace_root.join("Cargo.toml");
     let shim_target_dir = out_dir.join("shim-target");
+    let base_target_dir = env::var_os("CARGO_TARGET_DIR")
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| workspace_root.join("target"));
 
     let x64_dest = out_dir.join("warp_xinput_shim_x64.dll");
     let x86_dest = out_dir.join("warp_xinput_shim_x86.dll");
 
     if env::var("WARP_SKIP_SHIM_BUILD").as_deref() == Ok("1") {
         copy_or_placeholder(
-            &workspace_root.join("target/x86_64-pc-windows-msvc/release/warp_xinput_shim.dll"),
+            &base_target_dir.join("x86_64-pc-windows-msvc/release/warp_xinput_shim.dll"),
             &x64_dest,
         );
         copy_or_placeholder(
-            &workspace_root.join("target/i686-pc-windows-msvc/release/warp_xinput_shim.dll"),
+            &base_target_dir.join("i686-pc-windows-msvc/release/warp_xinput_shim.dll"),
             &x86_dest,
         );
         return;
@@ -57,7 +65,7 @@ fn main() {
     build_or_reuse_shim(
         &workspace_manifest,
         &shim_target_dir,
-        workspace_root,
+        &base_target_dir,
         "x86_64-pc-windows-msvc",
         &x64_dest,
         true,
@@ -65,7 +73,7 @@ fn main() {
     build_or_reuse_shim(
         &workspace_manifest,
         &shim_target_dir,
-        workspace_root,
+        &base_target_dir,
         "i686-pc-windows-msvc",
         &x86_dest,
         false,
@@ -75,13 +83,12 @@ fn main() {
 fn build_or_reuse_shim(
     workspace_manifest: &Path,
     shim_target_dir: &Path,
-    workspace_root: &Path,
+    base_target_dir: &Path,
     triple: &str,
     dest: &Path,
     required: bool,
 ) {
-    let prebuilt = workspace_root
-        .join("target")
+    let prebuilt = base_target_dir
         .join(triple)
         .join("release")
         .join("warp_xinput_shim.dll");

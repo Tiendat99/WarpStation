@@ -129,11 +129,21 @@ impl OpusEncoderWrapper {
                 pcm_interleaved.len()
             )));
         }
+        let sanitized: Vec<f32> = pcm_interleaved
+            .iter()
+            .map(|&s| {
+                if s.is_finite() {
+                    s.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         let mut out = vec![0u8; OPUS_MAX_PACKET_BYTES];
         let written = unsafe {
             opus_encode_float(
                 self.ptr,
-                pcm_interleaved.as_ptr(),
+                sanitized.as_ptr(),
                 OPUS_FRAME_SAMPLES_PER_CHANNEL as c_int,
                 out.as_mut_ptr(),
                 out.len() as i32,

@@ -11,7 +11,7 @@ WarpStation is a **100% clean-room implementation** licensed under the **MIT Lic
 
 - **DO NOT** copy, adapt line-by-line, or paste code from GPLv3-licensed projects (`Sunshine`, `Apollo`, `moonlight-android`, `Artemis`, `SGDBoop`, `BoilR`, `GlosSI`, etc.).
 - **DO NOT** bundle proprietary SDK blobs, Steam proprietary DLLs, or unsigned kernel drivers.
-- You **may** reference public OS/hardware APIs (Win32, DXGI, D3D11, Media Foundation, WASAPI, Windows `SetDisplayConfig`, Android `MediaCodec`, `AudioTrack`, `InputManager`, `NsdManager`), documented data formats (Valve VDF, RFC 7845 Opus), and architectural lessons documented in [PLAN.md](PLAN.md).
+- You **may** reference public OS/hardware APIs (Win32, DXGI, D3D11, Media Foundation, WASAPI, Windows `SetDisplayConfig`, Android `MediaCodec`, `AudioTrack`, `InputManager`, `NsdManager`), documented data formats (Valve VDF, RFC 7845 Opus), and architectural lessons documented in [docs/PLAN.md](docs/PLAN.md).
 
 ---
 
@@ -45,14 +45,14 @@ WarpStation is a **100% clean-room implementation** licensed under the **MIT Lic
 
 | Area | Path | Responsibility |
 | :--- | :--- | :--- |
-| **Blueprint & Spec** | [PLAN.md](PLAN.md) | System specification, edge-case mitigations, protocol rules |
+| **Blueprint & Spec** | [docs/PLAN.md](docs/PLAN.md) | Final v1.0.0 architecture, audit ledger, UX/UI & release plan |
 | **Shared Vectors** | [shared/test-vectors/](shared/test-vectors/) | Golden Rust <-> Kotlin JSON/binary vectors for crypto, FEC, framing |
-| **Protocol (Rust)** | `host-rust/crates/warp-proto` | Wire framing, PIN HMAC-SHA256, ChaCha20-Poly1305 AEAD, Reed-Solomon FEC, micro-pacing, qWave QoS |
+| **Protocol (Rust)** | `host-rust/crates/warp-proto` | Wire framing, QR HMAC-SHA256, ChaCha20-Poly1305 AEAD, Reed-Solomon FEC, micro-pacing, qWave QoS |
 | **Windows OS Layer** | `host-rust/crates/warp-win` | Registry, LAN/VPN IP & MAC enum, PE32/PE32+ & icon extractor, `OsPerfTunerGuard`, `--guardian` watchdog, silent spawn (`CREATE_NO_WINDOW`) |
 | **Steam & Art Engine** | `host-rust/crates/warp-steam` | Game scanner, `notify` watcher, lossless VDF parser, SteamGridDB API v2 + Store CDN + procedural art, 20-backup sync |
 | **XInput Proxy DLL** | `host-rust/crates/warp-xinput-shim` | User-mode `x64`/`x86` XInput proxy + `@100..@103` ordinals + `Local\WarpStationPad_<slot>` Shared Memory |
 | **Streaming Engine** | `host-rust/crates/warp-stream` | DXGI `DuplicateOutput1` / WGC, D3D11 NV12/P010, MF HW MFT, WASAPI + static Opus, `FocusDisplaySession`, `vdd_settings.xml`, `SendInput` |
-| **Host Binary & UI** | `host-rust/crates/warp-app` | Silent portable `warp-station.exe`: Orbital `egui` UI, QR terminal, Tray, `doctor`/`guardian`/`apply-update` CLI, TLS 1.3 + UDP server, GitHub Releases updater |
+| **Host Binary & UI** | `host-rust/crates/warp-app` | Silent portable `warp-station.exe`: native **GPUI `0.3.0`** console UI, QR terminal, Tray, `doctor`/`guardian`/`apply-update` CLI, TLS 1.3 + UDP server, GitHub Releases updater |
 | **Protocol (Kotlin)** | `client-android/core-proto` | Pure JVM: mDNS TXT, WoL, QR URI (`QrPairingPayload`), TLS 1.3 pairing/control/update client, AEAD + replay filter, GF(2^8) FEC |
 | **Media (Kotlin)** | `client-android/core-media` | HW `MediaCodec` (`FEATURE_LowLatency`, 500ms stall ladder), `AudioTrack` low-latency, UDP media loop |
 | **Input (Kotlin)** | `client-android/core-input` | Unbuffered `GamepadInputMapper`, `GyroAimController`, `HapticsController`, `TouchTrackpadHandler` |
@@ -101,7 +101,7 @@ When editing code, always preserve these project invariants:
 - **Commit Messages:** Use clear Conventional Commits (`feat(stream): ...`, `fix(steam): ...`, `docs(signing): ...`, `ci(release): ...`).
 - **Automated Releases:** Pushing a semantic version tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml):
   ```bash
-  git tag v0.1.0
-  git push origin v0.1.0
+  git tag v1.0.0
+  git push origin v1.0.0
   ```
   CI automatically compiles, tests, signs (`signtool` / `apksigner`), generates `SHA256SUMS.txt` + SLSA Build Provenance Attestations, and publishes the GitHub Release assets referenced by `README.md`.

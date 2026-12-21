@@ -249,20 +249,20 @@ pub fn render_station_home(
                                                 }),
                                             )
                                         })
-                                        .child(
-                                            orbital_button(
-                                                "hero_qr_link",
-                                                strings.link_phone_qr,
-                                                false,
-                                                c_nebula_amber(),
-                                                false,
-                                            )
-                                            .on_click(
-                                                move |_, w, cx| {
+                                        .when(!paired_clients.is_empty(), |d| {
+                                            d.child(
+                                                orbital_button(
+                                                    "hero_qr_link",
+                                                    strings.link_phone_qr,
+                                                    false,
+                                                    c_nebula_amber(),
+                                                    false,
+                                                )
+                                                .on_click(move |_, w, cx| {
                                                     act_qr(StationAction::OpenQrTab, w, cx);
-                                                },
-                                            ),
-                                        ),
+                                                }),
+                                            )
+                                        }),
                                 ),
                         ),
                 )

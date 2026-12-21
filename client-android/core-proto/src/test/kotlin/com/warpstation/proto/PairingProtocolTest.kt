@@ -72,6 +72,26 @@ class PairingProtocolTest {
         val invalid = QrPairingPayload.fromUri("https://example.com/not-warp")
         assertTrue(invalid.isFailure)
 
+        val spoofedPrefix = QrPairingPayload.fromUri(
+            "warpstation://pair/v1evil?id=h&addrs=192.168.1.2&port=48100&fp=${"ab".repeat(32)}&tok=TOKEN1234&ttl=120",
+        )
+        assertTrue(spoofedPrefix.isFailure)
+
+        val badPort = QrPairingPayload.fromUri(
+            "warpstation://pair/v1?id=h&addrs=192.168.1.2&port=99999&fp=${"ab".repeat(32)}&tok=TOKEN1234&ttl=120",
+        )
+        assertTrue(badPort.isFailure)
+
+        val badTtl = QrPairingPayload.fromUri(
+            "warpstation://pair/v1?id=h&addrs=192.168.1.2&port=48100&fp=${"ab".repeat(32)}&tok=TOKEN1234&ttl=99999",
+        )
+        assertTrue(badTtl.isFailure)
+
+        val nonAsciiTok = QrPairingPayload.fromUri(
+            "warpstation://pair/v1?id=h&addrs=192.168.1.2&port=48100&fp=${"ab".repeat(32)}&tok=TOKÉT123&ttl=120",
+        )
+        assertTrue(nonAsciiTok.isFailure)
+
         val cNonce = ByteArray(16) { 0x41 }
         val hNonce = ByteArray(16) { 0x42 }
         val cFp = ByteArray(32) { 0x43 }

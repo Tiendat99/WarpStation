@@ -26,7 +26,7 @@ impl Default for AbrConfig {
     }
 }
 
-/// Additive-Increase / Multiplicative-Decrease (AIMD) bitrate controller (`PLAN.md §2.2 & §4.3`).
+/// Additive-Increase / Multiplicative-Decrease (AIMD) bitrate controller (`docs/PLAN.md §2.2 & §4.3`).
 #[derive(Debug, Clone)]
 pub struct AimdAbrController {
     config: AbrConfig,
@@ -36,7 +36,10 @@ pub struct AimdAbrController {
 
 impl AimdAbrController {
     #[must_use]
-    pub fn new(initial_bitrate_kbps: u32, config: AbrConfig) -> Self {
+    pub fn new(initial_bitrate_kbps: u32, mut config: AbrConfig) -> Self {
+        if config.min_bitrate_kbps > config.max_bitrate_kbps {
+            std::mem::swap(&mut config.min_bitrate_kbps, &mut config.max_bitrate_kbps);
+        }
         let clamped = initial_bitrate_kbps.clamp(config.min_bitrate_kbps, config.max_bitrate_kbps);
         Self {
             config,
@@ -70,6 +73,7 @@ impl AimdAbrController {
         } else {
             self.clean_streak += 1;
             if self.clean_streak >= 3 {
+                self.clean_streak = 0;
                 let next = prev.saturating_add(self.config.additive_step_kbps);
                 self.current_bitrate_kbps =
                     next.clamp(self.config.min_bitrate_kbps, self.config.max_bitrate_kbps);

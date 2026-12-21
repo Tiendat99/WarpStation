@@ -1,10 +1,11 @@
 //! Dedicated COM `EncodeThread` driving Media Foundation Hardware MFT (`H.264` / `HEVC` / `AV1`) zero-copy
-//! with `CODECAPI_AVLowLatencyMode`, dynamic ABR bitrate updates, and `ForceKeyFrame` (`PLAN.md §4.3 & §8.1`).
+//! with `CODECAPI_AVLowLatencyMode`, dynamic ABR bitrate updates, and `ForceKeyFrame` (`docs/PLAN.md §4.3 & §8.1`).
 
+use std::collections::VecDeque;
 use std::ffi::c_void;
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::JoinHandle;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use warp_proto::control::{HdrMode, VideoCodec};
 use windows::Win32::Foundation::{HMODULE, RPC_E_CHANGED_MODE};
@@ -16,27 +17,28 @@ use windows::Win32::Graphics::Direct3D11::{
 };
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_SAMPLE_DESC};
 use windows::Win32::Graphics::Dxgi::{
-    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIFactory1,
+    CreateDXGIFactory1, DXGI_ADAPTER_FLAG_SOFTWARE, IDXGIDevice, IDXGIFactory1,
 };
 use windows::Win32::Media::MediaFoundation::{
     CODECAPI_AVEncCommonLowLatency, CODECAPI_AVEncCommonMeanBitRate,
     CODECAPI_AVEncCommonRateControlMode, CODECAPI_AVEncCommonRealTime, CODECAPI_AVEncMPVGOPSize,
     CODECAPI_AVEncVideoForceKeyFrame, CODECAPI_AVLowLatencyMode, ICodecAPI, IMFActivate,
-    IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType, IMFSample,
-    IMFTransform, METransformHaveOutput, METransformNeedInput, MF_E_TRANSFORM_NEED_MORE_INPUT,
-    MF_EVENT_FLAG_NONE, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer,
-    MFCreateMediaType, MFCreateSample, MFMediaType_Video, MFSTARTUP_NOSOCKET,
-    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
-    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO,
-    MFT_REGISTER_TYPE_INFO, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264, MFVideoFormat_HEVC,
-    MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive,
-    eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8,
-    eAVEncH265VProfile_Main_420_10,
+    IMFAttributes, IMFDXGIDeviceManager, IMFMediaBuffer, IMFMediaEventGenerator, IMFMediaType,
+    IMFSample, IMFTransform, MEError, METransformDrainComplete, METransformHaveOutput,
+    METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
+    MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
+    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
+    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample, MFMediaType_Video,
+    MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
+    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_ASYNCMFT,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
+    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
+    MFT_OUTPUT_STREAM_INFO, MFT_REGISTER_TYPE_INFO, MFTEnum2, MFTEnumEx, MFVideoFormat_AV1,
+    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010,
+    MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High,
+    eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -79,7 +81,7 @@ enum EncodeCmd {
     Shutdown,
 }
 
-/// Handle to the isolated COM `EncodeThread` (`PLAN.md §8.1`).
+/// Handle to the isolated COM `EncodeThread` (`docs/PLAN.md §8.1`).
 pub struct MfEncodeThread {
     tx: Sender<EncodeCmd>,
     join_handle: Option<JoinHandle<()>>,
@@ -199,17 +201,18 @@ impl Drop for MfSessionGuard {
 
 /// Synchronous wrapper over an Async/Sync Media Foundation Hardware Encoder MFT (`H.264` / `HEVC` / `AV1`).
 pub struct MfHwEncoder {
-    _mf: MfSessionGuard,
-    _dxgi_mgr: IMFDXGIDeviceManager,
-    transform: IMFTransform,
-    event_gen: Option<IMFMediaEventGenerator>,
     codec_api: Option<ICodecAPI>,
+    event_gen: Option<IMFMediaEventGenerator>,
+    transform: IMFTransform,
+    _dxgi_mgr: IMFDXGIDeviceManager,
     is_async: bool,
     pending_need_input: usize,
+    queued_outputs: VecDeque<(Vec<u8>, bool)>,
     allocates_output: bool,
     output_buf_size: u32,
     frame_duration_100ns: i64,
-    frame_index: u64,
+    // Must stay LAST so `MFShutdown()` runs only after every MF COM interface is released.
+    _mf: MfSessionGuard,
 }
 
 impl MfHwEncoder {
@@ -229,19 +232,26 @@ impl MfHwEncoder {
             HdrMode::Sdr8Bit => MFVideoFormat_NV12,
         };
 
-        let transform = activate_hw_encoder(out_subtype)?;
+        let adapter_luid_u64 = d3d_device
+            .cast::<IDXGIDevice>()
+            .ok()
+            .and_then(|dxgi| unsafe { dxgi.GetAdapter() }.ok())
+            .and_then(|ad| unsafe { ad.GetDesc() }.ok())
+            .map(|d| {
+                u64::from(d.AdapterLuid.LowPart) | ((d.AdapterLuid.HighPart as u32 as u64) << 32)
+            });
+        let transform = activate_hw_encoder(out_subtype, adapter_luid_u64)?;
         let attrs = unsafe { transform.GetAttributes() }.ok();
         let is_async = attrs
             .as_ref()
-            .and_then(|a| unsafe { a.GetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK) }.ok())
-            .is_some()
-            || transform.cast::<IMFMediaEventGenerator>().is_ok();
+            .and_then(|a| unsafe { a.GetUINT32(&MF_TRANSFORM_ASYNC) }.ok())
+            .is_some_and(|v| v == 1);
 
-        if let Some(a) = &attrs {
+        if is_async && let Some(a) = &attrs {
             let _ = unsafe { a.SetUINT32(&MF_TRANSFORM_ASYNC_UNLOCK, 1) };
         }
 
-        // Create and bind `IMFDXGIDeviceManager` for zero-copy D3D11 surface encoding (`PLAN.md §8.1`).
+        // Create and bind `IMFDXGIDeviceManager` for zero-copy D3D11 surface encoding (`docs/PLAN.md §8.1`).
         let mut reset_token = 0u32;
         let mut mgr: Option<IMFDXGIDeviceManager> = None;
         unsafe { MFCreateDXGIDeviceManager(&mut reset_token, &mut mgr) }?;
@@ -295,7 +305,7 @@ impl MfHwEncoder {
             transform.SetInputType(0, &in_type, 0)?;
         }
 
-        // 3. Apply Low-Latency `ICodecAPI` settings (`PLAN.md §8.1`).
+        // 3. Apply Low-Latency `ICodecAPI` settings (`docs/PLAN.md §8.1`).
         let codec_api = transform.cast::<ICodecAPI>().ok();
         if let Some(api) = &codec_api {
             let _ = set_codec_bool(api, &CODECAPI_AVLowLatencyMode, true);
@@ -332,17 +342,17 @@ impl MfHwEncoder {
         };
 
         Ok(Self {
-            _mf: mf_guard,
-            _dxgi_mgr: dxgi_mgr,
-            transform,
-            event_gen,
             codec_api,
+            event_gen,
+            transform,
+            _dxgi_mgr: dxgi_mgr,
             is_async,
             pending_need_input: 0,
+            queued_outputs: VecDeque::new(),
             allocates_output,
             output_buf_size,
             frame_duration_100ns: 10_000_000 / i64::from(config.fps.max(1)),
-            frame_index: 0,
+            _mf: mf_guard,
         })
     }
 
@@ -371,30 +381,81 @@ impl MfHwEncoder {
         let buffer: IMFMediaBuffer =
             unsafe { MFCreateDXGISurfaceBuffer(&ID3D11Texture2D::IID, surface, 0, false) }?;
         let sample: IMFSample = unsafe { MFCreateSample() }?;
+        let sample_time_100ns =
+            (capture_timestamp_us.saturating_mul(10)).min(i64::MAX as u64) as i64;
         unsafe {
             sample.AddBuffer(&buffer)?;
-            sample.SetSampleTime((self.frame_index as i64) * self.frame_duration_100ns)?;
+            sample.SetSampleTime(sample_time_100ns)?;
             sample.SetSampleDuration(self.frame_duration_100ns)?;
         }
-        self.frame_index += 1;
 
         if self.is_async
             && let Some(eg) = self.event_gen.clone()
         {
+            const EVENT_TIMEOUT: Duration = Duration::from_millis(2000);
+            let input_deadline = Instant::now() + EVENT_TIMEOUT;
             while self.pending_need_input == 0 {
-                let ev = unsafe { eg.GetEvent(MF_EVENT_FLAG_NONE) }?;
+                let ev = match unsafe { eg.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                    Ok(ev) => ev,
+                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                        if Instant::now() >= input_deadline {
+                            return Err(StreamError::Encoder(
+                                "MF encoder timed out waiting for METransformNeedInput".into(),
+                            ));
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    Err(e) => return Err(StreamError::Windows(e)),
+                };
                 let ty = unsafe { ev.GetType() }?;
                 if ty == METransformNeedInput.0 as u32 {
                     self.pending_need_input += 1;
                 } else if ty == METransformHaveOutput.0 as u32 {
-                    let _ = self.drain_output_sample();
+                    if let Ok(frame) = self.drain_output_sample()
+                        && !frame.0.is_empty()
+                    {
+                        self.queued_outputs.push_back(frame);
+                    }
+                } else if ty == MEError.0 as u32 {
+                    let hr = unsafe { ev.GetStatus() }.unwrap_or_default();
+                    return Err(StreamError::Encoder(format!("MF encoder MEError ({hr:?})")));
+                } else if ty == METransformDrainComplete.0 as u32 {
+                    return Ok(EncodedVideoPacket {
+                        data: Vec::new(),
+                        is_keyframe: false,
+                        encode_time_us: start.elapsed().as_micros() as u64,
+                        capture_timestamp_us,
+                    });
                 }
             }
             self.pending_need_input -= 1;
             unsafe { self.transform.ProcessInput(0, &sample, 0) }?;
 
+            if let Some((data, is_keyframe)) = self.queued_outputs.pop_front() {
+                return Ok(EncodedVideoPacket {
+                    data,
+                    is_keyframe,
+                    encode_time_us: start.elapsed().as_micros() as u64,
+                    capture_timestamp_us,
+                });
+            }
+
+            let output_deadline = Instant::now() + EVENT_TIMEOUT;
             loop {
-                let ev = unsafe { eg.GetEvent(MF_EVENT_FLAG_NONE) }?;
+                let ev = match unsafe { eg.GetEvent(MF_EVENT_FLAG_NO_WAIT) } {
+                    Ok(ev) => ev,
+                    Err(e) if e.code() == MF_E_NO_EVENTS_AVAILABLE => {
+                        if Instant::now() >= output_deadline {
+                            return Err(StreamError::Encoder(
+                                "MF encoder timed out waiting for output event".into(),
+                            ));
+                        }
+                        std::thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    Err(e) => return Err(StreamError::Windows(e)),
+                };
                 let ty = unsafe { ev.GetType() }?;
                 if ty == METransformHaveOutput.0 as u32 {
                     let (data, is_keyframe) = self.drain_output_sample()?;
@@ -407,6 +468,18 @@ impl MfHwEncoder {
                 }
                 if ty == METransformNeedInput.0 as u32 {
                     self.pending_need_input += 1;
+                    return Ok(EncodedVideoPacket {
+                        data: Vec::new(),
+                        is_keyframe: false,
+                        encode_time_us: start.elapsed().as_micros() as u64,
+                        capture_timestamp_us,
+                    });
+                }
+                if ty == MEError.0 as u32 {
+                    let hr = unsafe { ev.GetStatus() }.unwrap_or_default();
+                    return Err(StreamError::Encoder(format!("MF encoder MEError ({hr:?})")));
+                }
+                if ty == METransformDrainComplete.0 as u32 {
                     return Ok(EncodedVideoPacket {
                         data: Vec::new(),
                         is_keyframe: false,
@@ -483,7 +556,7 @@ impl MfHwEncoder {
 
 impl Drop for MfHwEncoder {
     fn drop(&mut self) {
-        // SAFETY: Clean MFT teardown (`PLAN.md §8.1`).
+        // SAFETY: Clean MFT teardown (`docs/PLAN.md §8.1`).
         unsafe {
             let _ = self
                 .transform
@@ -496,7 +569,10 @@ impl Drop for MfHwEncoder {
     }
 }
 
-fn activate_hw_encoder(subtype: GUID) -> Result<IMFTransform, StreamError> {
+fn activate_hw_encoder(
+    subtype: GUID,
+    adapter_luid_u64: Option<u64>,
+) -> Result<IMFTransform, StreamError> {
     let out_info = MFT_REGISTER_TYPE_INFO {
         guidMajorType: MFMediaType_Video,
         guidSubtype: subtype,
@@ -505,16 +581,40 @@ fn activate_hw_encoder(subtype: GUID) -> Result<IMFTransform, StreamError> {
 
     let mut activate_ptr: *mut Option<IMFActivate> = std::ptr::null_mut();
     let mut count: u32 = 0;
-    // SAFETY: Enumerates hardware MFT activators.
-    unsafe {
-        MFTEnumEx(
-            MFT_CATEGORY_VIDEO_ENCODER,
-            flags,
-            None,
-            Some(&out_info),
-            &mut activate_ptr,
-            &mut count,
-        )?;
+
+    // Prefer adapter-matched hardware MFT on Optimus / hybrid-GPU systems via `MFTEnum2`.
+    if let Some(luid) = adapter_luid_u64 {
+        let mut attrs: Option<IMFAttributes> = None;
+        if unsafe { MFCreateAttributes(&mut attrs, 1) }.is_ok()
+            && let Some(a) = attrs
+            && unsafe { a.SetUINT64(&MFT_ENUM_ADAPTER_LUID, luid) }.is_ok()
+        {
+            let _ = unsafe {
+                MFTEnum2(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    flags,
+                    None,
+                    Some(&out_info),
+                    &a,
+                    &mut activate_ptr,
+                    &mut count,
+                )
+            };
+        }
+    }
+
+    if activate_ptr.is_null() || count == 0 {
+        // SAFETY: Fallback enumerating any hardware MFT activator.
+        unsafe {
+            MFTEnumEx(
+                MFT_CATEGORY_VIDEO_ENCODER,
+                flags,
+                None,
+                Some(&out_info),
+                &mut activate_ptr,
+                &mut count,
+            )?;
+        }
     }
     if activate_ptr.is_null() || count == 0 {
         return Err(StreamError::Encoder(format!(

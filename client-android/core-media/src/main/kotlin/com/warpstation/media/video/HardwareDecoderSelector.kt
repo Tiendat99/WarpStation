@@ -6,7 +6,7 @@ import android.media.MediaFormat
 import android.os.Build
 import com.warpstation.proto.tls.VideoCodec
 
-/** Frame presentation pacing strategy (`PLAN.md §8.3`). */
+/** Frame presentation pacing strategy (`docs/PLAN.md §8.3`). */
 enum class FramePacingMode {
     /** Lowest possible input latency: drops stale buffered frames when >= 2 outputs queue up. */
     IMMEDIATE,
@@ -39,7 +39,7 @@ object HardwareDecoderSelector {
         }
 
     /**
-     * Generates the ordered stall/codec-error fallback ladder (`PLAN.md §8.3`):
+     * Generates the ordered stall/codec-error fallback ladder (`docs/PLAN.md §8.3`):
      * e.g. `HEVC LowLatency -> HEVC Safe -> H.264 LowLatency -> H.264 Safe`.
      */
     fun buildFallbackLadder(initialCodec: VideoCodec, hdr10: Boolean): List<DecoderProfile> {
@@ -136,6 +136,12 @@ object HardwareDecoderSelector {
         format.setInteger(MediaFormat.KEY_PRIORITY, 0) // Real-time SoC scheduling priority
         format.setInteger(MediaFormat.KEY_OPERATING_RATE, targetFps.coerceAtLeast(30))
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
+
+        if (profile.hdr10) {
+            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
+            format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
+            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
+        }
 
         if (profile.preferLowLatency) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&

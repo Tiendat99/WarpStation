@@ -142,6 +142,16 @@ pub fn enum_hklm_subkeys(subkey: &str) -> Result<Vec<String>, WinError> {
     enum_subkeys(HKEY_LOCAL_MACHINE, subkey)
 }
 
+/// Convenience helper reading a string value from `HKEY_CURRENT_USER` (keeps higher crates free of `windows` deps).
+pub fn read_hkcu_string(subkey: &str, value_name: &str) -> Result<Option<String>, WinError> {
+    read_reg_string(HKEY_CURRENT_USER, subkey, value_name)
+}
+
+/// Convenience helper listing immediate subkey names under `HKEY_CURRENT_USER\subkey`.
+pub fn enum_hkcu_subkeys(subkey: &str) -> Result<Vec<String>, WinError> {
+    enum_subkeys(HKEY_CURRENT_USER, subkey)
+}
+
 /// Lists immediate subkey names under `root\subkey`.
 pub fn enum_subkeys(root: HKEY, subkey: &str) -> Result<Vec<String>, WinError> {
     let Some(guard) = open_key_read(root, subkey)? else {

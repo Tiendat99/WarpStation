@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
+import android.view.Surface
 import android.view.SurfaceHolder
 import android.view.SurfaceView
 import android.view.WindowManager
@@ -19,11 +20,13 @@ import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
@@ -34,6 +37,7 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -53,7 +57,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import com.warpstation.app.data.AppLanguage
+import com.warpstation.app.R
 import com.warpstation.app.data.ClientPrefsStore
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.data.DisplayFramingMode
@@ -62,6 +66,9 @@ import com.warpstation.app.display.StreamPowerAndWifiGuard
 import com.warpstation.app.stream.quickmenu.InStreamQuickMenuOverlay
 import com.warpstation.app.stream.quickmenu.VirtualGamepadOverlay
 import com.warpstation.app.stream.quickmenu.dispatchShortcutToHost
+import com.warpstation.app.ui.i18n.ProvideWarpLanguage
+import com.warpstation.app.ui.i18n.localizedString
+import com.warpstation.app.ui.i18n.warpString
 import com.warpstation.app.ui.theme.WarpColors
 import com.warpstation.app.ui.theme.WarpStationTheme
 import com.warpstation.input.gamepad.GamepadInputMapper
@@ -82,6 +89,7 @@ import com.warpstation.proto.tls.HostTlsClient
 import com.warpstation.proto.tls.SafeInsets
 import com.warpstation.proto.udp.InputEventKind
 import com.warpstation.proto.udp.PointerUpdate
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.roundToInt
 import kotlinx.coroutines.CoroutineScope
@@ -92,9 +100,11 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
- * Fullscreen low-latency `SurfaceView` streaming activity (`PLAN.md §5.2 & §7 Phase 5`):
+ * Fullscreen low-latency `SurfaceView` streaming activity (`docs/PLAN.md §5.2 & §7 Phase 5`):
  * - `MediaCodec` (`KEY_LOW_LATENCY`, 2-mode frame pacing, `500ms` stall fallback)
  * - `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`)
  * - Unbuffered `GamepadInputMapper`, `HapticsController`, `GyroAimController` (ADS L2 / Always),
@@ -103,6 +113,7 @@ import kotlinx.coroutines.launch
 class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val shuttingDown = AtomicBoolean(false)
+    private val sessionStarting = AtomicBoolean(false)
 
     private lateinit var prefsStore: ClientPrefsStore
     private lateinit var surfaceView: SurfaceView
@@ -112,32 +123,55 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var gyroController: GyroAimController
     private lateinit var trackpadHandler: TouchTrackpadHandler
 
+    @Volatile
     private var tlsClient: HostTlsClient? = null
+
+    @Volatile
     private var mediaClient: MediaStreamClient? = null
+
+    @Volatile
     private var videoDecoder: LowLatencyVideoDecoder? = null
+
+    @Volatile
     private var audioPlayer: LowLatencyAudioPlayer? = null
 
+    @Volatile
     private var activeSessionId: Long = 0L
+
+    @Volatile
     private var streamWidth: Int = 1920
+
+    @Volatile
     private var streamHeight: Int = 1080
+
+    @Volatile
     private var lastSafeInsets = SafeInsets()
+
+    @Volatile
+    private var lastRemoteClipboardText: String? = null
+
+    @Volatile
+    private var lastHeartbeatRttUs: Long = 0L
 
     private var settingsState by mutableStateOf(ClientSettings())
     private var focusActiveState by mutableStateOf(false)
     private var uacActiveState by mutableStateOf(false)
-    private var hostEncodeMsState by mutableStateOf(0f)
-    private var negotiatedSummary by mutableStateOf("Connecting…")
+    private var negotiatedSummary by mutableStateOf("")
+    private var connectFailedState by mutableStateOf(false)
     private var showQuickMenu by mutableStateOf(false)
     private var reconnectingState by mutableStateOf(false)
-    private var lastRemoteClipboardText: String? = null
     private val liveStats = MutableStateFlow(LiveStreamStats())
     private val pointerOverlayState = MutableStateFlow<PointerUpdate?>(null)
+
+    private fun s(resId: Int, vararg args: Any): String =
+        localizedString(this, settingsState.language, resId, *args)
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         prefsStore = ClientPrefsStore(this)
         settingsState = prefsStore.loadSettings()
+        negotiatedSummary = s(R.string.stream_connecting)
         powerWifiGuard = StreamPowerAndWifiGuard(this)
         hapticsController = HapticsController(this).apply { enabled = settingsState.hapticsEnabled }
 
@@ -156,10 +190,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             },
         )
 
+        val currentRot = DisplayProfileProbe.currentDisplay(this)?.rotation ?: Surface.ROTATION_90
         gyroController = GyroAimController(
             context = this,
             mode = settingsState.gyroMode,
             sensitivity = settingsState.gyroSensitivity,
+            displayRotation = currentRot,
             isAdsHeld = { gamepadMapper.isLeftTriggerHeld() },
             onGyroAim = { gyroEv -> mediaClient?.sendInputEvent(gyroEv) },
         )
@@ -177,7 +213,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             isFocusableInTouchMode = true
             gamepadMapper.attachUnbufferedDispatch(this)
             setOnTouchListener { _, ev ->
-                if (settingsState.touchMode == TouchInputMode.TRACKPAD && !showQuickMenu) {
+                if (settingsState.touchMode == TouchInputMode.TRACKPAD && !showQuickMenu && !reconnectingState) {
                     trackpadHandler.onTouchEvent(ev)
                 } else {
                     false
@@ -197,171 +233,254 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val hudCompose = ComposeView(this).apply {
             setContent {
                 WarpStationTheme {
-                    val isVi = settingsState.language == AppLanguage.VI
-                    val density = LocalDensity.current
-                    val stats by liveStats.collectAsState()
-                    val pointer by pointerOverlayState.collectAsState()
-                    var cachedCursorShapeId by remember { mutableStateOf(-1L) }
-                    var cachedCursorBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
-                    pointer?.let { ptr ->
-                        if (ptr.shapeId != cachedCursorShapeId && ptr.bgraPixels.isNotEmpty() && ptr.width > 0 && ptr.height > 0) {
-                            cachedCursorShapeId = ptr.shapeId
-                            cachedCursorBitmap = bgraToImageBitmap(ptr.width, ptr.height, ptr.bgraPixels)
-                        }
-                    }
+                    ProvideWarpLanguage(settingsState.language) {
+                        val density = LocalDensity.current
+                        val stats by liveStats.collectAsState()
+                        val pointer by pointerOverlayState.collectAsState()
+                        var cachedCursorShapeId by remember { mutableStateOf(-1L) }
+                        var cachedCursorBitmap by remember { mutableStateOf<ImageBitmap?>(null) }
 
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        // Decoupled zero-lag Hardware Cursor Overlay
-                        pointer?.let { ptr ->
-                            val bmp = cachedCursorBitmap
-                            if (ptr.visible && bmp != null && streamWidth > 0 && streamHeight > 0) {
-                                val viewW = surfaceView.width.takeIf { it > 0 } ?: streamWidth
-                                val viewH = surfaceView.height.takeIf { it > 0 } ?: streamHeight
-                                val leftOff = surfaceView.left
-                                val topOff = surfaceView.top
-                                val px = leftOff + (ptr.x.toFloat() / streamWidth * viewW).roundToInt() - ptr.hotspotX
-                                val py = topOff + (ptr.y.toFloat() / streamHeight * viewH).roundToInt() - ptr.hotspotY
-                                val wDp = with(density) { ptr.width.toDp() }.coerceAtMost(42.dp)
-                                val hDp = with(density) { ptr.height.toDp() }.coerceAtMost(42.dp)
-                                Image(
-                                    bitmap = bmp,
-                                    contentDescription = null,
-                                    modifier = Modifier
-                                        .offset { IntOffset(px, py) }
-                                        .size(wDp, hDp),
-                                )
+                        LaunchedEffect(pointer?.shapeId) {
+                            val ptr = pointer ?: return@LaunchedEffect
+                            if (ptr.shapeId != cachedCursorShapeId &&
+                                ptr.bgraPixels.isNotEmpty() &&
+                                ptr.width > 0 &&
+                                ptr.height > 0
+                            ) {
+                                val bmp = withContext(Dispatchers.Default) {
+                                    bgraToImageBitmap(ptr.width, ptr.height, ptr.bgraPixels)
+                                }
+                                cachedCursorShapeId = ptr.shapeId
+                                cachedCursorBitmap = bmp
                             }
                         }
 
-                        if (settingsState.touchMode == TouchInputMode.VIRTUAL_PAD && !showQuickMenu) {
-                            VirtualGamepadOverlay(
-                                opacity = settingsState.virtualPadOpacity,
-                                scale = settingsState.virtualPadScale,
-                                onVirtualGamepad = { gp ->
-                                    mediaClient?.sendInputEvent(InputEventKind.Gamepad(gp))
-                                },
-                                onShortcut = { act ->
-                                    dispatchShortcutToHost(
-                                        act,
-                                        sendInput = { mediaClient?.sendInputEvent(it) },
-                                        onRequestIdr = {
-                                            scope.launch {
-                                                runCatching { tlsClient?.requestIdr(activeSessionId, "pad_idr") }
-                                            }
-                                        },
-                                    )
-                                },
-                            )
+                        val hudCutoutMod = if (settingsState.avoidCameraCutout) {
+                            Modifier.displayCutoutPadding()
+                        } else {
+                            Modifier
                         }
 
-                        if (settingsState.showTelemetryPill) {
-                            Row(
-                                modifier = Modifier
-                                    .align(Alignment.TopStart)
-                                    .padding(12.dp)
-                                    .background(Color(0xAA0B0E14), RoundedCornerShape(10.dp))
-                                    .clickable { showQuickMenu = !showQuickMenu }
-                                    .padding(horizontal = 12.dp, vertical = 6.dp),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(gameName, color = WarpColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                                Text(
-                                    text = "${stats.fps} FPS • ${"%.1f".format(stats.rxBitrateKbps / 1000f)} Mbps",
-                                    color = WarpColors.TextMuted,
-                                    fontSize = 11.sp,
-                                )
-                                if (uacActiveState) {
-                                    Text(
-                                        text = if (isVi) "Màn hình khóa" else "Lock Screen",
-                                        color = WarpColors.Warning,
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 11.sp,
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            // Decoupled zero-lag Hardware Cursor Overlay
+                            pointer?.let { ptr ->
+                                val bmp = cachedCursorBitmap
+                                if (ptr.visible && bmp != null && streamWidth > 0 && streamHeight > 0) {
+                                    val viewW = surfaceView.width.takeIf { it > 0 } ?: streamWidth
+                                    val viewH = surfaceView.height.takeIf { it > 0 } ?: streamHeight
+                                    val leftOff = surfaceView.left
+                                    val topOff = surfaceView.top
+                                    val wDp = with(density) { ptr.width.toDp() }.coerceAtMost(42.dp)
+                                    val hDp = with(density) { ptr.height.toDp() }.coerceAtMost(42.dp)
+                                    val wPx = with(density) { wDp.toPx() }
+                                    val hPx = with(density) { hDp.toPx() }
+                                    val hotXScaled = if (ptr.width > 0) ptr.hotspotX * (wPx / ptr.width) else 0f
+                                    val hotYScaled = if (ptr.height > 0) ptr.hotspotY * (hPx / ptr.height) else 0f
+                                    val px = (leftOff + ptr.x.toFloat() / streamWidth * viewW - hotXScaled).roundToInt()
+                                    val py = (topOff + ptr.y.toFloat() / streamHeight * viewH - hotYScaled).roundToInt()
+                                    Image(
+                                        bitmap = bmp,
+                                        contentDescription = null,
+                                        modifier = Modifier
+                                            .offset { IntOffset(px, py) }
+                                            .size(wDp, hDp),
                                     )
                                 }
                             }
-                        }
 
-                        OutlinedButton(
-                            modifier = Modifier
-                                .align(Alignment.TopEnd)
-                                .padding(12.dp),
-                            onClick = { showQuickMenu = !showQuickMenu },
-                        ) {
-                            Text("Menu", fontSize = 11.sp)
-                        }
+                            if (settingsState.touchMode == TouchInputMode.VIRTUAL_PAD && !showQuickMenu && !reconnectingState) {
+                                Box(modifier = Modifier.fillMaxSize().then(hudCutoutMod)) {
+                                    VirtualGamepadOverlay(
+                                        opacity = settingsState.virtualPadOpacity,
+                                        scale = settingsState.virtualPadScale,
+                                        onVirtualGamepad = { gp ->
+                                            mediaClient?.sendInputEvent(InputEventKind.Gamepad(gp))
+                                        },
+                                        onShortcut = { act ->
+                                            dispatchShortcutToHost(
+                                                act,
+                                                sendInput = { mediaClient?.sendInputEvent(it) },
+                                                onRequestIdr = {
+                                                    scope.launch {
+                                                        runCatching { tlsClient?.requestIdr(activeSessionId, "pad_idr") }
+                                                    }
+                                                },
+                                            )
+                                        },
+                                    )
+                                }
+                            }
 
-                        if (reconnectingState) {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(WarpColors.Background.copy(alpha = 0.84f)),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Column(
+                            if (settingsState.showTelemetryPill) {
+                                Row(
                                     modifier = Modifier
-                                        .background(WarpColors.Surface, RoundedCornerShape(16.dp))
-                                        .border(1.5.dp, WarpColors.Primary, RoundedCornerShape(16.dp))
-                                        .padding(24.dp),
-                                    horizontalAlignment = Alignment.CenterHorizontally,
+                                        .align(Alignment.TopStart)
+                                        .then(hudCutoutMod)
+                                        .padding(12.dp)
+                                        .background(Color(0xAA0B0E14), RoundedCornerShape(10.dp))
+                                        .clickable { showQuickMenu = !showQuickMenu }
+                                        .padding(horizontal = 12.dp, vertical = 6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
                                 ) {
+                                    Text(gameName, color = WarpColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    val mbps = String.format(Locale.US, "%.1f", stats.rxBitrateKbps / 1000f)
                                     Text(
-                                        text = if (isVi) "ĐANG KẾT NỐI LẠI" else "RECONNECTING",
-                                        color = WarpColors.Secondary,
-                                        fontSize = 12.sp,
-                                        fontWeight = FontWeight.Bold,
+                                        text = if (stats.fps > 0) {
+                                            "${stats.fps} FPS • $mbps Mbps"
+                                        } else {
+                                            negotiatedSummary
+                                        },
+                                        color = WarpColors.TextSecondary,
+                                        fontSize = 11.sp,
                                     )
-                                    Spacer(Modifier.height(8.dp))
-                                    Text(
-                                        text = if (isVi) "Đang đưa bạn trở lại game..." else "Bringing you back into your game...",
-                                        color = WarpColors.TextPrimary,
-                                        fontSize = 16.sp,
-                                        fontWeight = FontWeight.Bold,
-                                    )
-                                    Spacer(Modifier.height(14.dp))
-                                    Button(
-                                        colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Error),
-                                        onClick = { finishCleanly("instant_resume_cancelled") },
-                                    ) {
+                                    if (uacActiveState) {
                                         Text(
-                                            text = if (isVi) "Thoát" else "Leave",
-                                            color = WarpColors.Background,
+                                            text = warpString(R.string.stream_lock_screen),
+                                            color = WarpColors.Warning,
                                             fontWeight = FontWeight.Bold,
+                                            fontSize = 11.sp,
                                         )
                                     }
                                 }
                             }
-                        }
 
-                        if (showQuickMenu) {
-                            InStreamQuickMenuOverlay(
-                                gameName = gameName,
-                                focusActive = focusActiveState,
-                                stats = stats,
-                                settings = settingsState,
-                                onUpdateSettings = { transform ->
-                                    val next = transform(settingsState)
-                                    settingsState = next
-                                    prefsStore.saveSettings(next)
-                                    applyRuntimeSettings(next)
-                                },
-                                onShortcut = { act ->
-                                    dispatchShortcutToHost(
-                                        act,
-                                        sendInput = { mediaClient?.sendInputEvent(it) },
-                                        onRequestIdr = {
-                                            scope.launch {
-                                                runCatching { tlsClient?.requestIdr(activeSessionId, "quick_menu") }
+                            OutlinedButton(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .then(hudCutoutMod)
+                                    .padding(12.dp),
+                                onClick = { showQuickMenu = !showQuickMenu },
+                            ) {
+                                Text(warpString(R.string.stream_menu_btn), fontSize = 11.sp)
+                            }
+
+                            if (connectFailedState && !reconnectingState) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(WarpColors.Background.copy(alpha = 0.88f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {},
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .background(WarpColors.Surface, RoundedCornerShape(16.dp))
+                                            .border(1.5.dp, WarpColors.Error, RoundedCornerShape(16.dp))
+                                            .padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                                    ) {
+                                        Text(
+                                            text = negotiatedSummary.ifBlank { warpString(R.string.stream_connect_failed) },
+                                            color = WarpColors.TextPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                                            OutlinedButton(onClick = { finishCleanly("connect_failed_leave") }) {
+                                                Text(warpString(R.string.action_leave))
                                             }
-                                        },
-                                        onSyncClipboard = { pushLocalClipboardToHost() },
-                                    )
-                                },
-                                onDisconnect = { quitGame ->
-                                    finishCleanly(if (quitGame) "quit_game" else "user_disconnect")
-                                },
-                                onDismiss = { showQuickMenu = false },
-                            )
+                                            Button(
+                                                colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
+                                                onClick = {
+                                                    connectFailedState = false
+                                                    negotiatedSummary = s(R.string.stream_connecting)
+                                                    startSessionOnSurface(surfaceView.holder)
+                                                },
+                                            ) {
+                                                Text(
+                                                    text = warpString(R.string.action_retry),
+                                                    color = WarpColors.Background,
+                                                    fontWeight = FontWeight.Bold,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (reconnectingState) {
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .background(WarpColors.Background.copy(alpha = 0.84f))
+                                        .clickable(
+                                            interactionSource = remember { MutableInteractionSource() },
+                                            indication = null,
+                                            onClick = {},
+                                        ),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .background(WarpColors.Surface, RoundedCornerShape(16.dp))
+                                            .border(1.5.dp, WarpColors.Primary, RoundedCornerShape(16.dp))
+                                            .padding(24.dp),
+                                        horizontalAlignment = Alignment.CenterHorizontally,
+                                    ) {
+                                        Text(
+                                            text = warpString(R.string.stream_reconnecting_badge),
+                                            color = WarpColors.Secondary,
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.height(8.dp))
+                                        Text(
+                                            text = warpString(R.string.stream_reconnecting_desc),
+                                            color = WarpColors.TextPrimary,
+                                            fontSize = 16.sp,
+                                            fontWeight = FontWeight.Bold,
+                                        )
+                                        Spacer(Modifier.height(14.dp))
+                                        Button(
+                                            colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Error),
+                                            onClick = { finishCleanly("instant_resume_cancelled") },
+                                        ) {
+                                            Text(
+                                                text = warpString(R.string.action_leave),
+                                                color = WarpColors.Background,
+                                                fontWeight = FontWeight.Bold,
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (showQuickMenu) {
+                                InStreamQuickMenuOverlay(
+                                    gameName = gameName,
+                                    focusActive = focusActiveState,
+                                    stats = stats,
+                                    settings = settingsState,
+                                    onUpdateSettings = { transform ->
+                                        val next = transform(settingsState)
+                                        settingsState = next
+                                        prefsStore.saveSettings(next)
+                                        applyRuntimeSettings(next)
+                                    },
+                                    onShortcut = { act ->
+                                        dispatchShortcutToHost(
+                                            act,
+                                            sendInput = { mediaClient?.sendInputEvent(it) },
+                                            onRequestIdr = {
+                                                scope.launch {
+                                                    runCatching { tlsClient?.requestIdr(activeSessionId, "quick_menu") }
+                                                }
+                                            },
+                                            onSyncClipboard = { pushLocalClipboardToHost() },
+                                        )
+                                    },
+                                    onDisconnect = { quitGame ->
+                                        finishCleanly(if (quitGame) "quit_game" else "user_disconnect")
+                                    },
+                                    onDismiss = { showQuickMenu = false },
+                                )
+                            }
                         }
                     }
                 }
@@ -375,7 +494,20 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             ),
         )
         setContentView(container)
-        gyroController.start()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        gyroController.displayRotation = DisplayProfileProbe.currentDisplay(this)?.rotation ?: Surface.ROTATION_90
+        if (!shuttingDown.get()) {
+            gyroController.start()
+        }
+    }
+
+    override fun onPause() {
+        gyroController.stop()
+        hapticsController.stopAll()
+        super.onPause()
     }
 
     private fun applyRuntimeSettings(next: ClientSettings) {
@@ -385,25 +517,36 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         gyroController.sensitivity = next.gyroSensitivity
         videoDecoder?.pacingMode = next.pacingMode
         runOnUiThread {
-            applyDisplayFramingLayout(next.framingMode, next.avoidCameraCutout, lastSafeInsets)
+            if (!isDestroyed && !isFinishing) {
+                applyDisplayFramingLayout(next.framingMode, next.avoidCameraCutout, lastSafeInsets)
+            }
         }
     }
 
     override fun surfaceCreated(holder: SurfaceHolder) {
-        startSessionOnSurface(holder)
+        if (activeSessionId == 0L) {
+            startSessionOnSurface(holder)
+        }
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
         runOnUiThread {
-            applyDisplayFramingLayout(settingsState.framingMode, settingsState.avoidCameraCutout, lastSafeInsets)
+            if (!isDestroyed && !isFinishing) {
+                applyDisplayFramingLayout(settingsState.framingMode, settingsState.avoidCameraCutout, lastSafeInsets)
+            }
         }
     }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
-        finishCleanly("surface_destroyed")
+        if (isFinishing || isDestroyed) {
+            finishCleanly("surface_destroyed")
+        }
     }
 
     private fun startSessionOnSurface(holder: SurfaceHolder) {
+        if (shuttingDown.get() || !holder.surface.isValid) return
+        if (!sessionStarting.compareAndSet(false, true)) return
+
         val settings = settingsState
         val clientUuid = prefsStore.getOrCreateClientUuid()
         val hostAddr = intent.getStringExtra(EXTRA_HOST_ADDRESS).orEmpty()
@@ -412,7 +555,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: "desktop"
 
         if (hostAddr.isBlank()) {
-            negotiatedSummary = if (settings.language == AppLanguage.VI) "Chưa kết nối PC" else "No PC linked"
+            sessionStarting.set(false)
+            negotiatedSummary = s(R.string.status_no_pc_linked)
+            connectFailedState = true
             return
         }
 
@@ -425,8 +570,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         lastSafeInsets = displayProfile.safeInsets
 
         scope.launch {
+            var localTls: HostTlsClient? = null
             runCatching {
                 val tls = HostTlsClient.connect(hostAddr, controlPort, expectedFingerprintHex = certFp)
+                if (shuttingDown.get() || !holder.surface.isValid) {
+                    runCatching { tls.close() }
+                    return@launch
+                }
+                localTls = tls
                 tlsClient = tls
                 tls.hello(clientUuid, android.os.Build.MODEL)
 
@@ -448,18 +599,26 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         controllerMode = settings.controllerMode,
                     ),
                 )
+                if (shuttingDown.get() || !holder.surface.isValid) {
+                    runCatching { tls.stopSession(ack.sessionId, "surface_aborted") }
+                    runCatching { tls.close() }
+                    return@launch
+                }
                 tls to ack
             }.onSuccess { (tls, ack) ->
                 activeSessionId = ack.sessionId
                 streamWidth = ack.negotiatedWidth
                 streamHeight = ack.negotiatedHeight
                 focusActiveState = ack.focusActive
+                connectFailedState = false
                 negotiatedSummary = "${ack.negotiatedFps} FPS"
 
                 runOnUiThread {
-                    applyDisplayFramingLayout(settings.framingMode, settings.avoidCameraCutout, displayProfile.safeInsets)
-                    DisplayProfileProbe.lockRefreshRate(this@StreamActivity, holder.surface, ack.negotiatedFps)
-                    powerWifiGuard.acquire()
+                    if (!isDestroyed && !isFinishing) {
+                        applyDisplayFramingLayout(settings.framingMode, settings.avoidCameraCutout, displayProfile.safeInsets)
+                        DisplayProfileProbe.lockRefreshRate(this@StreamActivity, holder.surface, ack.negotiatedFps)
+                        powerWifiGuard.acquire()
+                    }
                 }
 
                 val dec = LowLatencyVideoDecoder(
@@ -469,7 +628,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     targetFps = ack.negotiatedFps,
                     initialCodec = ack.codec,
                     hdr10 = ack.hdrMode == HdrMode.Hdr10,
-                    pacingMode = settings.pacingMode,
+                    initialPacingMode = settings.pacingMode,
                     onRequestIdr = {
                         scope.launch { runCatching { tlsClient?.requestIdr(activeSessionId, "decoder_idr") } }
                     },
@@ -485,7 +644,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     aeadKey = keyBytes,
                     videoDecoder = dec,
                     audioPlayer = aud,
+                    rttUsProvider = { lastHeartbeatRttUs },
                 )
+                keyBytes.fill(0)
                 mediaClient = mc
                 scope.launch {
                     mc.stats.collect { liveStats.value = it }
@@ -493,13 +654,17 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 scope.launch {
                     mc.pointerState.collect { pointerOverlayState.value = it }
                 }
-                // Listen for Host -> Client TLS control messages (`RumbleEvent`, `HostTelemetry`, `StopSession`).
                 scope.launch {
                     listenControlEvents(tls, hostAddr, controlPort, certFp, clientUuid)
                 }
             }.onFailure {
-                negotiatedSummary = if (settings.language == AppLanguage.VI) "Không kết nối được PC" else "Could not connect to PC"
+                runCatching { localTls?.close() }
+                if (!shuttingDown.get()) {
+                    negotiatedSummary = s(R.string.stream_connect_failed)
+                    connectFailedState = true
+                }
             }
+            sessionStarting.set(false)
         }
     }
 
@@ -511,10 +676,18 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         clientUuid: String,
     ) {
         var tls = initialTls
+        var lastHeartbeatSentMs = 0L
         while (!shuttingDown.get() && scope.isActive) {
             tls.setReadTimeout(250)
             var explicitStop = false
             while (!shuttingDown.get() && scope.isActive) {
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastHeartbeatSentMs >= 2000L) {
+                    lastHeartbeatSentMs = nowMs
+                    runCatching {
+                        tls.sendControl(ControlMessage.Heartbeat(timestampUs = System.nanoTime() / 1000L))
+                    }
+                }
                 val msg = try {
                     tls.readControl()
                 } catch (_: java.net.SocketTimeoutException) {
@@ -524,6 +697,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 }
 
                 when (msg) {
+                    is ControlMessage.HeartbeatAck -> {
+                        val rtt = (System.nanoTime() / 1000L) - msg.timestampUs
+                        if (rtt in 1L..5_000_000L) {
+                            lastHeartbeatRttUs = rtt
+                        }
+                    }
                     is ControlMessage.RumbleEvent -> {
                         hapticsController.applyRumble(
                             lowFreqMotor = msg.lowFreqMotor,
@@ -534,7 +713,6 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     is ControlMessage.HostTelemetry -> {
                         focusActiveState = msg.focusActive
                         uacActiveState = msg.uacSecureDesktop
-                        hostEncodeMsState = msg.encodeTimeUs / 1000f
                     }
                     is ControlMessage.ClipboardSync -> {
                         if (msg.text.isNotEmpty() && msg.text != lastRemoteClipboardText) {
@@ -547,7 +725,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     }
                     is ControlMessage.StopSession -> {
                         explicitStop = true
-                        finishCleanly("host_stopped: ${msg.reason}")
+                        finishCleanly("host_stopped")
                         break
                     }
                     else -> Unit
@@ -556,9 +734,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
             if (explicitStop || shuttingDown.get() || !scope.isActive) break
 
-            // Seamless 15-second Instant Resume loop without dropping StreamActivity or flashing PC monitors
+            // Seamless 15-second Instant Resume loop without dropping StreamActivity
             reconnectingState = true
-            negotiatedSummary = if (settingsState.language == AppLanguage.VI) "Đang kết nối lại..." else "Reconnecting..."
+            negotiatedSummary = s(R.string.stream_reconnecting_desc)
             runCatching { tls.close() }
             var resumedTls: HostTlsClient? = null
             val deadline = System.currentTimeMillis() + 15_000L
@@ -587,7 +765,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 tlsClient = resumedTls
                 reconnectingState = false
                 mediaClient?.sendInputEvent(InputEventKind.MouseMove(0, 0, 0, 0, isAbsolute = false))
-                negotiatedSummary = if (settingsState.language == AppLanguage.VI) "Đã trở lại game" else "Back in game"
+                negotiatedSummary = s(R.string.stream_back_in_game)
             } else {
                 reconnectingState = false
                 finishCleanly("instant_resume_timeout")
@@ -615,7 +793,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private fun pushLocalClipboardToHost() {
         runOnUiThread {
             val cm = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return@runOnUiThread
-            val text = cm.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
+            val clip = cm.primaryClip ?: return@runOnUiThread
+            if (clip.itemCount <= 0) return@runOnUiThread
+            val text = clip.getItemAt(0)?.coerceToText(this)?.toString().orEmpty()
             if (text.isNotEmpty() && text != lastRemoteClipboardText) {
                 lastRemoteClipboardText = text
                 scope.launch {
@@ -648,17 +828,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val availW = (totalW - padL - padR).coerceAtLeast(1)
         val availH = (totalH - padT - padB).coerceAtLeast(1)
 
-        // Strict aspect-ratio protection:
         // When mirroring the PC physical monitor (non-FOCUS / no dedicated virtual display),
-        // ALWAYS preserve exact aspect ratio (FIT) so the image never stretches horizontally!
-        // FILL/STRETCH are only allowed when GPU renders natively for the phone in FOCUS Mode.
+        // ALWAYS preserve exact aspect ratio (FIT) so the image never distorts.
         val effectiveFraming = if (focusActiveState) framing else DisplayFramingMode.FIT
 
         val streamRatio = streamWidth.toFloat() / streamHeight.coerceAtLeast(1).toFloat()
         val viewRatio = availW.toFloat() / availH.toFloat()
 
         val (targetW, targetH) = when (effectiveFraming) {
-            DisplayFramingMode.STRETCH -> availW to availH
             DisplayFramingMode.FIT -> {
                 if (streamRatio > viewRatio) {
                     availW to (availW / streamRatio).roundToInt()
@@ -675,13 +852,15 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             }
         }
 
-        parent.setPadding(padL, padT, padR, padB)
-        surfaceView.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+        // Apply cutout margin ONLY to surfaceView (never root scrim/HUD overlays)
+        surfaceView.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER).apply {
+            setMargins(padL, padT, padR, padB)
+        }
     }
 
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (!showQuickMenu && gamepadMapper.onKeyEvent(event)) return true
+        if (!showQuickMenu && !reconnectingState && gamepadMapper.onKeyEvent(event)) return true
         if (event.keyCode == KeyEvent.KEYCODE_BACK && event.action == KeyEvent.ACTION_UP) {
             showQuickMenu = !showQuickMenu
             return true
@@ -690,22 +869,38 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun dispatchGenericMotionEvent(ev: MotionEvent): Boolean {
-        if (!showQuickMenu && gamepadMapper.onGenericMotionEvent(surfaceView, ev)) return true
+        if (!showQuickMenu && !reconnectingState && gamepadMapper.onGenericMotionEvent(surfaceView, ev)) return true
         return super.dispatchGenericMotionEvent(ev)
     }
 
     private fun finishCleanly(reason: String) {
         if (!shuttingDown.compareAndSet(false, true)) return
         gyroController.stop()
-        hapticsController.stopAll()
+        hapticsController.stopAll(gamepadMapper.activeDeviceIds())
         powerWifiGuard.release()
-        scope.launch {
-            runCatching { tlsClient?.stopSession(activeSessionId, reason) }
-            runCatching { tlsClient?.close() }
+
+        val tls = tlsClient
+        val sessId = activeSessionId
+        tlsClient = null
+        val mc = mediaClient
+        mediaClient = null
+        val dec = videoDecoder
+        videoDecoder = null
+        val aud = audioPlayer
+        audioPlayer = null
+
+        val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        cleanupScope.launch {
+            withTimeoutOrNull(1500L) {
+                runCatching { tls?.stopSession(sessId, reason) }
+                runCatching { tls?.close() }
+                runCatching { mc?.close() }
+                runCatching { dec?.close() }
+                runCatching { aud?.close() }
+            }
+            cleanupScope.cancel()
         }
-        runCatching { mediaClient?.close() }
-        runCatching { videoDecoder?.close() }
-        runCatching { audioPlayer?.close() }
+
         if (!isFinishing) {
             runOnUiThread { finish() }
         }
@@ -718,10 +913,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     companion object {
-        const val EXTRA_HOST_ADDRESS = "host_address"
-        const val EXTRA_CONTROL_PORT = "control_port"
-        const val EXTRA_CERT_FP = "cert_fp"
-        const val EXTRA_GAME_ID = "game_id"
-        const val EXTRA_GAME_NAME = "game_name"
+        const val EXTRA_HOST_ADDRESS = "com.warpstation.app.EXTRA_HOST_ADDRESS"
+        const val EXTRA_CONTROL_PORT = "com.warpstation.app.EXTRA_CONTROL_PORT"
+        const val EXTRA_CERT_FP = "com.warpstation.app.EXTRA_CERT_FP"
+        const val EXTRA_GAME_ID = "com.warpstation.app.EXTRA_GAME_ID"
+        const val EXTRA_GAME_NAME = "com.warpstation.app.EXTRA_GAME_NAME"
     }
 }

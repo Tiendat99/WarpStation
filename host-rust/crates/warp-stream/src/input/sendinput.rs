@@ -1,4 +1,6 @@
-//! Low-latency Windows `SendInput` keyboard/mouse/gyro injector & cursor state tracker (`PLAN.md §4.6`).
+//! Low-latency Windows `SendInput` keyboard/mouse/gyro injector & cursor state tracker (`docs/PLAN.md §4.6`).
+
+use std::time::Instant;
 
 use warp_proto::input::{GamepadState, InputEventKind, xinput_buttons};
 use windows::Win32::Foundation::RECT;
@@ -6,11 +8,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
     KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_HWHEEL,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL,
-    MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
+    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL, MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSEINPUT, SendInput,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CURSOR_SHOWING, CURSORINFO, GetClipCursor, GetCursorInfo,
+    CURSOR_SHOWING, CURSORINFO, GetClipCursor, GetCursorInfo, GetSystemMetrics, SM_CXVIRTUALSCREEN,
+    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 use crate::StreamError;
@@ -61,7 +64,7 @@ impl SendInputInjector {
                         abs_x as i32,
                         abs_y as i32,
                         0,
-                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
+                        MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
                     )
                 } else {
                     mouse_input(dx as i32, dy as i32, 0, MOUSEEVENTF_MOVE)
@@ -187,10 +190,17 @@ pub fn query_host_cursor_snapshot() -> Option<HostCursorSnapshot> {
         GetCursorInfo(&mut info).ok()?;
 
         let mut clip = RECT::default();
+        let vs_left = GetSystemMetrics(SM_XVIRTUALSCREEN);
+        let vs_top = GetSystemMetrics(SM_YVIRTUALSCREEN);
+        let vs_right = vs_left + GetSystemMetrics(SM_CXVIRTUALSCREEN);
+        let vs_bottom = vs_top + GetSystemMetrics(SM_CYVIRTUALSCREEN);
         let clipped = GetClipCursor(&mut clip).is_ok()
             && (clip.right - clip.left) > 0
             && (clip.bottom - clip.top) > 0
-            && (clip.right - clip.left) < 16_384;
+            && (clip.left > vs_left
+                || clip.top > vs_top
+                || clip.right < vs_right
+                || clip.bottom < vs_bottom);
 
         Some(HostCursorSnapshot {
             visible: (info.flags.0 & CURSOR_SHOWING.0) != 0,
@@ -260,15 +270,16 @@ mod tests {
 }
 
 /// Zero-driver `GamepadBackend` translating Android `GamepadState` into `SendInput` WASD + Mouse
-/// for keyboard-only PC games and Steam Big Picture navigation (`PLAN.md §4.2`).
+/// for keyboard-only PC games and Steam Big Picture navigation (`docs/PLAN.md §4.2`).
 #[derive(Debug, Default)]
 pub struct GamepadToKbMouseMapper {
     injector: SendInputInjector,
     held_keys: [bool; 12],
     held_lmb: bool,
     held_rmb: bool,
-    rx_rem: f32,
-    ry_rem: f32,
+    rx_rem: [f32; 4],
+    ry_rem: [f32; 4],
+    last_look_instant: [Option<Instant>; 4],
 }
 
 impl GamepadToKbMouseMapper {
@@ -334,22 +345,31 @@ impl GamepadToKbMouseMapper {
             });
         }
 
+        let slot = (state.controller_index as usize).min(3);
+        let now = Instant::now();
+        let dt_scale = self.last_look_instant[slot]
+            .replace(now)
+            .map_or(1.0_f32, |prev| {
+                let dt_s = now.duration_since(prev).as_secs_f32().clamp(0.001, 0.1);
+                dt_s / (1.0 / 60.0)
+            });
+
         let rx = if state.thumb_rx.abs() > 4_000 {
-            f32::from(state.thumb_rx) / 32767.0 * 14.0
+            f32::from(state.thumb_rx) / 32767.0 * 14.0 * dt_scale
         } else {
             0.0
         };
         let ry = if state.thumb_ry.abs() > 4_000 {
-            -f32::from(state.thumb_ry) / 32767.0 * 14.0
+            -f32::from(state.thumb_ry) / 32767.0 * 14.0 * dt_scale
         } else {
             0.0
         };
-        self.rx_rem += rx;
-        self.ry_rem += ry;
-        let dx = self.rx_rem.trunc() as i16;
-        let dy = self.ry_rem.trunc() as i16;
-        self.rx_rem -= f32::from(dx);
-        self.ry_rem -= f32::from(dy);
+        self.rx_rem[slot] += rx;
+        self.ry_rem[slot] += ry;
+        let dx = self.rx_rem[slot].trunc() as i16;
+        let dy = self.ry_rem[slot].trunc() as i16;
+        self.rx_rem[slot] -= f32::from(dx);
+        self.ry_rem[slot] -= f32::from(dy);
         if dx != 0 || dy != 0 {
             out.push(InputEventKind::MouseMove {
                 dx,
@@ -369,8 +389,17 @@ impl GamepadBackend for GamepadToKbMouseMapper {
     }
 
     fn set_state(&mut self, state: &GamepadState) -> Result<(), StreamError> {
+        let mut first_err: Option<StreamError> = None;
         for ev in self.compute_delta_events(state) {
-            let _ = self.injector.inject(&ev);
+            if let Err(err) = self.injector.inject(&ev) {
+                eprintln!("warp-stream: SendInput error (possible UIPI block): {err}");
+                if first_err.is_none() {
+                    first_err = Some(err);
+                }
+            }
+        }
+        if let Some(err) = first_err {
+            return Err(err);
         }
         Ok(())
     }

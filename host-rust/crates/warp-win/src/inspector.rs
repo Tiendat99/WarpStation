@@ -315,10 +315,11 @@ pub fn inspect_service(service_name: &str) -> ServiceReport {
     // SAFETY: Probing required buffer size for `QueryServiceConfigW`.
     let _ = unsafe { QueryServiceConfigW(svc_guard.0, None, 0, &mut cfg_needed) };
     let start_type = if cfg_needed >= size_of::<QUERY_SERVICE_CONFIGW>() as u32 {
-        let mut buf = vec![0u8; cfg_needed as usize];
+        let mut buf = vec![0u64; (cfg_needed as usize).div_ceil(size_of::<u64>())];
+        let buf_bytes = (buf.len() * size_of::<u64>()) as u32;
         let cfg_ptr = buf.as_mut_ptr().cast::<QUERY_SERVICE_CONFIGW>();
-        // SAFETY: `buf` is at least `cfg_needed` bytes as requested by `QueryServiceConfigW`.
-        unsafe { QueryServiceConfigW(svc_guard.0, Some(cfg_ptr), cfg_needed, &mut cfg_needed) }
+        // SAFETY: `buf` is 8-byte aligned and at least `cfg_needed` bytes as requested by `QueryServiceConfigW`.
+        unsafe { QueryServiceConfigW(svc_guard.0, Some(cfg_ptr), buf_bytes, &mut cfg_needed) }
             .ok()
             .map(|()| {
                 // SAFETY: `QueryServiceConfigW` succeeded and populated `cfg_ptr`.
@@ -383,7 +384,8 @@ fn query_active_power_scheme() -> Option<PowerSchemeReport> {
             )
         };
         if err.is_ok() {
-            let words: Vec<u16> = buf[..byte_len as usize]
+            let valid_len = (byte_len as usize).min(buf.len());
+            let words: Vec<u16> = buf[..valid_len]
                 .chunks_exact(2)
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
@@ -417,10 +419,15 @@ fn inspect_wlan(is_elevated: bool) -> WlanReport {
     // SAFETY: Read-only WLAN API handle acquisition.
     let err = unsafe { WlanOpenHandle(2, None, &mut negotiated, &mut handle) };
     if err != 0 {
+        let note = match err {
+            5 => "WLAN AutoConfig access denied (ERROR_ACCESS_DENIED)".to_string(),
+            1062 => "WLAN AutoConfig service (WlanSvc) is not running".to_string(),
+            _ => format!("WlanOpenHandle failed (code {err})"),
+        };
         return WlanReport {
-            service_available: false,
+            service_available: err == 5,
             interfaces: Vec::new(),
-            note: format!("WLAN AutoConfig unavailable or no Wi-Fi adapter (code {err})"),
+            note,
         };
     }
     let handle_guard = WlanHandleGuard(handle);
@@ -685,10 +692,24 @@ fn get_dev_reg_multi_sz(
 }
 
 fn inspect_vdd_drivers(display_devices: &[PnpDisplayDevice]) -> Vec<VddDriverReport> {
-    let mtt_matches = count_matching_devices(
-        display_devices,
-        &["mttvdd", "virtual display driver", "virtualdrivers"],
-    );
+    let mtt_matches = display_devices
+        .iter()
+        .filter(|dev| {
+            let svc = dev.service.as_deref().unwrap_or("").to_ascii_lowercase();
+            let desc = dev.description.to_ascii_lowercase();
+            let mfg = dev
+                .manufacturer
+                .as_deref()
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let hw = dev.hardware_ids.join(" ").to_ascii_lowercase();
+            svc == "mttvdd"
+                || hw.contains("mttvdd")
+                || mfg.contains("virtualdrivers")
+                || desc == "virtual display driver"
+                || desc.starts_with("virtual display driver (")
+        })
+        .count();
     let mtt_pipe = pipe_exists(r"\\.\pipe\MTTVirtualDisplayPipe");
     let mtt_reg = open_key_read(HKEY_LOCAL_MACHINE, r"SOFTWARE\MttVDD")
         .ok()
@@ -787,20 +808,7 @@ fn pipe_exists(pipe_path: &str) -> bool {
 }
 
 fn format_guid(g: &GUID) -> String {
-    format!(
-        "{{{:08X}-{:04X}-{:04X}-{:02X}{:02X}-{:02X}{:02X}{:02X}{:02X}{:02X}{:02X}}}",
-        g.data1,
-        g.data2,
-        g.data3,
-        g.data4[0],
-        g.data4[1],
-        g.data4[2],
-        g.data4[3],
-        g.data4[4],
-        g.data4[5],
-        g.data4[6],
-        g.data4[7],
-    )
+    crate::watchdog::format_guid_braced(g)
 }
 
 #[cfg(test)]

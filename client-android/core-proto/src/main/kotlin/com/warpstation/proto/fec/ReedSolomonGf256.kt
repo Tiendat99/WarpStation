@@ -2,6 +2,8 @@ package com.warpstation.proto.fec
 
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * GF(2^8) finite field + Vandermonde Reed-Solomon erasure codec matching Rust `reed-solomon-erasure 6.0`
@@ -239,6 +241,15 @@ class ReedSolomonGf256(
         }
         return missingData.size
     }
+
+    companion object {
+        private val codecCache = ConcurrentHashMap<Int, ReedSolomonGf256>()
+
+        fun cached(dataShardCount: Int, parityShardCount: Int): ReedSolomonGf256 {
+            val key = (dataShardCount shl 8) or parityShardCount
+            return codecCache.getOrPut(key) { ReedSolomonGf256(dataShardCount, parityShardCount) }
+        }
+    }
 }
 
 data class VideoShardHeader(
@@ -295,7 +306,10 @@ data class ReassembledVideoFrame(
     val fecRecoveredShards: Int,
 )
 
-class VideoFrameReassembler(private val maxInFlightFrames: Int = 16) {
+class VideoFrameReassembler(
+    private val maxInFlightFrames: Int = 16,
+    private val maxCompletedHistory: Int = 64,
+) {
     private class FrameState(
         val dataShards: Int,
         val parityShards: Int,
@@ -305,21 +319,46 @@ class VideoFrameReassembler(private val maxInFlightFrames: Int = 16) {
     ) {
         val shards = arrayOfNulls<ByteArray>(dataShards + parityShards)
         var receivedCount: Int = 0
+        var receivedDataCount: Int = 0
         var completed: Boolean = false
     }
 
     private val inFlight = LinkedHashMap<Long, FrameState>()
+    private val completedFrameIds = LinkedHashSet<Long>()
+    private val unrecoveredCounter = AtomicLong(0L)
+
+    val unrecoveredFramesCount: Long
+        get() = unrecoveredCounter.get()
+
+    fun drainUnrecoveredFrames(): Long = unrecoveredCounter.getAndSet(0L)
 
     fun pushShard(shard: EncodedVideoShard): ReassembledVideoFrame? {
         val h = shard.header
         val total = h.dataShards + h.parityShards
-        require(h.dataShards > 0 && h.parityShards > 0 && h.shardIndex < total) {
+        require(
+            h.dataShards > 0 &&
+                h.parityShards > 0 &&
+                total <= 255 &&
+                h.shardIndex in 0 until total &&
+                h.shardPayloadLen > 0,
+        ) {
             "Invalid shard geometry"
         }
+        val maxFrameBytes = h.dataShards.toLong() * h.shardPayloadLen.toLong()
+        require(h.frameByteLen >= 0 && h.frameByteLen.toLong() <= maxFrameBytes) {
+            "Invalid frameByteLen: ${h.frameByteLen} > $maxFrameBytes"
+        }
+
+        if (completedFrameIds.contains(h.frameId)) return null
 
         if (!inFlight.containsKey(h.frameId) && inFlight.size >= maxInFlightFrames) {
             val oldestKey = inFlight.keys.firstOrNull()
-            if (oldestKey != null) inFlight.remove(oldestKey)
+            if (oldestKey != null) {
+                val evicted = inFlight.remove(oldestKey)
+                if (evicted != null && !evicted.completed) {
+                    unrecoveredCounter.incrementAndGet()
+                }
+            }
         }
 
         val state = inFlight.getOrPut(h.frameId) {
@@ -333,14 +372,29 @@ class VideoFrameReassembler(private val maxInFlightFrames: Int = 16) {
         }
 
         if (state.completed) return null
+        if (state.dataShards != h.dataShards ||
+            state.parityShards != h.parityShards ||
+            state.shardLen != h.shardPayloadLen ||
+            state.frameByteLen != h.frameByteLen
+        ) {
+            return null
+        }
+
         if (state.shards[h.shardIndex] == null) {
             state.shards[h.shardIndex] = shard.shardBytes
             state.receivedCount += 1
+            if (h.shardIndex < state.dataShards) {
+                state.receivedDataCount += 1
+            }
         }
         if (state.receivedCount < state.dataShards) return null
 
-        val rs = ReedSolomonGf256(state.dataShards, state.parityShards)
-        val recoveredCount = rs.reconstructData(state.shards)
+        val recoveredCount = if (state.receivedDataCount == state.dataShards) {
+            0
+        } else {
+            val rs = ReedSolomonGf256.cached(state.dataShards, state.parityShards)
+            rs.reconstructData(state.shards)
+        }
 
         val raw = ByteArray(state.dataShards * state.shardLen)
         for (i in 0 until state.dataShards) {
@@ -348,6 +402,7 @@ class VideoFrameReassembler(private val maxInFlightFrames: Int = 16) {
         }
         state.completed = true
         inFlight.remove(h.frameId)
+        recordCompleted(h.frameId)
 
         return ReassembledVideoFrame(
             frameId = h.frameId,
@@ -355,5 +410,18 @@ class VideoFrameReassembler(private val maxInFlightFrames: Int = 16) {
             frameBytes = raw.copyOfRange(0, state.frameByteLen),
             fecRecoveredShards = recoveredCount,
         )
+    }
+
+    private fun recordCompleted(frameId: Long) {
+        completedFrameIds.add(frameId)
+        while (completedFrameIds.size > maxCompletedHistory) {
+            val it = completedFrameIds.iterator()
+            if (it.hasNext()) {
+                it.next()
+                it.remove()
+            } else {
+                break
+            }
+        }
     }
 }

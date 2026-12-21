@@ -283,7 +283,7 @@ pub fn render_settings_view(
                                 strings.allow_firewall,
                                 true,
                                 c_nebula_amber(),
-                                false,
+                                is_busy,
                             )
                             .on_click(move |_, w, cx| {
                                 a_fw(SettingsAction::AllowFirewall, w, cx);
@@ -353,7 +353,7 @@ pub fn render_settings_view(
                             strings.recheck_label,
                             false,
                             c_nebula_muted(),
-                            false,
+                            is_busy,
                         )
                         .on_click(move |_, w, cx| {
                             a_doc(SettingsAction::RefreshDoctor, w, cx);
@@ -421,6 +421,9 @@ pub fn render_settings_view(
                                         } else {
                                             masked
                                         }
+                                    }
+                                    _ if focused_input == FocusedTextInput::SgdbApiKey => {
+                                        "|".to_string()
                                     }
                                     _ => strings.sgdb_key_placeholder.to_string(),
                                 },

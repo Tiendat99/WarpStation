@@ -1,6 +1,7 @@
 //! Safe Background Auto-Sync, Dry-Run Diff Preview, and Ownership Manifest (`state.json`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -13,14 +14,14 @@ use warp_win::process::{
 
 use crate::SteamError;
 use crate::artwork::GeneratedArtSet;
-use crate::backup::create_backup_snapshot;
+use crate::backup::{create_backup_snapshot, restore_backup_snapshot};
 use crate::vdf::{
     SteamShortcut, compute_long_appid, compute_shortcut_appid, parse_shortcuts_vdf, parse_text_vdf,
     quote_vdf_path, read_localconfig_controller_setting, serialize_shortcuts_vdf,
     update_localconfig_controller_settings,
 };
 
-/// Ownership manifest entry persisted in `./data/state.json` (`PLAN.md §6`).
+/// Ownership manifest entry persisted in `./data/state.json` (`docs/PLAN.md §6`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ManagedGameRecord {
     pub game_id: String,
@@ -124,7 +125,7 @@ pub enum SyncOutcome {
 }
 
 /// Computes the exact Dry-Run Diff against `shortcuts.vdf`, `localconfig.vdf`, and `grid/`,
-/// preserving 100% of non-WarpStation user shortcuts (`PLAN.md §6`).
+/// preserving 100% of non-WarpStation user shortcuts (`docs/PLAN.md §6`).
 #[must_use]
 pub fn compute_sync_diff(
     desired_games: &[DesiredSyncGame],
@@ -146,10 +147,33 @@ pub fn compute_sync_diff(
         existing_by_appid.insert(sc.appid, sc);
     }
 
-    // Preserve all shortcuts not owned by WarpStation (100% untouched).
+    // Compute target appid for every non-hidden game first so any user shortcut matched by
+    // `quoted_exe` is upgraded in place instead of duplicated.
+    let mut resolved_appids: Vec<u32> = Vec::with_capacity(desired_games.len());
+    let mut claimed_appids: BTreeSet<u32> = BTreeSet::new();
+    for game in desired_games {
+        let exe_key = game.exe_path.to_string_lossy().to_ascii_lowercase();
+        let quoted_exe = quote_vdf_path(&game.exe_path);
+        let appid_u32 = prev_by_exe
+            .get(&exe_key)
+            .map(|r| r.appid_u32)
+            .or_else(|| {
+                existing_shortcuts
+                    .iter()
+                    .find(|sc| sc.exe.eq_ignore_ascii_case(&quoted_exe))
+                    .map(|sc| sc.appid)
+            })
+            .unwrap_or_else(|| compute_shortcut_appid(&quoted_exe, &game.name));
+        if !game.hidden {
+            claimed_appids.insert(appid_u32);
+        }
+        resolved_appids.push(appid_u32);
+    }
+
+    // Preserve all shortcuts not owned or claimed by WarpStation (100% untouched).
     let mut resulting_shortcuts: Vec<SteamShortcut> = existing_shortcuts
         .iter()
-        .filter(|sc| !owned_appids.contains_key(&sc.appid))
+        .filter(|sc| !owned_appids.contains_key(&sc.appid) && !claimed_appids.contains(&sc.appid))
         .cloned()
         .collect();
 
@@ -170,26 +194,27 @@ pub fn compute_sync_diff(
     let mut localconfig_changed = false;
     let mut grid_changed = false;
 
-    for game in desired_games {
+    for (game, &appid_u32) in desired_games.iter().zip(&resolved_appids) {
+        let long_app_id = compute_long_appid(appid_u32);
         if game.hidden {
+            next_records.push(ManagedGameRecord {
+                game_id: game.game_id.clone(),
+                name: game.name.clone(),
+                exe_path: game.exe_path.clone(),
+                start_dir: game.start_dir.clone(),
+                launch_options: game.launch_options.clone(),
+                appid_u32,
+                long_app_id,
+                compatibility: game.compatibility,
+                disable_steam_input: game.disable_steam_input,
+                hidden: true,
+                custom_cover: game.custom_cover.clone(),
+                art_sha256: game.art_set.as_ref().map(|a| a.art_sha256.clone()),
+            });
             continue;
         }
-        let exe_key = game.exe_path.to_string_lossy().to_ascii_lowercase();
         let quoted_exe = quote_vdf_path(&game.exe_path);
         let quoted_dir = quote_vdf_path(&game.start_dir);
-
-        // Preserve existing appid from state.json if present so Steam Grid IDs remain stable.
-        let appid_u32 = prev_by_exe
-            .get(&exe_key)
-            .map(|r| r.appid_u32)
-            .or_else(|| {
-                existing_shortcuts
-                    .iter()
-                    .find(|sc| sc.exe.eq_ignore_ascii_case(&quoted_exe))
-                    .map(|sc| sc.appid)
-            })
-            .unwrap_or_else(|| compute_shortcut_appid(&quoted_exe, &game.name));
-        let long_app_id = compute_long_appid(appid_u32);
 
         let icon_str = game
             .art_set
@@ -226,11 +251,12 @@ pub fn compute_sync_diff(
 
         let desired_ctrl_val = if game.disable_steam_input { "0" } else { "1" };
         let app_key = appid_u32.to_string();
-        let current_ctrl_val =
-            localconfig_text.and_then(|txt| read_localconfig_controller_setting(txt, &app_key));
-        if current_ctrl_val.as_deref() != Some(desired_ctrl_val) {
-            localconfig_changed = true;
-            controller_updates.push((appid_u32, desired_ctrl_val.to_string()));
+        if let Some(txt) = localconfig_text {
+            let current_ctrl_val = read_localconfig_controller_setting(txt, &app_key);
+            if current_ctrl_val.as_deref() != Some(desired_ctrl_val) {
+                localconfig_changed = true;
+                controller_updates.push((appid_u32, desired_ctrl_val.to_string()));
+            }
         }
 
         if let Some(art) = &game.art_set {
@@ -326,9 +352,24 @@ fn files_differ(src: &Path, dst: &Path) -> bool {
     if s_meta.len() != d_meta.len() {
         return true;
     }
-    match (std::fs::read(src), std::fs::read(dst)) {
-        (Ok(a), Ok(b)) => a != b,
-        _ => true,
+    let (Ok(mut sf), Ok(mut df)) = (std::fs::File::open(src), std::fs::File::open(dst)) else {
+        return true;
+    };
+    let mut s_buf = [0u8; 64 * 1024];
+    let mut d_buf = [0u8; 64 * 1024];
+    loop {
+        let Ok(sn) = sf.read(&mut s_buf) else {
+            return true;
+        };
+        let Ok(dn) = df.read(&mut d_buf) else {
+            return true;
+        };
+        if sn != dn || s_buf[..sn] != d_buf[..dn] {
+            return true;
+        }
+        if sn == 0 {
+            return false;
+        }
     }
 }
 
@@ -357,7 +398,7 @@ impl SteamUserPaths {
     }
 }
 
-/// Executes the full safe Steam sync (`PLAN.md §4.1 & §8.4`):
+/// Executes the full safe Steam sync (`docs/PLAN.md §4.1 & §8.4`):
 /// - No-op if `diff.has_changes()` is `false` (never touches Steam!).
 /// - Acquires `Local\WarpStationSyncMutex`.
 /// - Defers if any Steam or managed game is currently running.
@@ -401,8 +442,11 @@ pub fn execute_safe_sync(
 
     let mut steam_was_running = false;
     if manage_live_steam_process {
-        let managed_dirs: Vec<PathBuf> =
-            desired_games.iter().map(|g| g.start_dir.clone()).collect();
+        let managed_dirs: Vec<PathBuf> = desired_games
+            .iter()
+            .filter(|g| g.start_dir.components().count() > 2)
+            .map(|g| g.start_dir.clone())
+            .collect();
         let runtime = inspect_steam_runtime(&steam_paths.steam_root, &managed_dirs);
         if runtime.game_running {
             return Ok(SyncOutcome::DeferredGameRunning(runtime.reasons));
@@ -420,41 +464,55 @@ pub fn execute_safe_sync(
             ("localconfig.vdf", steam_paths.localconfig_vdf.as_path()),
             ("state.json", state_path),
         ],
-    )?;
+    )
+    .ok();
 
-    if diff.shortcuts_changed {
-        let vdf_bytes = serialize_shortcuts_vdf(&diff.resulting_shortcuts);
-        // Round-trip verify before atomic replace.
-        let _ = parse_shortcuts_vdf(&vdf_bytes)?;
-        atomic_write_bytes(&steam_paths.shortcuts_vdf, &vdf_bytes)?;
-    }
-
-    if diff.localconfig_changed
-        && let Some(orig_text) = localconfig_text
-    {
-        let pairs: Vec<(String, String)> = diff
-            .controller_updates
-            .iter()
-            .map(|(id, val)| (id.to_string(), val.clone()))
-            .collect();
-        let pair_refs: Vec<(&str, &str)> = pairs
-            .iter()
-            .map(|(k, v)| (k.as_str(), v.as_str()))
-            .collect();
-        let new_lc = update_localconfig_controller_settings(&orig_text, &pair_refs)?;
-        let _ = parse_text_vdf(&new_lc)?;
-        atomic_write_bytes(&steam_paths.localconfig_vdf, new_lc.as_bytes())?;
-    }
-
-    if diff.grid_changed {
-        std::fs::create_dir_all(&steam_paths.grid_dir)?;
-        for (grid_name, src_path) in &diff.grid_copies {
-            let bytes = std::fs::read(src_path)?;
-            atomic_write_bytes(&steam_paths.grid_dir.join(grid_name), &bytes)?;
+    let apply_res = (|| -> Result<(), SteamError> {
+        if diff.shortcuts_changed {
+            let vdf_bytes = serialize_shortcuts_vdf(&diff.resulting_shortcuts);
+            // Round-trip verify before atomic replace.
+            let _ = parse_shortcuts_vdf(&vdf_bytes)?;
+            atomic_write_bytes(&steam_paths.shortcuts_vdf, &vdf_bytes)?;
         }
-    }
 
-    diff.next_state.save(state_path)?;
+        if diff.localconfig_changed
+            && let Some(orig_text) = localconfig_text
+        {
+            let pairs: Vec<(String, String)> = diff
+                .controller_updates
+                .iter()
+                .map(|(id, val)| (id.to_string(), val.clone()))
+                .collect();
+            let pair_refs: Vec<(&str, &str)> = pairs
+                .iter()
+                .map(|(k, v)| (k.as_str(), v.as_str()))
+                .collect();
+            let new_lc = update_localconfig_controller_settings(&orig_text, &pair_refs)?;
+            let _ = parse_text_vdf(&new_lc)?;
+            atomic_write_bytes(&steam_paths.localconfig_vdf, new_lc.as_bytes())?;
+        }
+
+        if diff.grid_changed {
+            std::fs::create_dir_all(&steam_paths.grid_dir)?;
+            for (grid_name, src_path) in &diff.grid_copies {
+                let bytes = std::fs::read(src_path)?;
+                atomic_write_bytes(&steam_paths.grid_dir.join(grid_name), &bytes)?;
+            }
+        }
+
+        diff.next_state.save(state_path)?;
+        Ok(())
+    })();
+
+    if let Err(err) = apply_res {
+        if let Some(ref bdir) = backup_dir {
+            let _ = restore_backup_snapshot(bdir);
+        }
+        if manage_live_steam_process && steam_was_running {
+            let _ = launch_steam_silent(&steam_paths.steam_root);
+        }
+        return Err(err);
+    }
 
     if manage_live_steam_process && steam_was_running {
         let _ = launch_steam_silent(&steam_paths.steam_root);
@@ -474,7 +532,7 @@ pub fn execute_safe_sync(
     Ok(SyncOutcome::Applied {
         added,
         updated,
-        backup_dir: Some(backup_dir),
+        backup_dir,
     })
 }
 

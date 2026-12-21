@@ -17,9 +17,13 @@ use serde::{Deserialize, Serialize};
 use warp_win::pe::{
     CompatibilityClass, PeArch, PeInspection, XInputDllTarget, inspect_pe_executable,
 };
-use warp_win::registry::{enum_hklm_subkeys, read_hklm_string};
+use warp_win::registry::{
+    enum_hkcu_subkeys, enum_hklm_subkeys, read_hkcu_string, read_hklm_string,
+};
 
-use crate::scanner::{LocalArtworkCandidates, find_local_artwork_public, is_auxiliary_executable};
+use crate::scanner::{
+    LocalArtworkCandidates, find_local_artwork_public, is_auxiliary_executable, is_auxiliary_subdir,
+};
 use crate::vdf::parse_text_vdf;
 
 /// Originating launcher / storefront for a discovered game.
@@ -187,7 +191,8 @@ pub fn discover_steam_native_games(steam_root: &Path) -> StorefrontDiscoveryResu
     {
         for (_, val) in entries {
             if let Some(path_str) = val.get_str("path") {
-                let p = PathBuf::from(path_str.replace("\\\\", "\\"));
+                // `parse_text_vdf` already unescapes `\\` -> `\`, so preserve leading UNC `\\server\share`.
+                let p = PathBuf::from(path_str);
                 if p.is_dir() {
                     library_roots.insert(p);
                 }
@@ -308,6 +313,25 @@ pub fn discover_epic_games(manifest_dir: &Path) -> Vec<StorefrontGame> {
         let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) else {
             continue;
         };
+        if val["bIsIncompleteInstall"].as_bool().unwrap_or(false) {
+            continue;
+        }
+        let app_name = val["AppName"].as_str().unwrap_or_default();
+        let main_game = val["MainGameAppName"].as_str().unwrap_or_default();
+        if !main_game.is_empty() && !app_name.is_empty() && main_game != app_name {
+            continue;
+        }
+        if let Some(cats) = val["AppCategories"].as_array() {
+            let is_dlc = cats.iter().any(|c| {
+                c.as_str().is_some_and(|s| {
+                    let l = s.to_ascii_lowercase();
+                    l == "addons" || l == "dlc" || l == "plugins"
+                })
+            });
+            if is_dlc && cats.len() == 1 {
+                continue;
+            }
+        }
         let Some(name) = val["DisplayName"]
             .as_str()
             .map(str::trim)
@@ -334,7 +358,6 @@ pub fn discover_epic_games(manifest_dir: &Path) -> Vec<StorefrontGame> {
         };
         let catalog_ns = val["CatalogNamespace"].as_str().unwrap_or_default();
         let catalog_id = val["CatalogItemId"].as_str().unwrap_or_default();
-        let app_name = val["AppName"].as_str().unwrap_or_default();
         let launch_spec = if !catalog_ns.is_empty()
             && !catalog_id.is_empty()
             && !app_name.is_empty()
@@ -435,15 +458,27 @@ pub fn discover_xbox_games(xbox_roots: &[PathBuf]) -> Vec<StorefrontGame> {
             } else {
                 content_dir.clone()
             };
-            games.push(StorefrontGame {
-                game_id: slugify("xbox", &display_name, &cfg_path.to_string_lossy()),
-                name: display_name,
-                source: GameSource::XboxGamePass,
-                launch_spec: GameLaunchSpec::DirectExe {
+            let pkg_family = extract_xml_tag(&xml, "PackageFamilyName")
+                .or_else(|| extract_xml_attr(&xml, "Package", "FamilyName"));
+            let app_id_attr = extract_xml_attr(&xml, "Executable", "Id")
+                .or_else(|| extract_xml_attr(&xml, "Application", "Id"));
+            let launch_spec = match (pkg_family, app_id_attr) {
+                (Some(pfn), Some(app_id)) if !pfn.is_empty() && !app_id.is_empty() => {
+                    GameLaunchSpec::ShellAppId {
+                        aumid: format!("{pfn}!{app_id}"),
+                    }
+                }
+                _ => GameLaunchSpec::DirectExe {
                     exe_path: exe_path.clone(),
                     start_dir: content_dir.clone(),
                     args: String::new(),
                 },
+            };
+            games.push(StorefrontGame {
+                game_id: slugify("xbox", &display_name, &cfg_path.to_string_lossy()),
+                name: display_name,
+                source: GameSource::XboxGamePass,
+                launch_spec,
                 local_art: find_local_artwork_public(&content_dir),
                 exe_path,
                 install_dir: content_dir,
@@ -468,6 +503,10 @@ pub fn discover_riot_games(installs_json: &Path) -> Vec<StorefrontGame> {
         return games;
     };
     for (dir_str, _client_exe) in map {
+        let lower_dir = dir_str.to_ascii_lowercase();
+        if lower_dir.contains("riot client") {
+            continue;
+        }
         let dir = PathBuf::from(dir_str);
         if !dir.is_dir() {
             continue;
@@ -575,6 +614,12 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
                 .to_string();
             let exe_path =
                 find_best_exe_shallow(&install_dir).unwrap_or_else(|| install_dir.clone());
+            let pe = if exe_path.is_file() {
+                inspect_pe_executable(&exe_path)
+                    .unwrap_or_else(|_| synthetic_pe(CompatibilityClass::ZeroDriverXInputReady))
+            } else {
+                synthetic_pe(CompatibilityClass::ZeroDriverXInputReady)
+            };
             games.push(StorefrontGame {
                 game_id: slugify("ubi", &name, &sub),
                 name,
@@ -590,7 +635,7 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
                 local_art: find_local_artwork_public(&install_dir),
                 exe_path,
                 install_dir,
-                pe: synthetic_pe(CompatibilityClass::ZeroDriverXInputReady),
+                pe,
             });
         }
     }
@@ -621,6 +666,12 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
                     .unwrap_or_else(|| sub.clone());
                 let exe_path =
                     find_best_exe_shallow(&install_dir).unwrap_or_else(|| install_dir.clone());
+                let pe = if exe_path.is_file() {
+                    inspect_pe_executable(&exe_path)
+                        .unwrap_or_else(|_| synthetic_pe(CompatibilityClass::ZeroDriverXInputReady))
+                } else {
+                    synthetic_pe(CompatibilityClass::ZeroDriverXInputReady)
+                };
                 games.push(StorefrontGame {
                     game_id: slugify("ea", &name, &sub),
                     name,
@@ -633,35 +684,56 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
                     local_art: find_local_artwork_public(&install_dir),
                     exe_path,
                     install_dir,
-                    pe: synthetic_pe(CompatibilityClass::ZeroDriverXInputReady),
+                    pe,
                 });
             }
         }
     }
 
-    // Battle.net via Uninstall entries published by Blizzard Entertainment.
-    let uninstall_root = r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall";
-    if let Ok(subkeys) = enum_hklm_subkeys(uninstall_root) {
+    // Battle.net via Uninstall entries published by Blizzard Entertainment (64-bit, WOW6432Node, and HKCU).
+    let uninstall_roots: &[(bool, &str)] = &[
+        (
+            false,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (
+            false,
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+        ),
+        (true, r"Software\Microsoft\Windows\CurrentVersion\Uninstall"),
+    ];
+    for &(is_hkcu, uninstall_root) in uninstall_roots {
+        let subkeys = if is_hkcu {
+            enum_hkcu_subkeys(uninstall_root)
+        } else {
+            enum_hklm_subkeys(uninstall_root)
+        };
+        let Ok(subkeys) = subkeys else {
+            continue;
+        };
+        let read_str = |key: &str, val: &str| {
+            if is_hkcu {
+                read_hkcu_string(key, val)
+            } else {
+                read_hklm_string(key, val)
+            }
+        };
         for sub in subkeys {
             let key = format!(r"{uninstall_root}\{sub}");
-            let pub_name = read_hklm_string(&key, "Publisher")
+            let pub_name = read_str(&key, "Publisher")
                 .ok()
                 .flatten()
                 .unwrap_or_default();
             if !pub_name.to_ascii_lowercase().contains("blizzard") {
                 continue;
             }
-            let Some(name) = read_hklm_string(&key, "DisplayName")
-                .ok()
-                .flatten()
-                .filter(|s| {
-                    let l = s.to_ascii_lowercase();
-                    !l.trim().is_empty() && l != "battle.net"
-                })
-            else {
+            let Some(name) = read_str(&key, "DisplayName").ok().flatten().filter(|s| {
+                let l = s.to_ascii_lowercase();
+                !l.trim().is_empty() && l != "battle.net"
+            }) else {
                 continue;
             };
-            let Some(loc) = read_hklm_string(&key, "InstallLocation")
+            let Some(loc) = read_str(&key, "InstallLocation")
                 .ok()
                 .flatten()
                 .filter(|s| !s.trim().is_empty())
@@ -674,6 +746,12 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
             }
             let exe_path =
                 find_best_exe_shallow(&install_dir).unwrap_or_else(|| install_dir.clone());
+            let pe = if exe_path.is_file() {
+                inspect_pe_executable(&exe_path)
+                    .unwrap_or_else(|_| synthetic_pe(CompatibilityClass::ZeroDriverXInputReady))
+            } else {
+                synthetic_pe(CompatibilityClass::ZeroDriverXInputReady)
+            };
             games.push(StorefrontGame {
                 game_id: slugify("bnet", &name, &sub),
                 name,
@@ -686,7 +764,7 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
                 local_art: find_local_artwork_public(&install_dir),
                 exe_path,
                 install_dir,
-                pe: synthetic_pe(CompatibilityClass::ZeroDriverXInputReady),
+                pe,
             });
         }
     }
@@ -711,19 +789,29 @@ pub fn discover_all_storefronts(steam_root: Option<&Path>) -> StorefrontDiscover
         combined.games.extend(steam.games);
     }
 
-    combined.games.extend(discover_epic_games(Path::new(
-        r"C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests",
-    )));
+    let program_data = std::env::var_os("PROGRAMDATA")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
 
-    let xbox_roots: Vec<PathBuf> = ['C', 'D', 'E', 'F', 'G']
-        .into_iter()
+    combined.games.extend(discover_epic_games(
+        &program_data
+            .join("Epic")
+            .join("EpicGamesLauncher")
+            .join("Data")
+            .join("Manifests"),
+    ));
+
+    let xbox_roots: Vec<PathBuf> = ('A'..='Z')
         .map(|d| PathBuf::from(format!(r"{d}:\XboxGames")))
+        .filter(|p| p.is_dir())
         .collect();
     combined.games.extend(discover_xbox_games(&xbox_roots));
 
-    combined.games.extend(discover_riot_games(Path::new(
-        r"C:\ProgramData\Riot Games\RiotClientInstalls.json",
-    )));
+    combined.games.extend(discover_riot_games(
+        &program_data
+            .join("Riot Games")
+            .join("RiotClientInstalls.json"),
+    ));
 
     combined.games.extend(discover_registry_storefronts());
     combined.games = deduplicate_storefront_games(combined.games);
@@ -743,7 +831,12 @@ pub fn deduplicate_storefront_games(mut games: Vec<StorefrontGame>) -> Vec<Store
     let mut seen_names = BTreeSet::new();
     let mut out = Vec::new();
     for g in games {
-        let exe_key = g.exe_path.to_string_lossy().to_ascii_lowercase();
+        let exe_is_file = g.exe_path.is_file();
+        let exe_key = if exe_is_file {
+            g.exe_path.to_string_lossy().to_ascii_lowercase()
+        } else {
+            String::new()
+        };
         let name_key = g
             .name
             .chars()
@@ -774,7 +867,10 @@ pub fn is_inside_steam_library(path: &Path, steam_library_dirs: &[PathBuf]) -> b
         .to_string_lossy()
         .to_ascii_lowercase()
         .replace('/', "\\");
-    if norm.contains(r"\steamapps\common") || norm.ends_with(r"\steamapps") {
+    if norm.contains(r"\steamapps\common\")
+        || norm.ends_with(r"\steamapps\common")
+        || norm.ends_with(r"\steamapps")
+    {
         return true;
     }
     steam_library_dirs.iter().any(|lib| {
@@ -784,7 +880,7 @@ pub fn is_inside_steam_library(path: &Path, steam_library_dirs: &[PathBuf]) -> b
             .replace('/', "\\")
             .trim_end_matches('\\')
             .to_string();
-        !lib_norm.is_empty() && norm.starts_with(&lib_norm)
+        !lib_norm.is_empty() && (norm == lib_norm || norm.starts_with(&format!("{lib_norm}\\")))
     })
 }
 
@@ -808,6 +904,10 @@ fn collect_exes(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBu
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
+            let dir_name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if is_auxiliary_subdir(dir_name) {
+                continue;
+            }
             collect_exes(&p, depth + 1, max_depth, out);
         } else if p.is_file()
             && let Some(fname) = p.file_name().and_then(|n| n.to_str())
@@ -819,15 +919,48 @@ fn collect_exes(dir: &Path, depth: usize, max_depth: usize, out: &mut Vec<PathBu
 }
 
 fn extract_xml_attr(xml: &str, tag: &str, attr: &str) -> Option<String> {
-    let tag_start = xml.find(&format!("<{tag}"))?;
-    let slice = &xml[tag_start..];
-    let tag_end = slice.find('>')?;
-    let header = &slice[..tag_end];
-    let needle = format!("{attr}=\"");
-    let attr_start = header.find(&needle)? + needle.len();
-    let rest = &header[attr_start..];
-    let attr_end = rest.find('"')?;
-    Some(rest[..attr_end].to_string())
+    let open = format!("<{tag}");
+    let mut search_from = 0usize;
+    while let Some(rel) = xml[search_from..].find(&open) {
+        let tag_start = search_from + rel;
+        let after_tag = tag_start + open.len();
+        let next_ch = xml[after_tag..].chars().next()?;
+        if !matches!(next_ch, ' ' | '\t' | '\r' | '\n' | '>' | '/') {
+            search_from = after_tag;
+            continue;
+        }
+        let slice = &xml[after_tag..];
+        let tag_end = slice.find('>')?;
+        let header = &slice[..tag_end];
+        let mut attr_search = 0usize;
+        while let Some(a_rel) = header[attr_search..].find(attr) {
+            let a_start = attr_search + a_rel;
+            let preceded_ok = a_start == 0
+                || header[..a_start]
+                    .chars()
+                    .last()
+                    .is_some_and(char::is_whitespace);
+            let after_attr = &header[a_start + attr.len()..];
+            if preceded_ok && let Some(after_eq) = after_attr.trim_start().strip_prefix('=') {
+                let after_ws = after_eq.trim_start();
+                let (quote, rest) = if let Some(r) = after_ws.strip_prefix('"') {
+                    ('"', r)
+                } else if let Some(r) = after_ws.strip_prefix('\'') {
+                    ('\'', r)
+                } else {
+                    attr_search = a_start + attr.len();
+                    continue;
+                };
+                if let Some(end) = rest.find(quote) {
+                    return Some(rest[..end].to_string());
+                }
+                return None;
+            }
+            attr_search = a_start + attr.len();
+        }
+        search_from = after_tag + tag_end;
+    }
+    None
 }
 
 fn extract_xml_tag(xml: &str, tag: &str) -> Option<String> {

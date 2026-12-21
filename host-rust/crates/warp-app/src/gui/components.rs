@@ -157,7 +157,9 @@ pub fn orbital_button(
     } else {
         c_starlight()
     };
-    let border = if primary {
+    let border = if disabled {
+        c_hairline()
+    } else if primary {
         accent
     } else {
         with_alpha(accent, 0.45)
@@ -377,7 +379,7 @@ pub fn orbital_nav_rail(
                     let cb = on_select.clone();
                     let badge = match tab {
                         ActiveTab::Library if games_count > 0 => Some(games_count.to_string()),
-                        ActiveTab::LinkQr => Some(paired_count.to_string()),
+                        ActiveTab::LinkQr if paired_count > 0 => Some(paired_count.to_string()),
                         _ => None,
                     };
                     div()
@@ -507,6 +509,8 @@ pub fn controller_hint_bar(strings: &UiStrings, status_banner: &str, is_busy: bo
                 })
                 .child(
                     div()
+                        .min_w_0()
+                        .truncate()
                         .text_xs()
                         .text_color(if is_busy {
                             c_nebula_amber()

@@ -11,6 +11,7 @@ import com.warpstation.media.video.FramePacingMode
 import com.warpstation.proto.tls.ControllerMode
 import com.warpstation.proto.tls.RenderScalePreset
 import com.warpstation.proto.tls.VideoCodec
+import java.util.Locale
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import org.junit.Assert.assertEquals
@@ -18,6 +19,13 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClientSettingsTest {
+    @Test
+    fun defaultLanguageFollowsOsLocale() {
+        assertEquals(AppLanguage.VI, AppLanguage.fromLocale(Locale.forLanguageTag("vi-VN")))
+        assertEquals(AppLanguage.EN, AppLanguage.fromLocale(Locale.US))
+        assertEquals(AppLanguage.EN, AppLanguage.fromLocale(Locale.JAPAN))
+    }
+
     @Test
     fun defaultClientSettingsEnableFocusImmediatePacingAndEmbeddedShim() {
         val defaults = ClientSettings()
@@ -37,6 +45,7 @@ class ClientSettingsTest {
                 fpsTier = 144,
                 touchMode = TouchInputMode.VIRTUAL_PAD,
                 faceButtonLayout = FaceButtonLayout.NINTENDO,
+                preset = QualityPreset.CUSTOM,
             ),
         )
         val decoded = Json.decodeFromString<ClientSettings>(encoded)
@@ -44,13 +53,14 @@ class ClientSettingsTest {
         assertEquals(144, decoded.fpsTier)
         assertEquals(TouchInputMode.VIRTUAL_PAD, decoded.touchMode)
         assertEquals(FaceButtonLayout.NINTENDO, decoded.faceButtonLayout)
+        assertEquals(QualityPreset.CUSTOM, decoded.preset)
     }
 
     @Test
     fun qualityPresetsConfigureRecommendedSettingsInOneClick() {
-        val base = ClientSettings()
+        val base = ClientSettings(language = AppLanguage.EN)
         val rec = base.withPreset(QualityPreset.RECOMMENDED, maxDeviceHz = 120, supportsHevc = true)
-        assertEquals(AppLanguage.VI, rec.language)
+        assertEquals(AppLanguage.EN, rec.language)
         assertEquals(QualityPreset.RECOMMENDED, rec.preset)
         assertEquals(90, rec.fpsTier)
         assertEquals(VideoCodec.Hevc, rec.codec)

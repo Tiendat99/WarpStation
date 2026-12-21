@@ -521,7 +521,10 @@ object PairingPinProof {
         clientCertFp: ByteArray,
         hostCertFp: ByteArray,
     ): ByteArray {
-        require(secret.length >= PIN_DIGITS && secret.all { it.isLetterOrDigit() }) {
+        require(
+            secret.length >= PIN_DIGITS &&
+                secret.all { it in '0'..'9' || it in 'A'..'Z' || it in 'a'..'z' },
+        ) {
             "Pairing secret must be >= 6 ASCII alphanumeric chars"
         }
         return computeSecretProof(secret, clientNonce, hostNonce, clientCertFp, hostCertFp)

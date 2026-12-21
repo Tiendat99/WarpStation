@@ -1,10 +1,10 @@
 //! Timestamped snapshot backups (`./data/backups/<timestamp>/`), atomic `.warp.tmp` writes, and 1-Click Restore.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use warp_win::{atomic_write_bytes, sha256_file, sha256_hex};
+use warp_win::{atomic_write_bytes, sha256_hex};
 
 use crate::SteamError;
 
@@ -58,7 +58,7 @@ pub fn create_backup_snapshot(
 
     let mut files = Vec::new();
     for &(backup_name, src_path) in targets {
-        if !src_path.is_file() {
+        if !src_path.is_file() || !is_safe_backup_filename(backup_name) {
             continue;
         }
         let bytes = std::fs::read(src_path)?;
@@ -71,6 +71,13 @@ pub fn create_backup_snapshot(
             sha256,
             size_bytes: bytes.len() as u64,
         });
+    }
+
+    if files.is_empty() {
+        let _ = std::fs::remove_dir_all(&snapshot_dir);
+        return Err(SteamError::Sync(
+            "no existing files available to snapshot".to_string(),
+        ));
     }
 
     let manifest = BackupManifest {
@@ -127,9 +134,15 @@ pub fn restore_backup_snapshot(snapshot_dir: &Path) -> Result<Vec<PathBuf>, Stea
     let manifest_raw = std::fs::read(snapshot_dir.join("manifest.json"))?;
     let manifest: BackupManifest = serde_json::from_slice(&manifest_raw)?;
 
-    // Verify all SHA-256 hashes BEFORE mutating any target file.
+    // Verify all SHA-256 hashes BEFORE mutating any target file (single read per file).
     let mut verified_payloads = Vec::with_capacity(manifest.files.len());
     for entry in &manifest.files {
+        if !is_safe_backup_filename(&entry.backup_filename) {
+            return Err(SteamError::BackupIntegrity(format!(
+                "unsafe backup filename rejected: {}",
+                entry.backup_filename
+            )));
+        }
         let backed_file = snapshot_dir.join(&entry.backup_filename);
         if !backed_file.is_file() {
             return Err(SteamError::BackupIntegrity(format!(
@@ -137,14 +150,14 @@ pub fn restore_backup_snapshot(snapshot_dir: &Path) -> Result<Vec<PathBuf>, Stea
                 backed_file.display()
             )));
         }
-        let actual_sha = sha256_file(&backed_file)?;
+        let bytes = std::fs::read(&backed_file)?;
+        let actual_sha = sha256_hex(&bytes);
         if actual_sha != entry.sha256 {
             return Err(SteamError::BackupIntegrity(format!(
                 "SHA-256 mismatch for {}: expected {}, got {}",
                 entry.backup_filename, entry.sha256, actual_sha
             )));
         }
-        let bytes = std::fs::read(&backed_file)?;
         verified_payloads.push((entry.original_path.clone(), bytes));
     }
 
@@ -156,13 +169,26 @@ pub fn restore_backup_snapshot(snapshot_dir: &Path) -> Result<Vec<PathBuf>, Stea
     Ok(restored_paths)
 }
 
+fn is_safe_backup_filename(name: &str) -> bool {
+    if name.is_empty() {
+        return false;
+    }
+    let mut comps = Path::new(name).components();
+    matches!(comps.next(), Some(Component::Normal(_))) && comps.next().is_none()
+}
+
 fn prune_old_backups(backups_root: &Path, keep: usize) {
     let backups = list_backups(backups_root);
     if backups.len() <= keep {
         return;
     }
     for old in &backups[keep..] {
-        let _ = std::fs::remove_dir_all(&old.snapshot_dir);
+        if let Err(err) = std::fs::remove_dir_all(&old.snapshot_dir) {
+            eprintln!(
+                "warp-steam: failed to prune old backup {}: {err}",
+                old.snapshot_dir.display()
+            );
+        }
     }
 }
 
@@ -193,6 +219,7 @@ fn format_utc_timestamp_label(unix_ms: u128) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use warp_win::sha256_file;
 
     #[test]
     fn backup_and_restore_match_sha256_100_percent_and_reject_tamper() {

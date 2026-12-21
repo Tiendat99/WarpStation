@@ -62,7 +62,8 @@ try {
         Write-Host "[4/4] Building portable release binary warp-station.exe..."
         cargo build -p warp-app --release
         if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-        $exe = Join-Path (Get-Location) "target\release\warp-station.exe"
+        $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path (Get-Location) "target" }
+        $exe = Join-Path $targetDir "release\warp-station.exe"
         Write-Host "Built: $exe ($((Get-Item $exe).Length) bytes)"
     }
 }

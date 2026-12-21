@@ -10,6 +10,7 @@ import com.warpstation.proto.udp.AudioRedundancyReceiver
 import com.warpstation.proto.udp.InputEventKind
 import com.warpstation.proto.udp.InputPacket
 import com.warpstation.proto.udp.PacketDirection
+import com.warpstation.proto.udp.PacketFlags
 import com.warpstation.proto.udp.PacketType
 import com.warpstation.proto.udp.PointerUpdate
 import com.warpstation.proto.udp.ReplayWindow
@@ -42,20 +43,23 @@ class MediaStreamClient(
     hostAddress: String,
     private val udpPort: Int,
     private val sessionId: Long,
-    private val aeadKey: ByteArray,
+    aeadKey: ByteArray,
     private val videoDecoder: LowLatencyVideoDecoder,
     private val audioPlayer: LowLatencyAudioPlayer,
+    private val rttUsProvider: () -> Long = { 0L },
 ) : Closeable {
+    private val aeadKey: ByteArray = aeadKey.copyOf()
     private val hostInet = InetAddress.getByName(hostAddress)
     private val socket = DatagramSocket().apply {
         soTimeout = 100
         receiveBufferSize = 2 * 1024 * 1024
     }
     private val running = AtomicBoolean(true)
-    private val txSeq = AtomicLong(1L)
+    private var txSeq = 1L
     private val inputSeq = AtomicLong(1L)
     private val rxBytesWindow = AtomicLong(0L)
     private val fecRecoveredWindow = AtomicLong(0L)
+    private val unrecoveredWindow = AtomicLong(0L)
     private val txLock = Any()
 
     private val _stats = MutableStateFlow(LiveStreamStats())
@@ -66,17 +70,14 @@ class MediaStreamClient(
 
     private val rxThread = Thread({
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
+        // Send initial authenticated no-op packet on worker thread so Host learns client NAT endpoint.
+        sendInputEvent(InputEventKind.MouseMove(0, 0, 0, 0, isAbsolute = false))
         receiveLoop()
     }, "WarpUdpMediaRx").apply { start() }
 
     private val telemetryThread = Thread({
         telemetryLoop()
     }, "WarpUdpTelemetryTx").apply { start() }
-
-    init {
-        // Send an initial authenticated no-op input packet so the Windows Host learns client NAT endpoint.
-        sendInputEvent(InputEventKind.MouseMove(0, 0, 0, 0, isAbsolute = false))
-    }
 
     fun sendInputEvent(event: InputEventKind) {
         if (!running.get()) return
@@ -89,15 +90,16 @@ class MediaStreamClient(
     }
 
     private fun sendAead(type: PacketType, payload: ByteArray) {
-        val seq = txSeq.getAndIncrement()
-        val header = UdpHeader(
-            packetType = type,
-            flags = 0,
-            sessionId = sessionId,
-            packetSeq = seq,
-        )
-        val datagram = UdpAeadTransport.sealPacket(aeadKey, PacketDirection.CLIENT_TO_HOST, header, payload)
         synchronized(txLock) {
+            if (!running.get()) return
+            val seq = txSeq++
+            val header = UdpHeader(
+                packetType = type,
+                flags = 0,
+                sessionId = sessionId,
+                packetSeq = seq,
+            )
+            val datagram = UdpAeadTransport.sealPacket(aeadKey, PacketDirection.CLIENT_TO_HOST, header, payload)
             runCatching {
                 socket.send(DatagramPacket(datagram, datagram.size, hostInet, udpPort))
             }
@@ -125,11 +127,16 @@ class MediaStreamClient(
                     PacketType.VIDEO_SHARD -> {
                         val shard = EncodedVideoShard.fromPlaintextPayload(payload)
                         val assembled = videoReassembler.pushShard(shard)
+                        val evicted = videoReassembler.drainUnrecoveredFrames()
+                        if (evicted > 0L) {
+                            unrecoveredWindow.addAndGet(evicted)
+                        }
                         if (assembled != null) {
                             if (assembled.fecRecoveredShards > 0) {
                                 fecRecoveredWindow.addAndGet(assembled.fecRecoveredShards.toLong())
                             }
-                            videoDecoder.submitFrame(assembled)
+                            val isKeyframe = (hdr.flags and PacketFlags.KEYFRAME) != 0
+                            videoDecoder.submitFrame(assembled, isKeyframe = isKeyframe)
                         }
                     }
                     PacketType.AUDIO_FRAME -> {
@@ -153,26 +160,39 @@ class MediaStreamClient(
     private fun telemetryLoop() {
         var prevDecoded = 0L
         var ticks = 0
+        var secBytes = 0L
+        var secFec = 0L
+        var secUnrecovered = 0L
         while (running.get()) {
-            Thread.sleep(200)
+            try {
+                Thread.sleep(200)
+            } catch (_: InterruptedException) {
+                break
+            }
             if (!running.get()) break
             ticks += 1
 
             val fec = fecRecoveredWindow.getAndSet(0L)
+            val unrec = unrecoveredWindow.getAndSet(0L)
             val bytes = rxBytesWindow.getAndSet(0L)
             val rxKbps = (bytes * 8L * 5L) / 1000L // 200ms window -> kbps
             val decodeUs = videoDecoder.lastDecodeTimeUs.get()
             val qDepth = videoDecoder.currentQueueDepth()
+            val rttUs = rttUsProvider().coerceAtLeast(0L)
+
+            secBytes += bytes
+            secFec += fec
+            secUnrecovered += unrec
 
             sendAead(
                 PacketType.TELEMETRY_FEEDBACK,
                 TelemetryFeedback(
                     intervalMs = 200,
                     fecRecoveredShards = fec,
-                    unrecoveredFrames = 0L,
+                    unrecoveredFrames = unrec,
                     decodeQueueDepth = qDepth,
                     avgDecodeTimeUs = decodeUs,
-                    rttUs = 2_000L,
+                    rttUs = rttUs,
                     rxBitrateKbps = rxKbps,
                 ).encode(),
             )
@@ -181,14 +201,18 @@ class MediaStreamClient(
                 val totalDecoded = videoDecoder.decodedFramesCount.get()
                 val fps = (totalDecoded - prevDecoded).toInt().coerceAtLeast(0)
                 prevDecoded = totalDecoded
+                val avgSecKbps = (secBytes * 8L) / 1000L
                 _stats.value = LiveStreamStats(
                     fps = fps,
-                    rxBitrateKbps = rxKbps,
+                    rxBitrateKbps = avgSecKbps,
                     avgDecodeTimeUs = decodeUs,
-                    fecRecoveredShards = fec,
-                    unrecoveredFrames = 0L,
+                    fecRecoveredShards = secFec,
+                    unrecoveredFrames = secUnrecovered,
                     decoderName = videoDecoder.activeCodecName,
                 )
+                secBytes = 0L
+                secFec = 0L
+                secUnrecovered = 0L
             }
         }
     }
@@ -196,7 +220,11 @@ class MediaStreamClient(
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         runCatching { socket.close() }
+        runCatching { telemetryThread.interrupt() }
         runCatching { rxThread.join(400) }
         runCatching { telemetryThread.join(400) }
+        synchronized(txLock) {
+            aeadKey.fill(0)
+        }
     }
 }

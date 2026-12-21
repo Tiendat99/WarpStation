@@ -1,5 +1,6 @@
 package com.warpstation.app.ui.components
 
+import androidx.annotation.StringRes
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -33,29 +34,28 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.warpstation.app.data.AppLanguage
+import com.warpstation.app.R
+import com.warpstation.app.ui.i18n.warpString
 import com.warpstation.app.ui.theme.OrbitalPulseDot
 import com.warpstation.app.ui.theme.SpaceGridBackdrop
 import com.warpstation.app.ui.theme.WarpColors
 import com.warpstation.app.ui.theme.warpTactileClick
 
 enum class ConsoleTab(
-    val labelVi: String,
-    val labelEn: String,
+    @StringRes val labelRes: Int,
     val icon: ImageVector,
 ) {
-    Station("Trang chủ", "Home", WarpIcons.Station),
-    Vault("Thư viện", "Library", WarpIcons.Vault),
-    Dock("Kết nối", "Link PC", WarpIcons.DockLink),
-    Settings("Cài đặt", "System", WarpIcons.Settings),
+    Station(R.string.tab_home, WarpIcons.Station),
+    Vault(R.string.tab_library, WarpIcons.Vault),
+    Dock(R.string.tab_link_pc, WarpIcons.DockLink),
+    Settings(R.string.tab_settings, WarpIcons.Settings),
 }
 
 /**
- * Steam Console Mode shell (SteamOS Big Picture top navigation bar + clean full-bleed canvas).
+ * Steam Console Mode shell (responsive top header + bottom bar on phones / left rail on landscape).
  */
 @Composable
 fun ConsoleShell(
-    language: AppLanguage,
     selectedTab: ConsoleTab,
     onSelectTab: (ConsoleTab) -> Unit,
     hostName: String?,
@@ -65,7 +65,6 @@ fun ConsoleShell(
     onOpenQr: () -> Unit,
     content: @Composable () -> Unit,
 ) {
-    val isVi = language == AppLanguage.VI
     val isWide = LocalConfiguration.current.screenWidthDp >= 600
 
     SpaceGridBackdrop(modifier = Modifier.fillMaxSize()) {
@@ -75,13 +74,13 @@ fun ConsoleShell(
                 .statusBarsPadding()
                 .navigationBarsPadding(),
         ) {
-            // Space Console Top Status Header Bar
+            // Top Status Header Bar
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(WarpColors.Surface.copy(alpha = 0.94f))
                     .border(1.dp, WarpColors.Hairline.copy(alpha = 0.55f))
-                    .padding(horizontal = if (isWide) 18.dp else 12.dp, vertical = 9.dp),
+                    .padding(horizontal = if (isWide) 18.dp else 12.dp, vertical = 6.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -115,10 +114,10 @@ fun ConsoleShell(
                     }
                 }
 
-                // Right-side status pill + 1-tap QR & Tune buttons
+                // Right-side status pill + >=48dp QR & Quality buttons
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     if (isWide) {
                         Row(
@@ -138,8 +137,11 @@ fun ConsoleShell(
                                     .background(if (hostName != null) WarpColors.Primary else WarpColors.Warning),
                             )
                             Text(
-                                text = hostName?.let { if (isVi) "ĐÃ KẾT NỐI" else "LINKED" }
-                                    ?: if (isVi) "CHỜ QUÉT QR" else "QR READY",
+                                text = if (hostName != null) {
+                                    warpString(R.string.status_linked)
+                                } else {
+                                    warpString(R.string.status_not_linked)
+                                },
                                 color = if (hostName != null) WarpColors.Primary else WarpColors.Warning,
                                 fontSize = 10.sp,
                                 fontWeight = FontWeight.Bold,
@@ -150,13 +152,13 @@ fun ConsoleShell(
 
                     TopActionIcon(
                         icon = WarpIcons.QrScan,
-                        contentDescription = "QR",
+                        contentDescription = warpString(R.string.cd_scan_qr),
                         tint = WarpColors.Primary,
                         onClick = onOpenQr,
                     )
                     TopActionIcon(
                         icon = WarpIcons.Tune,
-                        contentDescription = "Preset",
+                        contentDescription = warpString(R.string.cd_quality),
                         tint = WarpColors.Secondary,
                         onClick = onOpenTune,
                     )
@@ -178,7 +180,7 @@ fun ConsoleShell(
                     .weight(1f)
                     .fillMaxWidth(),
             ) {
-                // Wide/Handheld Landscape: Left Orbital Navigation Rail (1:1 parity with PC GPUI)
+                // Wide/Handheld Landscape: Left Navigation Rail
                 if (isWide) {
                     Column(
                         modifier = Modifier
@@ -192,10 +194,11 @@ fun ConsoleShell(
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             for (tab in ConsoleTab.entries) {
                                 val active = selectedTab == tab
-                                val label = if (isVi) tab.labelVi else tab.labelEn
+                                val label = warpString(tab.labelRes)
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .height(48.dp)
                                         .clip(RoundedCornerShape(10.dp))
                                         .background(if (active) WarpColors.SurfaceVariant else Color.Transparent)
                                         .border(
@@ -204,27 +207,27 @@ fun ConsoleShell(
                                             shape = RoundedCornerShape(10.dp),
                                         )
                                         .warpTactileClick { onSelectTab(tab) }
-                                        .padding(horizontal = 10.dp, vertical = 7.dp),
+                                        .padding(horizontal = 10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                 ) {
                                     Box(
                                         modifier = Modifier
                                             .width(3.dp)
-                                            .height(15.dp)
+                                            .height(16.dp)
                                             .clip(RoundedCornerShape(99.dp))
                                             .background(if (active) WarpColors.Primary else Color.Transparent),
                                     )
                                     Icon(
                                         tab.icon,
-                                        contentDescription = label,
+                                        contentDescription = null,
                                         tint = if (active) WarpColors.Primary else WarpColors.TextMuted,
-                                        modifier = Modifier.size(16.dp),
+                                        modifier = Modifier.size(18.dp),
                                     )
                                     Text(
                                         text = label,
                                         color = if (active) WarpColors.TextPrimary else WarpColors.TextMuted,
-                                        fontSize = 12.sp,
+                                        fontSize = 13.sp,
                                         fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                         maxLines = 1,
                                     )
@@ -232,20 +235,23 @@ fun ConsoleShell(
                             }
                         }
 
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(10.dp))
-                                .background(WarpColors.SurfaceVariant.copy(alpha = 0.7f))
-                                .border(1.dp, WarpColors.Hairline, RoundedCornerShape(10.dp))
-                                .padding(10.dp),
-                        ) {
-                            Text(
-                                text = if (isVi) "Quét QR là chơi" else "Scan QR & Play",
-                                color = WarpColors.Primary,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.Bold,
-                            )
+                        if (hostName == null) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(WarpColors.SurfaceVariant.copy(alpha = 0.7f))
+                                    .border(1.dp, WarpColors.Hairline, RoundedCornerShape(10.dp))
+                                    .warpTactileClick(onClick = onOpenQr)
+                                    .padding(10.dp),
+                            ) {
+                                Text(
+                                    text = warpString(R.string.shell_scan_and_play),
+                                    color = WarpColors.Primary,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.Bold,
+                                )
+                            }
                         }
                     }
                 }
@@ -260,29 +266,29 @@ fun ConsoleShell(
             }
 
             if (!isWide) {
-                // Clean SteamOS Bottom Navigation Bar on Portrait Phones (safe on 360dp width)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(WarpColors.Surface.copy(alpha = 0.96f))
                         .border(1.dp, WarpColors.Hairline.copy(alpha = 0.4f))
-                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                        .padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     for (tab in ConsoleTab.entries) {
                         val active = selectedTab == tab
                         val tint = if (active) WarpColors.Primary else WarpColors.TextMuted
-                        val label = if (isVi) tab.labelVi else tab.labelEn
+                        val label = warpString(tab.labelRes)
                         Column(
                             modifier = Modifier
                                 .weight(1f)
+                                .height(48.dp)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) WarpColors.SurfaceVariant else Color.Transparent)
-                                .warpTactileClick { onSelectTab(tab) }
-                                .padding(horizontal = 4.dp, vertical = 6.dp),
+                                .warpTactileClick { onSelectTab(tab) },
+                            verticalArrangement = Arrangement.Center,
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
-                            Icon(tab.icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
+                            Icon(tab.icon, contentDescription = null, tint = tint, modifier = Modifier.size(20.dp))
                             Spacer(Modifier.height(2.dp))
                             Text(
                                 text = label,
@@ -297,7 +303,6 @@ fun ConsoleShell(
                     }
                 }
             } else {
-                // Subtle SteamOS Footer Bar on Wide / Handheld Devices
                 val isVeryWide = LocalConfiguration.current.screenWidthDp >= 780
                 Row(
                     modifier = Modifier
@@ -316,11 +321,11 @@ fun ConsoleShell(
                         modifier = Modifier.weight(1f),
                     )
                     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        KeyLegend("A", if (isVi) "Chơi" else "Play")
-                        KeyLegend("X", if (isVi) "Chi tiết" else "Info")
+                        KeyLegend("A", warpString(R.string.legend_play))
+                        KeyLegend("X", warpString(R.string.legend_info))
                         if (isVeryWide) {
-                            KeyLegend("Y", if (isVi) "Chất lượng" else "Quality")
-                            KeyLegend("LB/RB", if (isVi) "Tab" else "Tab")
+                            KeyLegend("Y", warpString(R.string.legend_quality))
+                            KeyLegend("LB/RB", warpString(R.string.legend_tab))
                         }
                     }
                 }
@@ -338,14 +343,20 @@ private fun TopActionIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(WarpColors.SurfaceVariant)
-            .border(1.dp, tint.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .size(48.dp)
             .warpTactileClick(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
-        Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(WarpColors.SurfaceVariant)
+                .border(1.dp, tint.copy(alpha = 0.28f), RoundedCornerShape(10.dp)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))
+        }
     }
 }
 

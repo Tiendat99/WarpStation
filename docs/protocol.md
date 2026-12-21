@@ -1,6 +1,6 @@
 # WarpStation Wire Protocol (`warp-proto` / `:core-proto`)
 
-Specification derived from [PLAN.md §2.2](../PLAN.md#22-kiến-trúc-giao-thức-tự-thiết-kế-warp-proto), implemented in Rust (`host-rust/crates/warp-proto/`) and Kotlin (`client-android/core-proto/`).
+Specification derived from [PLAN.md](PLAN.md), implemented in Rust (`host-rust/crates/warp-proto/`) and Kotlin (`client-android/core-proto/`).
 
 ## Channels
 
@@ -9,7 +9,7 @@ Specification derived from [PLAN.md §2.2](../PLAN.md#22-kiến-trúc-giao-thứ
    - Wake-on-LAN: 102-byte magic packet (`6 x 0xFF` + `16 x MAC`) targeting UDP port `9`.
 
 2. **Pairing (`QrPairingPayload` / `warp-proto::pairing`):**
-   - **100% QR-Only Pairing (`warpstation://pair/v1`):** Encodes `host_uuid`, `host_name`, multi-IP `addrs` (LAN + VPN), `control_port`, `hostFingerprintHex`, `mac`, `pairingToken` (`QR_TOKEN_TTL_SECS = 120`), and `ttl`.
+   - **100% QR-Only Pairing (`warpstation://pair/v1`):** Encodes query parameters `id` (`host_uuid`), `name` (`host_name`), `addrs` (comma-separated LAN + VPN IPv4s), `port` (`control_port`), `fp` (SHA-256 TLS cert hex), `mac`, `tok` (`QR_TOKEN_TTL_SECS = 120` single-use ephemeral token), and `ttl`.
    - **Cryptographic Proof:** SHA-256 X.509 DER certificate fingerprints (`CertFingerprint`) and HMAC-SHA256 proof binding `"warpstation-pair-v1" || client_nonce(16) || host_nonce(16) || client_fp(32) || host_fp(32)` (server strictly rejects pairing unless an active QR token exists; manual IP/PIN UI is removed).
 
 3. **Control Channel (`TCP + TLS 1.3`, default port `48100`):**

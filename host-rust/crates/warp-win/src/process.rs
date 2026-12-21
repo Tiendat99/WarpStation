@@ -1,13 +1,12 @@
 //! Native Process Lifecycle Tracker (steam://rungameid child tracking, graceful `steam.exe -shutdown` / `-silent`, sync mutex, startup).
 
-use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use windows::Win32::Foundation::{
-    CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, STILL_ACTIVE,
+    BOOL, CloseHandle, ERROR_ALREADY_EXISTS, GetLastError, HANDLE, HWND, LPARAM, STILL_ACTIVE,
 };
 use windows::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -22,7 +21,8 @@ use windows::Win32::System::Threading::{
     ReleaseMutex, SetEvent, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
+    EnumWindows, GetWindowTextW, GetWindowThreadProcessId, SW_RESTORE, SetForegroundWindow,
+    ShowWindow,
 };
 use windows::core::{PCWSTR, PWSTR};
 
@@ -42,7 +42,7 @@ pub struct RunningProcessInfo {
     pub exe_path: Option<PathBuf>,
 }
 
-/// Multi-layer Steam & game activity snapshot (`PLAN.md §4.1 & §8.4`).
+/// Multi-layer Steam & game activity snapshot (`docs/PLAN.md §4.1 & §8.4`).
 #[derive(Debug, Clone, Serialize)]
 pub struct SteamRuntimeState {
     pub steam_running: bool,
@@ -107,7 +107,8 @@ impl Drop for SingleInstanceGuard {
             let _ = unsafe { CloseHandle(ev) };
         }
         if !self.mutex.is_invalid() {
-            // SAFETY: `self.mutex` is an owned Win32 mutex handle.
+            // SAFETY: Release owned mutex before closing its handle.
+            let _ = unsafe { ReleaseMutex(self.mutex) };
             let _ = unsafe { CloseHandle(self.mutex) };
         }
     }
@@ -136,11 +137,8 @@ pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
                 let _ = CloseHandle(ev);
             }
         }
-        let title_w = to_wide("WarpStation");
-        // SAFETY: Finds an existing top-level WarpStation window by title and restores it.
-        if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())) }
-            && !hwnd.is_invalid()
-        {
+        if let Some(hwnd) = find_existing_warp_window() {
+            // SAFETY: Restoring top-level window verified to belong to another WarpStation process.
             unsafe {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
                 let _ = SetForegroundWindow(hwnd);
@@ -156,6 +154,52 @@ pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
         mutex: handle,
         show_event,
     })
+}
+
+fn find_existing_warp_window() -> Option<HWND> {
+    struct SearchCtx {
+        self_pid: u32,
+        self_exe_name: Option<String>,
+        found: Option<HWND>,
+    }
+
+    unsafe extern "system" fn enum_proc(hwnd: HWND, lparam: LPARAM) -> BOOL {
+        let ctx = unsafe { &mut *(lparam.0 as *mut SearchCtx) };
+        let mut title = [0u16; 64];
+        let len = unsafe { GetWindowTextW(hwnd, &mut title) };
+        if len <= 0 || from_wide_nul(&title[..len as usize]) != "WarpStation" {
+            return BOOL(1);
+        }
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        if pid == 0 || pid == ctx.self_pid {
+            return BOOL(1);
+        }
+        let exe_matches = match (&ctx.self_exe_name, query_process_image_path(pid)) {
+            (Some(want), Some(got)) => got
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(want)),
+            _ => false,
+        };
+        if exe_matches {
+            ctx.found = Some(hwnd);
+            return BOOL(0);
+        }
+        BOOL(1)
+    }
+
+    let self_exe_name = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()));
+    let mut ctx = SearchCtx {
+        self_pid: std::process::id(),
+        self_exe_name,
+        found: None,
+    };
+    // SAFETY: `ctx` outlives synchronous `EnumWindows` callback invocation.
+    let _ = unsafe { EnumWindows(Some(enum_proc), LPARAM((&raw mut ctx) as isize)) };
+    ctx.found
 }
 
 /// Attempts non-blocking acquisition of `Local\WarpStationSyncMutex`.
@@ -255,7 +299,7 @@ fn query_process_image_path(pid: u32) -> Option<PathBuf> {
 }
 
 /// Multi-layer check combining Steam Registry (`ActiveProcess/pid`, `Apps/*/Running`) and running process paths
-/// inside `<steam_path>/steamapps/common` or `managed_game_dirs` (`PLAN.md §8.4`).
+/// inside Steam library `steamapps/common` folders or `managed_game_dirs` (`docs/PLAN.md §8.4`).
 #[must_use]
 pub fn inspect_steam_runtime(
     steam_path: &Path,
@@ -277,10 +321,19 @@ pub fn inspect_steam_runtime(
         reasons.push(format!("Steam Registry Apps\\{app_id}\\Running == 1"));
     }
 
-    let steam_common = normalize_path_prefix(&steam_path.join("steamapps").join("common"));
+    let mut steam_commons = vec![normalize_dir_prefix(
+        &steam_path.join("steamapps").join("common"),
+    )];
+    for lib_root in read_steam_library_roots(steam_path) {
+        let common = normalize_dir_prefix(&lib_root.join("steamapps").join("common"));
+        if !common.is_empty() && !steam_commons.contains(&common) {
+            steam_commons.push(common);
+        }
+    }
     let managed_prefixes: Vec<String> = managed_game_dirs
         .iter()
-        .map(|p| normalize_path_prefix(p))
+        .map(|p| normalize_dir_prefix(p))
+        .filter(|s| !s.is_empty())
         .collect();
 
     for proc in &procs {
@@ -288,13 +341,16 @@ pub fn inspect_steam_runtime(
             continue;
         };
         let norm_exe = normalize_path_prefix(exe);
-        if norm_exe.starts_with(&steam_common) {
+        if steam_commons
+            .iter()
+            .any(|common| !common.is_empty() && norm_exe.starts_with(common))
+        {
             reasons.push(format!("Running Steam game process: {}", exe.display()));
             continue;
         }
         if managed_prefixes
             .iter()
-            .any(|prefix| !prefix.is_empty() && norm_exe.starts_with(prefix))
+            .any(|prefix| norm_exe.starts_with(prefix))
         {
             reasons.push(format!("Running managed game process: {}", exe.display()));
         }
@@ -308,10 +364,45 @@ pub fn inspect_steam_runtime(
     }
 }
 
+fn read_steam_library_roots(steam_path: &Path) -> Vec<PathBuf> {
+    let vdf_path = steam_path.join("steamapps").join("libraryfolders.vdf");
+    let Ok(text) = std::fs::read_to_string(vdf_path) else {
+        return Vec::new();
+    };
+    let mut roots = Vec::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        let Some(rest) = trimmed.strip_prefix("\"path\"") else {
+            continue;
+        };
+        let rest = rest.trim_start();
+        if let Some(quoted) = rest.strip_prefix('"')
+            && let Some((val, _)) = quoted.split_once('"')
+        {
+            let unescaped = val.replace("\\\\", "\\");
+            if !unescaped.is_empty() {
+                roots.push(PathBuf::from(unescaped));
+            }
+        }
+    }
+    roots
+}
+
 fn normalize_path_prefix(path: &Path) -> String {
     path.to_string_lossy()
         .replace('/', "\\")
         .to_ascii_lowercase()
+}
+
+fn normalize_dir_prefix(path: &Path) -> String {
+    let mut s = normalize_path_prefix(path);
+    while s.ends_with('\\') {
+        s.pop();
+    }
+    if !s.is_empty() {
+        s.push('\\');
+    }
+    s
 }
 
 /// Gracefully shuts down Steam (`steam.exe -shutdown`) and waits up to `timeout` without force-killing.
@@ -433,7 +524,6 @@ pub fn set_start_with_windows(enabled: bool, exe_path: &Path) -> Result<(), WinE
             return Err(WinError::from_win32_code("RegDeleteValueW(Run)", err.0));
         }
     }
-    let _ = std::ptr::null::<c_void>();
     Ok(())
 }
 

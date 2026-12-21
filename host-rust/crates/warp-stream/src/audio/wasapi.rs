@@ -1,4 +1,4 @@
-//! WASAPI 3-tier game audio capture and FOCUS Mode audio-first isolation (`PLAN.md §4.4`).
+//! WASAPI 3-tier game audio capture and FOCUS Mode audio-first isolation (`docs/PLAN.md §4.4`).
 //!
 //! Capture priority tiers:
 //! 1. **Tier 1 (Preferred)**: Win10 21H2+ / Win11 Application Loopback (`VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK`)
@@ -9,6 +9,9 @@
 
 use std::ffi::c_void;
 use std::ptr;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use warp_win::watchdog::{get_default_audio_endpoint_id, set_default_audio_endpoint_by_id};
 use windows::Win32::Devices::FunctionDiscovery::PKEY_Device_FriendlyName;
@@ -26,7 +29,7 @@ use windows::Win32::System::Com::{
     CoUninitialize, STGM_READ,
 };
 use windows::Win32::System::Threading::{CreateEventW, SetEvent, WaitForSingleObject};
-use windows::core::{HSTRING, Interface, PCWSTR, PROPVARIANT, implement};
+use windows::core::{GUID, HSTRING, Interface, PCWSTR, PROPVARIANT, implement};
 
 use crate::StreamError;
 use crate::audio::opus::{OPUS_CHANNELS, OPUS_FRAME_INTERLEAVED_SAMPLES, OPUS_SAMPLE_RATE};
@@ -230,9 +233,74 @@ struct RawAudioClientActivationParams {
 const AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK: u32 = 1;
 const PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE: u32 = 0;
 
+const KSDATAFORMAT_SUBTYPE_PCM: GUID = GUID::from_u128(0x00000001_0000_0010_8000_00aa00389b71);
+const KSDATAFORMAT_SUBTYPE_IEEE_FLOAT: GUID =
+    GUID::from_u128(0x00000003_0000_0010_8000_00aa00389b71);
+
+#[repr(C, packed)]
+struct WaveFormatExtensible {
+    format: WAVEFORMATEX,
+    valid_bits_per_sample: u16,
+    channel_mask: u32,
+    sub_format: GUID,
+}
+
+unsafe fn detect_is_float_and_bits(wf_ptr: *const WAVEFORMATEX) -> (bool, u16) {
+    let wf = unsafe { &*wf_ptr };
+    if wf.wFormatTag == 3 {
+        return (true, wf.wBitsPerSample);
+    }
+    if wf.wFormatTag == 0xFFFE && wf.cbSize >= 22 {
+        let ext = unsafe { &*(wf_ptr.cast::<WaveFormatExtensible>()) };
+        let sub = ext.sub_format;
+        let bits = if ext.valid_bits_per_sample > 0 {
+            ext.valid_bits_per_sample
+        } else {
+            wf.wBitsPerSample
+        };
+        if sub == KSDATAFORMAT_SUBTYPE_IEEE_FLOAT {
+            return (true, bits);
+        }
+        if sub == KSDATAFORMAT_SUBTYPE_PCM {
+            return (false, bits);
+        }
+    }
+    (false, wf.wBitsPerSample)
+}
+
+struct SharedActivationState {
+    cancelled: AtomicBool,
+    event: Mutex<Option<HANDLE>>,
+    // Heap-pinned so `ActivateAudioInterfaceAsync` retains valid params memory even on timeout.
+    _params: Box<RawAudioClientActivationParams>,
+}
+
+// SAFETY: `HANDLE` is a Win32 kernel Event object safe to signal from any thread while open.
+unsafe impl Send for SharedActivationState {}
+unsafe impl Sync for SharedActivationState {}
+
+impl SharedActivationState {
+    fn close_event(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        if let Ok(mut guard) = self.event.lock()
+            && let Some(h) = guard.take()
+            && !h.is_invalid()
+        {
+            // SAFETY: Closes event handle once; callback checks `cancelled` under the same mutex.
+            let _ = unsafe { CloseHandle(h) };
+        }
+    }
+}
+
+impl Drop for SharedActivationState {
+    fn drop(&mut self) {
+        self.close_event();
+    }
+}
+
 #[implement(IActivateAudioInterfaceCompletionHandler)]
 struct ActivationCompletion {
-    event: HANDLE,
+    state: Arc<SharedActivationState>,
 }
 
 impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationCompletion_Impl {
@@ -240,8 +308,16 @@ impl IActivateAudioInterfaceCompletionHandler_Impl for ActivationCompletion_Impl
         &self,
         _activateoperation: Option<&IActivateAudioInterfaceAsyncOperation>,
     ) -> windows::core::Result<()> {
-        unsafe {
-            let _ = SetEvent(self.event);
+        if self.state.cancelled.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        if let Ok(guard) = self.state.event.lock()
+            && let Some(event) = *guard
+            && !event.is_invalid()
+        {
+            unsafe {
+                let _ = SetEvent(event);
+            }
         }
         Ok(())
     }
@@ -257,6 +333,7 @@ pub struct WasapiLoopbackCapturer {
     mix_channels: u16,
     is_float: bool,
     bits_per_sample: u16,
+    resample_phase: f64,
     pcm_accum: Vec<f32>,
     _isolation: Option<AudioIsolationGuard>,
     _com: ComScope,
@@ -270,41 +347,51 @@ impl WasapiLoopbackCapturer {
             WasapiCaptureRequest::PreferProcessLoopback {
                 pid,
                 audio_first_isolation,
-            } => {
-                if let Ok(capturer) = Self::open_process_loopback(pid) {
-                    return Ok(capturer);
-                }
-                Self::open_endpoint_tier(audio_first_isolation, com)
-            }
+            } => match Self::open_process_loopback(pid, com) {
+                Ok(capturer) => Ok(capturer),
+                Err((_, com_back)) => Self::open_endpoint_tier(audio_first_isolation, com_back),
+            },
             WasapiCaptureRequest::PreferIsolatedEndpoint {
                 audio_first_isolation,
             } => Self::open_endpoint_tier(audio_first_isolation, com),
         }
     }
 
-    fn open_process_loopback(pid: u32) -> Result<Self, StreamError> {
+    fn open_process_loopback(pid: u32, com: ComScope) -> Result<Self, (StreamError, ComScope)> {
         if pid == 0 {
-            return Err(StreamError::Wasapi(
-                "pid=0 invalid for process loopback".into(),
+            return Err((
+                StreamError::Wasapi("pid=0 invalid for process loopback".into()),
+                com,
             ));
         }
-        let com = ComScope::init();
+        let params = Box::new(RawAudioClientActivationParams {
+            activation_type: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
+            process_loopback_params: RawProcessLoopbackParams {
+                target_process_id: pid,
+                process_loopback_mode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
+            },
+        });
+        let raw_params_ptr = (&*params as *const RawAudioClientActivationParams)
+            .cast_mut()
+            .cast::<u8>();
+
+        let event = match unsafe { CreateEventW(None, false, false, None) } {
+            Ok(ev) => ev,
+            Err(e) => return Err((StreamError::Wasapi(format!("CreateEventW: {e}")), com)),
+        };
+        let shared = Arc::new(SharedActivationState {
+            cancelled: AtomicBool::new(false),
+            event: Mutex::new(Some(event)),
+            _params: params,
+        });
+        let completion: IActivateAudioInterfaceCompletionHandler = ActivationCompletion {
+            state: Arc::clone(&shared),
+        }
+        .into();
+
         unsafe {
-            let event = CreateEventW(None, false, false, None)
-                .map_err(|e| StreamError::Wasapi(format!("CreateEventW: {e}")))?;
-            let completion: IActivateAudioInterfaceCompletionHandler =
-                ActivationCompletion { event }.into();
-
-            let mut params = RawAudioClientActivationParams {
-                activation_type: AUDIOCLIENT_ACTIVATION_TYPE_PROCESS_LOOPBACK,
-                process_loopback_params: RawProcessLoopbackParams {
-                    target_process_id: pid,
-                    process_loopback_mode: PROCESS_LOOPBACK_MODE_INCLUDE_TARGET_PROCESS_TREE,
-                },
-            };
-
-            // Construct raw `VT_BLOB` (`65`) pointing at `RawAudioClientActivationParams` via `ManuallyDrop`
-            // so `PROPVARIANT::drop()` never invokes `CoTaskMemFree` on stack-owned `params`.
+            // Construct raw `VT_BLOB` (`65`) pointing at heap-pinned `shared._params` via `ManuallyDrop`
+            // so `PROPVARIANT::drop()` never invokes `CoTaskMemFree` on our `Box`.
             let mut prop = std::mem::ManuallyDrop::new(PROPVARIANT::default());
             #[repr(C)]
             struct PropBlob {
@@ -318,46 +405,55 @@ impl WasapiLoopbackCapturer {
             let blob_ptr = (&mut *prop as *mut PROPVARIANT).cast::<PropBlob>();
             (*blob_ptr).vt = 65; // VT_BLOB
             (*blob_ptr).cb_size = std::mem::size_of::<RawAudioClientActivationParams>() as u32;
-            (*blob_ptr).p_blob_data = (&mut params as *mut RawAudioClientActivationParams).cast();
+            (*blob_ptr).p_blob_data = raw_params_ptr;
 
-            let op = ActivateAudioInterfaceAsync(
+            let op = match ActivateAudioInterfaceAsync(
                 VIRTUAL_AUDIO_DEVICE_PROCESS_LOOPBACK,
                 &IAudioClient::IID,
                 Some(&*prop as *const PROPVARIANT),
                 &completion,
-            );
-
-            let op = match op {
+            ) {
                 Ok(op) => op,
                 Err(e) => {
-                    let _ = CloseHandle(event);
-                    return Err(StreamError::Wasapi(format!(
-                        "ActivateAudioInterfaceAsync: {e}"
-                    )));
+                    shared.close_event();
+                    return Err((
+                        StreamError::Wasapi(format!("ActivateAudioInterfaceAsync: {e}")),
+                        com,
+                    ));
                 }
             };
 
             let wait = WaitForSingleObject(event, 1500);
-            let _ = CloseHandle(event);
+            shared.close_event();
             if wait != WAIT_OBJECT_0 {
-                return Err(StreamError::Wasapi(
-                    "ActivateAudioInterfaceAsync timed out".into(),
+                return Err((
+                    StreamError::Wasapi("ActivateAudioInterfaceAsync timed out".into()),
+                    com,
                 ));
             }
 
             let mut activate_hr = windows::core::HRESULT(0);
             let mut unknown = None;
-            op.GetActivateResult(&mut activate_hr, &mut unknown)
-                .map_err(|e| StreamError::Wasapi(format!("GetActivateResult: {e}")))?;
-            activate_hr
-                .ok()
-                .map_err(|e| StreamError::Wasapi(format!("process loopback HR: {e}")))?;
-            let audio_client: IAudioClient = unknown
-                .ok_or_else(|| StreamError::Wasapi("null IAudioClient".into()))?
-                .cast()
-                .map_err(|e| StreamError::Wasapi(format!("cast IAudioClient: {e}")))?;
+            if let Err(e) = op.GetActivateResult(&mut activate_hr, &mut unknown) {
+                return Err((StreamError::Wasapi(format!("GetActivateResult: {e}")), com));
+            }
+            if let Err(e) = activate_hr.ok() {
+                return Err((
+                    StreamError::Wasapi(format!("process loopback HR: {e}")),
+                    com,
+                ));
+            }
+            let Some(unk) = unknown else {
+                return Err((StreamError::Wasapi("null IAudioClient".into()), com));
+            };
+            let audio_client: IAudioClient = match unk.cast() {
+                Ok(c) => c,
+                Err(e) => {
+                    return Err((StreamError::Wasapi(format!("cast IAudioClient: {e}")), com));
+                }
+            };
 
-            // Process loopback expects caller-supplied PCM format (`48 kHz 16-bit/float stereo`).
+            // Process loopback expects caller-supplied PCM format (`48 kHz float stereo`).
             let wf = WAVEFORMATEX {
                 wFormatTag: 3, // WAVE_FORMAT_IEEE_FLOAT
                 nChannels: OPUS_CHANNELS as u16,
@@ -368,33 +464,48 @@ impl WasapiLoopbackCapturer {
                 cbSize: 0,
             };
 
-            Self::init_client(
+            match Self::init_client(
                 audio_client,
                 &wf,
                 true,
+                32,
                 AudioCaptureTier::ProcessLoopback { pid },
                 None,
                 com,
-            )
+            ) {
+                Ok(cap) => Ok(cap),
+                Err(e) => Err((e, ComScope::init())),
+            }
         }
     }
 
     fn open_endpoint_tier(audio_first_isolation: bool, com: ComScope) -> Result<Self, StreamError> {
-        let isolation = AudioIsolationGuard::activate(audio_first_isolation);
-        let isolated_steam = isolation.isolated_id().is_some();
+        let mut isolation = AudioIsolationGuard::activate(audio_first_isolation);
+        let mut isolated_steam = isolation.isolated_id().is_some();
 
         unsafe {
             let enumerator: IMMDeviceEnumerator =
                 CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)
                     .map_err(|e| StreamError::Wasapi(format!("MMDeviceEnumerator: {e}")))?;
             let device = if let Some(id) = isolation.isolated_id() {
-                enumerator
-                    .GetDevice(PCWSTR(HSTRING::from(id).as_ptr()))
-                    .or_else(|_| enumerator.GetDefaultAudioEndpoint(eRender, eConsole))
+                match enumerator.GetDevice(PCWSTR(HSTRING::from(id).as_ptr())) {
+                    Ok(dev) => dev,
+                    Err(_) => {
+                        // Restore default endpoint immediately if target device disappeared.
+                        isolation.restore();
+                        isolated_steam = false;
+                        enumerator
+                            .GetDefaultAudioEndpoint(eRender, eConsole)
+                            .map_err(|e| {
+                                StreamError::Wasapi(format!("GetDefaultAudioEndpoint: {e}"))
+                            })?
+                    }
+                }
             } else {
-                enumerator.GetDefaultAudioEndpoint(eRender, eConsole)
-            }
-            .map_err(|e| StreamError::Wasapi(format!("GetDefaultAudioEndpoint: {e}")))?;
+                enumerator
+                    .GetDefaultAudioEndpoint(eRender, eConsole)
+                    .map_err(|e| StreamError::Wasapi(format!("GetDefaultAudioEndpoint: {e}")))?
+            };
 
             let audio_client: IAudioClient = device
                 .Activate(CLSCTX_ALL, None)
@@ -402,8 +513,7 @@ impl WasapiLoopbackCapturer {
             let mix_ptr = audio_client
                 .GetMixFormat()
                 .map_err(|e| StreamError::Wasapi(format!("GetMixFormat: {e}")))?;
-            let wf = *mix_ptr;
-            let is_float = wf.wFormatTag == 3 || wf.wFormatTag == 0xFFFE;
+            let (is_float, bits_per_sample) = detect_is_float_and_bits(mix_ptr);
 
             let tier = if isolated_steam {
                 AudioCaptureTier::SteamStreamingSpeakers
@@ -411,8 +521,15 @@ impl WasapiLoopbackCapturer {
                 AudioCaptureTier::HostDefaultLoopback
             };
 
-            let res =
-                Self::init_client(audio_client, mix_ptr, is_float, tier, Some(isolation), com);
+            let res = Self::init_client(
+                audio_client,
+                mix_ptr,
+                is_float,
+                bits_per_sample,
+                tier,
+                Some(isolation),
+                com,
+            );
             CoTaskMemFree(Some(mix_ptr.cast()));
             res
         }
@@ -422,6 +539,7 @@ impl WasapiLoopbackCapturer {
         audio_client: IAudioClient,
         wf: *const WAVEFORMATEX,
         is_float: bool,
+        bits_per_sample: u16,
         tier: AudioCaptureTier,
         isolation: Option<AudioIsolationGuard>,
         com: ComScope,
@@ -442,8 +560,18 @@ impl WasapiLoopbackCapturer {
 
             let event = CreateEventW(None, false, false, None)
                 .map_err(|e| StreamError::Wasapi(format!("CreateEventW: {e}")))?;
+            struct EventGuard(HANDLE);
+            impl Drop for EventGuard {
+                fn drop(&mut self) {
+                    if !self.0.is_invalid() {
+                        let _ = unsafe { CloseHandle(self.0) };
+                    }
+                }
+            }
+            let mut ev_guard = EventGuard(event);
+
             audio_client
-                .SetEventHandle(event)
+                .SetEventHandle(ev_guard.0)
                 .map_err(|e| StreamError::Wasapi(format!("SetEventHandle: {e}")))?;
             let capture_client: IAudioCaptureClient = audio_client
                 .GetService()
@@ -452,16 +580,18 @@ impl WasapiLoopbackCapturer {
                 .Start()
                 .map_err(|e| StreamError::Wasapi(format!("IAudioClient::Start: {e}")))?;
 
+            let owned_event = std::mem::take(&mut ev_guard.0);
             let wf_ref = &*wf;
             Ok(Self {
                 tier,
                 audio_client,
                 capture_client,
-                sample_event: event,
+                sample_event: owned_event,
                 mix_sample_rate: wf_ref.nSamplesPerSec,
                 mix_channels: wf_ref.nChannels,
                 is_float,
-                bits_per_sample: wf_ref.wBitsPerSample,
+                bits_per_sample,
+                resample_phase: 0.0,
                 pcm_accum: Vec::with_capacity(OPUS_FRAME_INTERLEAVED_SAMPLES * 4),
                 _isolation: isolation,
                 _com: com,
@@ -476,14 +606,11 @@ impl WasapiLoopbackCapturer {
     }
 
     /// Waits up to `timeout_ms` for a WASAPI packet and returns complete 10 ms stereo 48 kHz frames (`960` f32 samples each).
-    ///
-    /// On timeout without device invalidation, produces a single 10 ms silent frame so the client audio ring stays unbroken.
     pub fn read_10ms_frames(&mut self, timeout_ms: u32) -> Result<Vec<Vec<f32>>, StreamError> {
+        const MAX_ACCUM_SAMPLES: usize = OPUS_FRAME_INTERLEAVED_SAMPLES * 10;
         let wait = unsafe { WaitForSingleObject(self.sample_event, timeout_ms) };
         if wait == WAIT_TIMEOUT {
-            if self.pcm_accum.len() < OPUS_FRAME_INTERLEAVED_SAMPLES {
-                return Ok(vec![vec![0.0_f32; OPUS_FRAME_INTERLEAVED_SAMPLES]]);
-            }
+            return Ok(Vec::new());
         } else if wait != WAIT_OBJECT_0 {
             return Err(StreamError::Wasapi(format!(
                 "WaitForSingleObject returned {wait:?}"
@@ -520,15 +647,23 @@ impl WasapiLoopbackCapturer {
                     0.0_f32,
                 );
             } else {
-                append_normalized_stereo_48k(
+                append_normalized_stereo_48k_phased(
                     data_ptr.cast::<c_void>(),
                     frames_available as usize,
                     self.mix_sample_rate,
                     self.mix_channels as usize,
                     self.is_float,
                     self.bits_per_sample,
+                    &mut self.resample_phase,
                     &mut self.pcm_accum,
                 );
+            }
+
+            if self.pcm_accum.len() > MAX_ACCUM_SAMPLES {
+                let excess = self.pcm_accum.len() - MAX_ACCUM_SAMPLES;
+                // Keep stereo pair alignment.
+                let drop_count = excess - (excess % OPUS_CHANNELS);
+                self.pcm_accum.drain(..drop_count);
             }
 
             unsafe {
@@ -568,43 +703,77 @@ fn resample_silent_count(in_frames: u32, in_rate: u32) -> usize {
     ((in_frames as u64 * OPUS_SAMPLE_RATE as u64) / in_rate as u64) as usize
 }
 
-fn append_normalized_stereo_48k(
+#[allow(clippy::too_many_arguments)]
+fn append_normalized_stereo_48k_phased(
     raw: *const c_void,
     in_frames: usize,
     in_rate: u32,
     channels: usize,
     is_float: bool,
     bits_per_sample: u16,
+    phase: &mut f64,
     out: &mut Vec<f32>,
 ) {
     if in_frames == 0 || channels == 0 {
         return;
     }
 
-    let read_stereo = |frame_idx: usize| -> [f32; 2] {
-        let base = frame_idx * channels;
+    let read_sample = |idx: usize| -> f32 {
         if is_float && bits_per_sample == 32 {
             let slice =
                 unsafe { std::slice::from_raw_parts(raw.cast::<f32>(), in_frames * channels) };
-            let l = slice[base].clamp(-1.0, 1.0);
-            let r = if channels > 1 {
-                slice[base + 1].clamp(-1.0, 1.0)
+            let s = slice[idx];
+            if s.is_finite() {
+                s.clamp(-1.0, 1.0)
             } else {
-                l
-            };
-            [l, r]
-        } else if bits_per_sample == 16 {
+                0.0
+            }
+        } else if !is_float && bits_per_sample == 16 {
             let slice =
                 unsafe { std::slice::from_raw_parts(raw.cast::<i16>(), in_frames * channels) };
-            let l = (slice[base] as f32) / 32768.0_f32;
-            let r = if channels > 1 {
-                (slice[base + 1] as f32) / 32768.0_f32
-            } else {
-                l
-            };
-            [l, r]
+            (slice[idx] as f32) / 32_768.0_f32
+        } else if !is_float && bits_per_sample == 32 {
+            let slice =
+                unsafe { std::slice::from_raw_parts(raw.cast::<i32>(), in_frames * channels) };
+            (slice[idx] as f64 / 2_147_483_648.0_f64) as f32
+        } else if !is_float && bits_per_sample == 24 {
+            let bytes =
+                unsafe { std::slice::from_raw_parts(raw.cast::<u8>(), in_frames * channels * 3) };
+            let off = idx * 3;
+            let raw24 = ((bytes[off] as i32) << 8)
+                | ((bytes[off + 1] as i32) << 16)
+                | ((bytes[off + 2] as i32) << 24);
+            (raw24 as f64 / 2_147_483_648.0_f64) as f32
         } else {
-            [0.0_f32, 0.0_f32]
+            0.0_f32
+        }
+    };
+
+    let read_stereo = |frame_idx: usize| -> [f32; 2] {
+        let base = frame_idx * channels;
+        if channels == 1 {
+            let m = read_sample(base);
+            [m, m]
+        } else if channels == 2 {
+            [read_sample(base), read_sample(base + 1)]
+        } else {
+            // Simple stereo downmix for 5.1 / 7.1 surround (`FL, FR, FC, LFE, SL, SR, ...`).
+            let mut l = read_sample(base);
+            let mut r = read_sample(base + 1);
+            if channels >= 3 {
+                let c = read_sample(base + 2) * 0.707_106_77;
+                l += c;
+                r += c;
+            }
+            for ch in 4..channels {
+                let s = read_sample(base + ch) * 0.5;
+                if ch % 2 == 0 {
+                    l += s;
+                } else {
+                    r += s;
+                }
+            }
+            [l.clamp(-1.0, 1.0), r.clamp(-1.0, 1.0)]
         }
     };
 
@@ -618,14 +787,12 @@ fn append_normalized_stereo_48k(
         return;
     }
 
-    let out_frames = ((in_frames as u64 * OPUS_SAMPLE_RATE as u64) / in_rate as u64) as usize;
-    if out_frames == 0 {
-        return;
-    }
-    let ratio = (in_frames as f64) / (out_frames as f64);
-    out.reserve(out_frames * 2);
-    for out_idx in 0..out_frames {
-        let pos = (out_idx as f64) * ratio;
+    let step = (in_rate as f64) / (OPUS_SAMPLE_RATE as f64);
+    let start_phase = *phase;
+    let max_pos = in_frames as f64;
+    let mut out_idx = 0usize;
+    let mut pos = start_phase;
+    while pos + 1e-9 < max_pos {
         let idx0 = (pos.floor() as usize).min(in_frames - 1);
         let idx1 = (idx0 + 1).min(in_frames - 1);
         let frac = (pos - idx0 as f64) as f32;
@@ -633,7 +800,10 @@ fn append_normalized_stereo_48k(
         let s1 = read_stereo(idx1);
         out.push(s0[0] + (s1[0] - s0[0]) * frac);
         out.push(s0[1] + (s1[1] - s0[1]) * frac);
+        out_idx += 1;
+        pos = start_phase + (out_idx as f64) * step;
     }
+    *phase = (pos - max_pos).max(0.0);
 }
 
 #[cfg(test)]
@@ -654,7 +824,17 @@ mod tests {
     fn resamples_pcm16_mono_to_stereo_48k() {
         let pcm = vec![16384_i16; 441]; // ~10ms @ 44.1kHz mono
         let mut out = Vec::new();
-        append_normalized_stereo_48k(pcm.as_ptr().cast(), 441, 44_100, 1, false, 16, &mut out);
+        let mut phase = 0.0_f64;
+        append_normalized_stereo_48k_phased(
+            pcm.as_ptr().cast(),
+            441,
+            44_100,
+            1,
+            false,
+            16,
+            &mut phase,
+            &mut out,
+        );
         assert_eq!(out.len(), 480 * 2);
         assert!((out[0] - 0.5_f32).abs() < 0.01);
     }

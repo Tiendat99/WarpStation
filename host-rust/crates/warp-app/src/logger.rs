@@ -3,12 +3,13 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Mutex, Once, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
 
 static LOG_STATE: OnceLock<Mutex<LogWriter>> = OnceLock::new();
+static PANIC_HOOK_INIT: Once = Once::new();
 
 struct LogWriter {
     app_log: PathBuf,
@@ -53,29 +54,39 @@ pub fn init_logging(logs_dir: &Path) {
     let crash_path = writer.crash_log.clone();
     let _ = LOG_STATE.set(Mutex::new(writer));
 
-    let prev_hook = std::panic::take_hook();
-    std::panic::set_hook(Box::new(move |info| {
-        let bt = std::backtrace::Backtrace::force_capture();
-        let thread = std::thread::current();
-        let thread_name = thread.name().unwrap_or("unnamed");
-        let loc = info
-            .location()
-            .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
-            .unwrap_or_else(|| "<unknown>".to_string());
-        let msg = format!(
-            "[ts={}] PANIC thread={thread_name} location={loc} info={info}\nbacktrace:\n{bt}\n",
-            timestamp_secs()
-        );
-        if let Ok(mut f) = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&crash_path)
-        {
-            let _ = writeln!(f, "{msg}");
-        }
-        log_error(&format!("PANIC on thread={thread_name} at {loc}: {info}"));
-        prev_hook(info);
-    }));
+    PANIC_HOOK_INIT.call_once(|| {
+        let prev_hook = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            let bt = std::backtrace::Backtrace::force_capture();
+            let thread = std::thread::current();
+            let thread_name = thread.name().unwrap_or("unnamed");
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "<unknown>".to_string());
+            let ts = timestamp_secs();
+            let msg = format!(
+                "[ts={ts}] PANIC thread={thread_name} location={loc} info={info}\nbacktrace:\n{bt}\n"
+            );
+            if let Ok(mut f) = OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&crash_path)
+            {
+                let _ = writeln!(f, "{msg}");
+            }
+            // Use try_lock so panicking while holding LOG_STATE never deadlocks.
+            if let Some(mtx) = LOG_STATE.get()
+                && let Ok(writer) = mtx.try_lock()
+            {
+                writer.append(
+                    &writer.app_log,
+                    &format!("[ts={ts}] [ERROR] PANIC on thread={thread_name} at {loc}: {info}"),
+                );
+            }
+            prev_hook(info);
+        }));
+    });
 }
 
 pub fn log_info(msg: &str) {
@@ -112,11 +123,15 @@ mod tests {
             app_log_prev: dir.join("app.log.1"),
             crash_log: dir.join("crash.log"),
         };
-        w.append(&w.app_log, "hello warp");
+        let big_line = "x".repeat(1024 * 1024);
+        w.append(&w.app_log, &big_line);
+        w.append(&w.app_log, &big_line);
+        w.append(&w.app_log, "after rotate");
+        assert!(w.app_log_prev.is_file());
         assert!(
             fs::read_to_string(&w.app_log)
                 .unwrap()
-                .contains("hello warp")
+                .contains("after rotate")
         );
         let _ = fs::remove_dir_all(&dir);
     }

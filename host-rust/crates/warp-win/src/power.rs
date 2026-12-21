@@ -3,7 +3,7 @@
 use std::ffi::c_void;
 use std::time::Duration;
 
-use windows::Win32::Foundation::{CloseHandle, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_ACCESS_DENIED, HANDLE, WAIT_OBJECT_0};
 use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
 use windows::Win32::NetworkManagement::WiFi::{
     WLAN_INTERFACE_INFO_LIST, WlanCloseHandle, WlanEnumInterfaces, WlanFreeMemory, WlanOpenHandle,
@@ -21,7 +21,7 @@ use windows::Win32::System::StationsAndDesktops::{
 use windows::Win32::System::Threading::{
     AvRevertMmThreadCharacteristics, AvSetMmThreadCharacteristicsW,
     CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, CreateWaitableTimerExW, GetCurrentProcess,
-    GetPriorityClass, HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
+    GetPriorityClass, GetProcessInformation, HIGH_PRIORITY_CLASS, PROCESS_CREATION_FLAGS,
     PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
     PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, PROCESS_POWER_THROTTLING_STATE,
     ProcessPowerThrottling, SetPriorityClass, SetProcessInformation, SetWaitableTimer,
@@ -49,15 +49,18 @@ pub fn is_secure_desktop_active() -> bool {
 
     // `DESKTOP_READOBJECTS` = 0x0001
     // SAFETY: Non-mutating query of current input desktop.
-    let Ok(desk) = (unsafe {
+    let desk = match unsafe {
         OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
             DESKTOP_ACCESS_FLAGS(0x0001),
         )
-    }) else {
-        // `OpenInputDesktop` fails with Access Denied when Secure Desktop (`Winlogon`) is active for standard user.
-        return true;
+    } {
+        Ok(d) => d,
+        Err(err) => {
+            // `OpenInputDesktop` fails specifically with `ERROR_ACCESS_DENIED` when Secure Desktop (`Winlogon`) is active.
+            return err.code() == ERROR_ACCESS_DENIED.to_hresult();
+        }
     };
     let _guard = DeskGuard(desk);
 
@@ -140,7 +143,7 @@ impl Drop for MmcssThreadGuard {
     }
 }
 
-/// Sub-millisecond waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) avoiding CPU spin-loops (`PLAN.md §4.6`).
+/// Sub-millisecond waitable timer (`CREATE_WAITABLE_TIMER_HIGH_RESOLUTION`) avoiding CPU spin-loops (`docs/PLAN.md §4.6`).
 pub struct HighResTimer {
     handle: HANDLE,
 }
@@ -169,8 +172,10 @@ impl HighResTimer {
         let ticks_100ns = -((duration.as_nanos() / 100).max(1) as i64);
         // SAFETY: `ticks_100ns` is a valid relative `LARGE_INTEGER` due time.
         if unsafe { SetWaitableTimer(self.handle, &ticks_100ns, 0, None, None, false) }.is_ok() {
+            let timeout_ms =
+                u32::try_from(duration.as_millis().saturating_add(500)).unwrap_or(u32::MAX - 1);
             // SAFETY: Waiting on valid timer handle owned by `self`.
-            let _ = unsafe { WaitForSingleObject(self.handle, 1000) };
+            let _ = unsafe { WaitForSingleObject(self.handle, timeout_ms) };
         } else {
             std::thread::sleep(duration);
         }
@@ -186,13 +191,14 @@ impl Drop for HighResTimer {
     }
 }
 
-/// RAII guard for Windows 11 OS & Network Performance Tuning (`PLAN.md §4.6`).
+/// RAII guard for Windows 11 OS & Network Performance Tuning (`docs/PLAN.md §4.6`).
 ///
 /// Disables `PROCESS_POWER_THROTTLING_EXECUTION_SPEED` (`0x1`) & `IGNORE_TIMER_RESOLUTION` (`0x4`),
 /// elevates process priority to `HIGH_PRIORITY_CLASS`, enables `timeBeginPeriod(1)`, prevents sleep,
 /// and optionally switches Power Scheme / pauses WLAN background scan when permitted.
 pub struct OsPerfTunerGuard {
     prev_priority_class: u32,
+    prev_power_throttling: Option<PROCESS_POWER_THROTTLING_STATE>,
     timer_period_active: bool,
     prev_power_scheme: Option<GUID>,
     wlan_scan_disabled_ifaces: Vec<GUID>,
@@ -205,6 +211,23 @@ impl OsPerfTunerGuard {
         let proc = unsafe { GetCurrentProcess() };
         let prev_priority_class = unsafe { GetPriorityClass(proc) };
         let _ = unsafe { SetPriorityClass(proc, HIGH_PRIORITY_CLASS) };
+
+        let mut prev_state = PROCESS_POWER_THROTTLING_STATE {
+            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+            ControlMask: 0,
+            StateMask: 0,
+        };
+        // SAFETY: Best-effort query of previous throttling state before modifying it.
+        let prev_power_throttling = unsafe {
+            GetProcessInformation(
+                proc,
+                ProcessPowerThrottling,
+                (&raw mut prev_state).cast::<c_void>(),
+                size_of::<PROCESS_POWER_THROTTLING_STATE>() as u32,
+            )
+        }
+        .ok()
+        .map(|()| prev_state);
 
         // Disable both Win11 EcoQoS E-core throttling AND tray/screen-off 15.6ms timer throttling.
         let throttle = PROCESS_POWER_THROTTLING_STATE {
@@ -235,6 +258,7 @@ impl OsPerfTunerGuard {
 
         Self {
             prev_priority_class,
+            prev_power_throttling,
             timer_period_active,
             prev_power_scheme,
             wlan_scan_disabled_ifaces,
@@ -268,12 +292,14 @@ impl Drop for OsPerfTunerGuard {
         }
 
         let proc = unsafe { GetCurrentProcess() };
-        let restore_throttle = PROCESS_POWER_THROTTLING_STATE {
-            Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
-            ControlMask: 0,
-            StateMask: 0,
-        };
-        // SAFETY: Restoring OS default power throttling control.
+        let restore_throttle =
+            self.prev_power_throttling
+                .unwrap_or(PROCESS_POWER_THROTTLING_STATE {
+                    Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                    ControlMask: 0,
+                    StateMask: 0,
+                });
+        // SAFETY: Restoring previously captured (or OS-default) power throttling state.
         let _ = unsafe {
             SetProcessInformation(
                 proc,

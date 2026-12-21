@@ -36,7 +36,9 @@ jobs:
         run: .\scripts\build-host.ps1 -Release
 
       - name: Smoke test CLI doctor & help
-        run: .\host-rust\target\release\warp-station.exe --help
+        run: |
+          .\host-rust\target\release\warp-station.exe --help
+          .\host-rust\target\release\warp-station.exe doctor --json | Out-Null
 
       - name: Upload Windows Host CI artifact
         uses: actions/upload-artifact@v4
