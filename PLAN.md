@@ -1,9 +1,9 @@
 # PLAN.md — Hệ sinh thái Dual-App Standalone Thay thế Hoàn toàn Moonlight / Sunshine (Apollo / Artemis) & SGDBoop
 
-> **Trạng thái (v0.3 — Đang triển khai):** Nâng cấp toàn diện lên **v0.3 (`WARP-BOY // ORBITAL CONSOLE` trên GPUI & Jetpack Compose đồng bộ 100%)**:
-> - **Ghép nối 100% QR-Only ("Mở là Chơi"):** Xóa bỏ hoàn toàn cơ chế nhập tay IP/Port, mã PIN 6 số và dán link thủ công trên UI; mDNS chỉ chạy ngầm tự cập nhật IP cho PC đã pair; Android tự kết nối PC gần nhất hoặc mở thẳng Camera QR nếu chưa pair.
-> - **Đập đi xây lại toàn bộ UI PC bằng GPUI (`gpui 0.3.0`):** Giao diện GPU DirectX 11 siêu mượt với cửa sổ custom frameless không thanh tiêu đề Windows, điều khiển được bằng Chuột + Phím mũi tên + Tay cầm, **đồng bộ tuyệt đối 1:1** với Jetpack Compose phía Android theo chuẩn **Steam Big Screen / SteamOS Gaming Mode** kết hợp mỹ thuật **Game Boy + Space (`WARP-BOY ORBITAL`)**.
-> - **Hoàn thiện triệt để các tính năng nền & Kiểm thử toàn diện:** 1-Click Online VDD + điều khiển nóng Named Pipe / IOCTL, Hardware Cursor tách rời (`PointerShape`), Gamepad-to-KB/M & ViGEm optional, Android `StreamActivity` Instant Resume mượt khi rớt Wi-Fi `< 15s`, kèm kiểm thử Unit/Integration & Real-User UI QA trên Windows và Android.
+> **Trạng thái (v0.4 — Đã chốt Plan qua `/grill-me`, chưa sửa code):** Nền tảng v0.3 (`WARP-BOY // ORBITAL CONSOLE` trên GPUI `0.3.0` & Jetpack Compose, QR-Only pairing) đã commit tại `fa96805`. Bản **v0.4** tập trung xử lý triệt để 3 vấn đề thực tế trước khi bổ sung tính năng mới — xem chi tiết tại **§11**:
+> - **PC Host Anti-Freeze & Anti-Crash (giữ GPUI `0.3.0`):** Đẩy toàn bộ I/O, `rfd::FileDialog`, `collect_doctor_report()` (trên thread MTA riêng), `write_vdd_settings_xml()`, giải mã ảnh nền sang worker thread; giữ 1 instance `HostTray` duy nhất; bỏ auto-shutdown Steam ngầm lúc mở app; thêm `app.log`/`crash.log`; sửa timeout/IOCTL/watchdog cho `MttVDD` & `SudoVDA`.
+> - **Non-Steam Game Discovery & Manual Add (tham chiếu Playnite / Heroic / Heronite):** Quét theo manifest/Registry từng storefront (Steam tách riêng không nhân bản vào `shortcuts.vdf`, Epic, GOG, Xbox/Game Pass, Ubisoft, EA, Battle.net/Riot, `.lnk`, thư mục standalone) + nút **Thêm game thủ công** (`.exe` / `.lnk` / URI launcher) + launcher-aware process tracking.
+> - **Android Responsive UI (hết vỡ nút trên Portrait `360dp` & Landscape):** Thay toàn bộ `Row` không wrap bằng `FlowRow`, thêm `weight(1f)` & `maxLines = 1`/ellipsis cho mọi màn (`SettingsScreen`, `StreamTuneSheet`, `QuickMenuOverlay`, `HostsScreen`, `LibraryScreen`, `ConsoleShell`, `GameDetailSheet`), kèm Real-User QA đa kích thước.
 >
 > **Ràng buộc môi trường Windows:** **Ứng dụng duy nhất cần cài trên Windows là Steam** — không cài Apollo/Sunshine, không cài SGDBoop, **mặc định KHÔNG yêu cầu cài `ViGEmBus` hay driver ngoài ở chế độ Standard** (`warp-station.exe` chạy portable 1 file duy nhất). Riêng với **FOCUS Mode** (tắt hẳn màn hình vật lý, ngưng GPU scanout lên monitor & giả lập màn hình khớp 100% độ phân giải/Hz điện thoại), app hỗ trợ **1-Click Provisioning có kiểm tra SHA-256** cho `IddCx` Virtual Display Driver chuẩn sạch (vì ràng buộc kỹ thuật của Windows WDDM/DWM — xem §4.4 & §4.5).
 
@@ -319,3 +319,157 @@ D:\Tools\WarpStation\
 - `[x]` `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `.\gradlew.bat lint testDebugUnitTest assembleDebug`.
 - `[x]` **Real-User Windows QA (`real_user_windows`)**: kiểm chứng GPUI window, điều hướng tab/keyboard/gamepad, QR code, Inspector, Tray, zero-terminal, portable `.zip`.
 - `[x]` **Real-User Android QA (`real_user_android`)**: kiểm chứng `Pixel_RealUser_API35` Portrait & Landscape, QR-Only first launch, auto-connect & E2E stream/library sync với PC Host thật, 0 crash logcat.
+
+> **Lưu ý kiểm toán v0.4:** Các mục `[x]` phía trên phản ánh mốc commit v0.3 (`fa96805`). Quá trình sử dụng thực tế và audit mã nguồn đã phát hiện thêm lỗi treo/crash PC Host, vỡ nút UI Android và hạn chế quét game non-Steam — toàn bộ kế hoạch khắc phục v0.4 được theo dõi ở **§11** bên dưới.
+
+---
+
+## 11. Kế hoạch Nâng cấp v0.4 — Chống Treo/Crash PC Host, Sửa Vỡ UI Android & Quét Game Non-Steam Chuẩn Storefront
+
+> **Phạm vi bước này:** Chỉ cập nhật tài liệu `PLAN.md` để chốt thiết kế và thứ tự triển khai — **chưa chỉnh sửa mã nguồn**. Mọi quyết định dưới đây được chốt trực tiếp qua `/grill-me`.
+
+### 11.1. Các quyết định đã chốt (`/grill-me`)
+
+| Hạng mục | Quyết định đã chốt |
+| :--- | :--- |
+| **Triệu chứng thực tế trên PC Host** | Treo/crash khi: (1) Quét game / tự đồng bộ Steam lúc mở app (có thể tự tắt Steam); (2) Đóng cửa sổ xuống System Tray / mở lại hoặc đổi ngôn ngữ; (3) Bấm kiểm tra hệ thống (`Doctor`) / Cài màn hình ảo (`VDD` / `FOCUS Mode`). |
+| **Chiến lược kiến trúc PC Host** | **Giữ GPUI `0.3.0`** nhưng refactor triệt để thread model & lifecycle: đẩy 100% I/O, `rfd` dialog, `doctor`, decode ảnh sang background thread; thêm panic/crash log; giảm tần suất vẽ QR; giữ **1 instance `HostTray` duy nhất**. |
+| **Quét & chạy game Non-Steam** | Quét theo **manifest / Registry chuẩn như Playnite** (Epic, GOG, Xbox/Game Pass, Ubisoft, EA, Battle.net/Riot) + **tách riêng game Steam gốc** (không nhét trùng vào `shortcuts.vdf`) + thêm nút **"Thêm game thủ công"** (`.exe`, `.lnk` shortcut hoặc URI launcher + tham số riêng). |
+| **Sửa vỡ nút giao diện Android** | Refactor toàn bộ layout vỡ (`FlowRow` cho mọi nhóm chip/nút, `weight(1f)` + `maxLines = 1`/ellipsis, sửa Bottom Bar, Footer, `Settings`, `Tune`, `QuickMenu`, `Hosts`, `Library`, `GameDetail`) + Real-User QA trên màn hình nhỏ `360dp` và Landscape. |
+| **Điểm dừng hiện tại** | Cập nhật chi tiết vào `PLAN.md` trước, **chờ duyệt mới tiến hành code**. |
+
+### 11.2. Audit Root Cause Đã Xác minh Trong Mã nguồn
+
+#### A. PC Host (`host-rust`) — Nguyên nhân treo & crash
+
+| Mức độ | Vị trí xác minh | Vấn đề gốc (Root Cause) | Ảnh hưởng |
+| :--- | :--- | :--- | :--- |
+| **P0** | `warp-app/src/gui/mod.rs:152, 1405, 1711` + `warp-stream/src/probe.rs:108, 137` | `collect_doctor_report()` chạy **đồng bộ trên GPUI UI thread** (STA) khi mở app, khi bấm `RefreshDoctor`, và sau `VddProvisionFinished`. Trong `probe.rs`, `CoInitializeEx(COINIT_MULTITHREADED)` rơi vào `RPC_E_CHANGED_MODE`, rồi vẫn gọi DXGI `DuplicateOutput1` + `MFStartup` + `SetProcessDpiAwarenessContext` giữa vòng đời GUI. | Đơ cửa sổ 1–5s+, nguy cơ treo/crash driver GPU trên laptop Optimus/hybrid. |
+| **P0** | `warp-app/src/gui/mod.rs:1115, 1172, 1214, 1298` | `rfd::FileDialog::new().pick_folder()` / `.pick_file()` gọi **đồng bộ bên trong `st_cb.update(cx, ...)`** trên GPUI main thread. | Freeze/deadlock/panic do Win32 COM modal dialog tái nhập (re-entrancy) trong lúc GPUI đang giữ borrow `App`. |
+| **P0** | `warp-app/src/gui/mod.rs:1352` + `gui/tray.rs:82-88` | Đổi ngôn ngữ gọi lại `HostTray::new(...)` — phá hủy tray cũ và ghi đè handler toàn cục `TrayIconEvent::set_event_handler` / `MenuEvent::set_event_handler`. | Crash/treo hoặc mất sự kiện Tray sau khi đổi Vi/En. |
+| **P0** | `warp-app/src/gui/mod.rs:1487-1503` + `warp-win/src/process.rs:103` | `on_window_should_close` hủy cửa sổ (`window_handle = None`) khi thu gọn xuống Tray; `open_console_window` tạo lại cửa sổ GPUI mới mỗi lần mở lại. Khi mở thêm `warp-station.exe` lúc đang ẩn dưới Tray, `FindWindowW` không tìm thấy HWND nên app tự thoát im lặng. | Rủi ro crash khi hủy/tạo lại DX11 surface GPUI; mở lại icon app không hiện cửa sổ. |
+| **P1** | `warp-app/src/gui/mod.rs:410-445` + `warp-steam/src/sync.rs:412` | `auto_sync_on_startup = true` gọi `execute_safe_sync(..., true)` tự động chạy `steam.exe -shutdown` (chờ tới 15s) ngay lúc mở app; thiếu single-flight lock chống 2 luồng scan/sync đè nhau lên `state.json` / `cache/art/`. | Tắt Steam đột ngột, đơ/race file khi user bấm quét lại hoặc đổi thư mục. |
+| **P1** | `warp-app/src/gui/mod.rs:476-493, 1608, 1657` | `rebuild_art_caches()` và `decode_bytes_to_render_image()` giải mã toàn bộ PNG/JPEG/WebP poster/hero/logo **đồng bộ trên UI thread**. | Khựng/treo GPUI khi thư viện có nhiều game hoặc ảnh độ phân giải cao. |
+| **P1** | `warp-stream/src/display/vdd.rs:344-476` | `send_mtt_pipe_commands` mở `\\.\pipe\MTTVirtualDisplayPipe` **không có timeout (`WaitNamedPipeW`)**. `send_sudovda_ioctl` và `send_parsec_vdd_ioctl` dùng đường dẫn cứng `\\.\SudoVda` / `\\.\ParsecVda` và mã IOCTL phỏng đoán, thiếu `SetupDiGetClassDevs(SUVDA_INTERFACE_GUID)` và thiếu watchdog heartbeat (~3s) của `SudoVDA`. | Treo khi pipe kẹt; VDD thất bại âm thầm hoặc tự tắt display sau 3s. |
+| **P1** | `host-rust/Cargo.toml:61` + `warp-app/src/main.rs` + `gui/mod.rs:150` | `panic = "abort"` nhưng chưa có panic hook ghi `data/logs/crash.log` và chưa có file log `data/logs/app.log`; `IconAtlas::load().expect(...)` làm sập ngay không để lại dấu vết. | Crash "biến mất im lặng", khó chẩn đoán từ phía người dùng. |
+| **P2** | `warp-app/src/gui/mod.rs:1749-1754` | Trên tab `LinkQr`, gán `changed = true` vô điều kiện mỗi 75ms (~13 lần full-window redraw/giây) chỉ để chạy thanh đếm ngược TTL. | Tốn CPU/GPU không cần thiết, làm nóng máy khi để mở QR. |
+| **P2** | `warp-app/src/server/mod.rs:156` | `std::thread::spawn` không giới hạn số lượng cho mỗi kết nối TCP tới. | Nguy cơ cạn thread nếu client reconnect lặp nhanh. |
+| **P2** | `warp-app/src/gui/mod.rs:313` | `write_vdd_settings_xml()` chạy trực tiếp trên UI thread khi bấm 1-Click Setup. | Khựng nhẹ nếu ổ hệ thống / `C:\VirtualDisplayDriver` chậm hoặc đòi quyền Admin. |
+
+#### B. Android Client (`client-android`) — Vị trí vỡ/tràn/cắt chữ nút
+
+| File | Dòng xác minh | Lỗi layout cụ thể |
+| :--- | :--- | :--- |
+| `ui/settings/SettingsScreen.kt` | `142-175`, `189-230` | `Row` chứa text `"Ứng dụng Android"` / `"PC: ..."` + `OutlinedButton` + `Button("Cập nhật vX.Y.Z")`: thiếu `weight(1f)` ở cột Android và không wrap nút -> ép chữ thành cột hẹp hoặc tràn mép khi có bản mới. |
+| `ui/settings/SettingsScreen.kt` | `272`, `339`, `364`, `376`, `398`, `411`, `424` | **7 `Row` chứa `FilterChip` không dùng `FlowRow`**. Riêng dòng `376` nhét **4 chip** (`Tay cầm`, `Chuột & Phím`, `Xbox`, `Switch`) vào 1 hàng cố định -> vỡ/tràn trên màn hình `360dp`. |
+| `ui/components/StreamTuneSheet.kt` | `166`, `176`, `200`, `210` | **4 `Row` chứa `FilterChip`** (FPS `60/90/120/144`, độ sắc nét, codec, v.v.) không có `FlowRow` hoặc wrap. |
+| `stream/quickmenu/QuickMenuOverlay.kt` | `317`, `326`, `353`, `372`, `381` | **5 `Row` chứa `OutlinedButton` / `FilterChip`** (`Alt+Tab`/`Esc`/`Win+D`/`Dán`; `Vừa khung`/`Phủ kín`/`Kéo giãn`/`Làm nét`) tràn khung trên phone dọc/ngang nhỏ. |
+| `ui/hosts/HostsScreen.kt` | `199-226` | `Row` gồm `Kết nối`/`Làm mới` + `Bật PC` + `Huỷ ghép` không wrap, dễ xuống dòng xấu trên `360dp`. |
+| `ui/components/ConsoleShell.kt` | `264-294`, `313-318` | Bottom nav Portrait dùng `padding(horizontal = 14.dp)` cố định thay vì `weight(1f)` + `maxLines = 1` (nhãn `Trang chủ`, `Thư viện`, `Kết nối`, `Cài đặt` dễ ép hàng/tràn). Footer `KeyLegend` Landscape dễ tràn ở dải `600–760dp`. |
+| `ui/library/LibraryScreen.kt` | `535-557` | `EmptyStationPrompt` đặt 2 nút cạnh nhau không wrap khi màn hình hẹp. |
+| `ui/components/GameDetailSheet.kt` | `134`, `140-172` | Hàng pill badge không dùng `FlowRow`; chữ nút chưa khóa `maxLines = 1, softWrap = false`. |
+
+#### C. Quét Game Non-Steam (`warp-steam`, `warp-win`, `warp-app`)
+
+- `warp-app/src/config.rs:161` đang tự đẩy `steamapps\common` vào `scan_folders` -> bộ quét non-Steam biến **game Steam gốc thành shortcut `.exe` rời**, dễ trùng lặp và sai cách khởi chạy (`steam://rungameid/<appid>` vs gọi thẳng `.exe`).
+- `warp-steam/src/scanner.rs` hiện chỉ tìm `.exe` nặng nhất trong độ sâu `<= 4` -> không nhận diện được game từ **Epic, GOG, Xbox/Game Pass (`WindowsApps`/`XboxGames`), Ubisoft Connect, EA App, Battle.net, Riot Games**, file `.lnk` shortcut, hay game cần launch qua URI/launcher riêng.
+- Chưa có nút **Thêm game thủ công** (`.exe` / `.lnk` / URI launcher + tham số & working dir riêng).
+- `NativeProcessTracker::launch_executable` chỉ gọi `ShellExecuteW` một chiều, không theo dõi được game chạy gián tiếp qua launcher stub.
+
+### 11.3. Tham chiếu Kiến trúc Repo Hàng đầu trên GitHub (Clean-Room Only)
+
+| Repo tham chiếu | Thành phần tham khảo nguyên lý (KHÔNG copy code) | Áp dụng vào WarpStation v0.4 |
+| :--- | :--- | :--- |
+| **`JosefNemec/Playnite`** | Kiến trúc Library Plugin đọc manifest/Registry cục bộ (Epic `.item`, GOG Registry/Galaxy, Xbox `Windows.ApplicationModel`/`MicrosoftGame.config`, Ubisoft `Installs`, EA `installerdata.xml`, Battle.net/Riot), deduplication & tách rõ launch action (`Exe` / `Uri` / `Script`). | Module `GameSource` đa nguồn trong `warp-steam` + hộp thoại Thêm game thủ công. |
+| **`Heroic-Games-Launcher/HeroicGamesLauncher` & `lutris/lutris`** | Mô hình Runner trừu tượng tách discovery khỏi execution, hỗ trợ custom args/working dir/launcher wrapper và metadata/artwork fallback nhiều tầng. | Thống nhất `GameLaunchSpec` (`DirectExe` / `SteamAppId` / `LauncherUri` / `ShortcutLnk`). |
+| **`RafaelGoulartB/Heronite`** | Kiến trúc game launcher **Rust + GPUI** siêu nhẹ: worker nền tách khỏi render thread, cache ảnh GPU giới hạn bộ nhớ, không chặn frame loop. | Refactor `gui/mod.rs` & async image decode cache cho GPUI `0.3.0`. |
+| **`LizardByte/Sunshine` & `ClassicOldSong/Apollo`** | Cô lập DXGI/MF probe & encoder trong thread MTA riêng; grace handling cho launcher mở tiến trình con; phân tách lỗi driver vs lỗi app. | Sửa `probe.rs` (MTA worker), launcher-aware tracking, và logging chẩn đoán đầy đủ. |
+| **`VirtualDrivers/Virtual-Display-Driver`** (`MttVDD`) | Đặc tả IPC Named Pipe `\\.\pipe\MTTVirtualDisplayPipe` (`DISPLAY_COUNT`, `HDRPLUS`, `SDR10BIT`, `RELOAD_DRIVER`, `LIST_GPUS`, `SETGPU`). | Bổ sung `WaitNamedPipeW` timeout + đọc phản hồi/log lỗi thật + gọi `RELOAD_DRIVER` sau khi cập nhật XML. |
+| **`SudoMaker/SudoVDA`** | Cơ chế tìm thiết bị qua `SetupDiGetClassDevs(SUVDA_INTERFACE_GUID)` + `DeviceIoControl` (`sudovda-ioctl.h`) + **watchdog heartbeat ~3s** (driver tự gỡ màn ảo nếu host mất keep-alive). | Thay path cứng `\\.\SudoVda` bằng enumeration GUID chuẩn + luồng keep-alive ping mỗi ~1s khi phiên FOCUS chạy. |
+| **`moonlight-stream/moonlight-android` & `ClassicOldSong/Artemis`** | Thiết kế layout Compose/Android linh hoạt cho cả điện thoại nhỏ (`360dp`) và handheld landscape, touch target rõ ràng, không tràn nhãn. | Refactor responsive Android UI bằng `FlowRow`, `weight(1f)`, adaptive bottom/rail shell. |
+
+### 11.4. Lộ trình Triển khai Chi tiết v0.4 (Chưa bắt đầu — Chờ duyệt)
+
+#### Gate 1 — PC Host Anti-Freeze, Anti-Crash & Hardening (Giữ GPUI `0.3.0`)
+1. **Observability & Panic Safety (`warp-app/src/main.rs`, `Cargo.toml`):**
+   - Bổ sung logger xoay vòng nhẹ ghi vào `./data/logs/app.log` và `std::panic::set_hook` ghi backtrace/context vào `./data/logs/crash.log` (kèm báo lỗi thân thiện bằng MessageBox/banner khi startup lỗi nghiêm trọng thay vì thoát im lặng).
+   - Loại bỏ `.expect()` ở đường khởi tạo UI (`IconAtlas::load()`) và các `.unwrap()` ở đường production ngoài test; đánh giá tạm chuyển `panic = "unwind"` ở bản dev/beta để `catch_unwind` bảo vệ worker threads mà không kéo sập toàn app.
+2. **Thread Model Sạch cho GPUI (`gui/mod.rs`, `probe.rs`, `theme.rs`):**
+   - Chuyển **`collect_doctor_report()`** sang **dedicated background MTA thread** (khởi tạo `CoInitializeEx(COINIT_MULTITHREADED)` sạch trên thread không phải UI; bỏ `SetProcessDpiAwarenessContext` giữa vòng đời GUI). UI hiện trạng thái `"Đang kiểm tra phần cứng..."` rồi nhận kết quả qua channel.
+   - Chuyển **`rfd::FileDialog`** (4 điểm gọi `pick_folder` / `pick_file`) ra khỏi `st_cb.update(cx, ...)` sang background thread riêng, gửi đường dẫn chọn được qua `WorkerEvent`.
+   - Chuyển **`rebuild_art_caches()`**, **`decode_bytes_to_render_image()`** và **`write_vdd_settings_xml()`** sang worker thread (giới hạn kích thước thumbnail giải mã trước khi upload GPU để tránh ăn VRAM/freeze).
+   - Thêm **single-flight guard** (`scan_in_flight`) / hàng đợi coalescing để tránh race condition khi nhiều sự kiện scan/watcher/SGDB kích hoạt sát nhau.
+   - **Tắt hành vi tự động gọi `steam.exe -shutdown` khi vừa mở app:** Startup scan chỉ quét & hiển thị thư viện (an toàn 100%, không chạm Steam); đồng bộ `shortcuts.vdf` chỉ chạy khi người dùng bấm nút **Đồng bộ Steam** hoặc bật rõ tùy chọn riêng kèm cảnh báo nếu Steam đang chạy.
+3. **System Tray & Window Lifecycle (`gui/tray.rs`, `gui/mod.rs`, `warp-win/src/process.rs`):**
+   - Giữ **1 instance `HostTray` duy nhất** suốt vòng đời app; bổ sung `HostTray::set_language(lang)` cập nhật `MenuItem::set_text` / tooltip tại chỗ thay vì phá hủy & tạo lại tray.
+   - Bổ sung Named Event `Local\WarpStationShowWindowEvent` để khi user chạy lần 2 `warp-station.exe` lúc app đang thu gọn dưới Tray, instance gốc sẽ tự mở lại cửa sổ.
+   - Rà soát vòng đời `on_window_should_close` / `open_console_window` (hoặc ẩn/hiện an toàn trên Windows thay vì phá hủy/tạo lại liên tục context DX11 nếu GPUI cho phép; xác thực qua stress test mở/đóng 10 lần liên tiếp).
+4. **Hardened VDD IPC & Server Hygiene (`warp-stream/src/display/vdd.rs`, `warp-app/src/server/mod.rs`):**
+   - `MttVdd`: dùng `WaitNamedPipeW` với timeout (vd. 1500ms) trước khi mở `\\.\pipe\MTTVirtualDisplayPipe`; đọc/log phản hồi & trả lỗi chi tiết lên UI thay vì nuốt lỗi; thêm timeout + retry cho `ureq` khi tải VDD online; stream trực tiếp ra file `.tmp` thay vì đọc hết vào RAM.
+   - `SudoVda`: thay path cứng `\\.\SudoVda` bằng `SetupDiGetClassDevs(SUVDA_INTERFACE_GUID)` + control code đúng đặc tả + luồng **keep-alive watchdog ping** (1s/lần) khi FOCUS Mode đang hoạt động.
+   - `ParsecVdd`: chỉ kích hoạt khi dò thấy thiết bị thực sự hợp lệ và xác nhận đúng interface.
+   - Hiển thị **chi tiết lỗi cụ thể** (kèm gợi ý hành động như *"Cần chạy quyền Admin"*, *"Chưa bật driver"*) thay vì chỉ chuỗi chung `"Chưa cài được màn hình ảo"`.
+   - `LinkQr`: chỉ `cx.notify()` khi số giây TTL thực sự thay đổi (1Hz thay vì ~13Hz).
+   - `server/mod.rs`: giới hạn số luồng client TCP đồng thời để tránh thread exhaustion.
+
+#### Gate 2 — Quét Game Non-Steam Chuẩn Storefront & Thêm Game Thủ công (`warp-steam`, `warp-win`, `warp-app`)
+1. **Mô hình dữ liệu nguồn game thống nhất (`GameSource` & `GameLaunchSpec`):**
+   - Phân tách rõ: `SteamNative`, `Epic`, `Gog`, `XboxGamePass`, `Ubisoft`, `EaApp`, `BattleNet`, `Riot`, `StandaloneFolder`, `ShortcutLnk`, `ManualCustom`.
+   - `GameLaunchSpec`: `SteamAppId(u64)` (`steam://rungameid/<id>`), `DirectExe { exe_path, start_dir, args }`, `LauncherUri { uri, hint_process_names }`, `ShellAppId(String)` (`shell:AppsFolder\<PFN>!<AppId>`).
+2. **Triển khai các Provider Manifest/Registry chuẩn (read-only, lỗi 1 nguồn không làm hỏng nguồn khác):**
+   - **Steam Native:** parse `steamapps\libraryfolders.vdf` + `appmanifest_*.acf` (lọc tool/redist/Proton/Steamworks Common). **Loại bỏ `steamapps\common` khỏi danh sách quét `.exe` non-Steam** để không trùng lặp vào `shortcuts.vdf`.
+   - **Epic Games:** quét `C:\ProgramData\Epic\EpicGamesLauncher\Data\Manifests\*.item` (JSON).
+   - **GOG Galaxy:** đọc `HKLM\SOFTWARE\WOW6432Node\GOG.com\Games\*` (và `galaxy-2.0.db` read-only nếu có).
+   - **Xbox / PC Game Pass:** đọc `MicrosoftGame.config` trong `XboxGames\*` / query package `WindowsApps` (chạy nền, non-blocking) -> launch qua `shell:AppsFolder\...`.
+   - **Ubisoft Connect:** `HKLM\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs\*` -> `uplay://launch/<id>/0` hoặc `.exe` gốc.
+   - **EA App:** `HKLM\SOFTWARE\WOW6432Node\Electronic Arts\EA Games` / `Origin Games` + `installerdata.xml`.
+   - **Battle.net & Riot Games:** `RiotClientInstalls.json` / Registry `Blizzard Entertainment`.
+   - **Standalone Folder & `.lnk` Shortcut:** giữ bộ quét thư mục cho game portable/repack/emulator + parse file `.lnk` (đọc target, args, working dir, icon).
+   - **Deduplication Engine:** gom trùng theo normalized install path / storefront ID / tên chuẩn hóa, ưu tiên launch spec chính thức.
+3. **Tính năng "Thêm game thủ công" trên PC Host UI (`Library`):**
+   - Cho phép người dùng chọn file **`.exe` / `.lnk`** (qua `rfd` ở worker thread) HOẶC nhập **URI launcher** (`epic://`, `uplay://`, `steam://`, v.v.), tùy chỉnh **Tên hiển thị**, **Thư mục chạy**, **Tham số khởi chạy (args)**, **Loại nguồn**, **Đồng bộ sang Steam (tùy chọn)**. Lưu bền trong `data/config.toml` (hoặc `manual_games` riêng) và đồng bộ ngay sang Android Client.
+4. **Launcher-Aware Process Tracking:**
+   - Khi mở game qua URI/launcher trung gian, không coi việc tiến trình launcher stub đóng là game đã thoát ngay; kết hợp theo dõi PID con + tên tiến trình mục tiêu (`hint_process_names`) với cửa sổ grace.
+5. **UI Hiển thị Nguồn Game:**
+   - Gắn badge nguồn gọn (`Steam`, `Epic`, `GOG`, `Xbox`, `Ubi`, `EA`, `Standalone`, `Custom`) và filter chip theo nguồn trên cả PC Library và Android Library.
+
+#### Gate 3 — Sửa Toàn bộ Lỗi Vỡ Nút Giao diện Android (`client-android`)
+1. **Refactor component dùng chung (tránh tái phát lỗi):**
+   - Bổ sung helper chuẩn (`WarpChipGroup` dùng `FlowRow`, `WarpActionButtonText` khóa `maxLines = 1, softWrap = false, overflow = TextOverflow.Ellipsis`, `ResponsiveSplitRow` tự xuống dòng khi hẹp).
+2. **Sửa toàn bộ các màn hình đã audit:**
+   - `SettingsScreen.kt`: thêm `weight(1f)` cho cột nhãn Android/PC, chuyển nút Update/Check sang `FlowRow` (hoặc xếp dưới khi màn hình hẹp), thay cả **7 `Row` `FilterChip`** sang `FlowRow(horizontalArrangement = spacedBy(8.dp), verticalArrangement = spacedBy(8.dp))`.
+   - `StreamTuneSheet.kt`: thay cả **4 `Row` `FilterChip`** sang `FlowRow`.
+   - `QuickMenuOverlay.kt`: thay cả **5 `Row` `OutlinedButton`/`FilterChip`** sang `FlowRow`; đảm bảo card cuộn mượt trên phone ngang thấp (`height <= 420dp`).
+   - `HostsScreen.kt`: chuyển hàng nút (`Kết nối`/`Làm mới`, `Bật PC`, `Huỷ ghép`) sang `FlowRow` + `maxLines = 1`.
+   - `ConsoleShell.kt`: sửa Bottom Nav Portrait dùng `Modifier.weight(1f)` + `padding(horizontal = 4.dp)` + `maxLines = 1, ellipsis`; thu gọn/ẩn bớt `KeyLegend` ở Landscape hẹp (`600–760dp`) để footer không bao giờ tràn.
+   - `LibraryScreen.kt`: bọc nút `EmptyStationPrompt` trong `FlowRow`; chuẩn hóa nút/filter ở toolbar.
+   - `GameDetailSheet.kt`: bọc `OrbitalPill` bằng `FlowRow`, khóa `maxLines = 1` cho nút `CHƠI NGAY` / `Chất lượng`.
+   - `QrScannerSheet.kt`: rà soát lại safe-insets & nút điều khiển camera ở cả Portrait và Landscape.
+3. **Đồng bộ nhãn tiếng Việt ngắn gọn, súc tích** (tránh chuỗi quá dài làm lệch lưới trên màn `360dp`) và bảo đảm touch target `>= 48.dp` cho các nút chính.
+
+#### Gate 4 — Kiểm thử Tự động & Real-User QA Đa cấu hình
+1. **Rust Verification (`host-rust`):**
+   - Unit tests mới: parser Epic `.item`, Steam `libraryfolders.vdf` + `appmanifest_*.acf`, `.lnk` parser, dedup engine, manual game CRUD, single-flight scan guard, `MttVdd` pipe timeout handling, crash/app log rotation.
+   - `cargo check --workspace --all-targets`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo test --workspace`, `cargo build --workspace --release`.
+2. **Android Verification (`client-android`):**
+   - `.\gradlew.bat lint testDebugUnitTest assembleDebug`.
+   - **Real-User Android QA (`real_user_android`)**: kiểm tra cả **Portrait hẹp (`360dp` width)** và **Landscape (`600–850dp`)** — chụp ảnh & inspect tree toàn bộ các màn: `Home`, `Library` (empty & populated), `Hosts`, `Settings` (kèm trạng thái có update & mở rộng `Advanced`), `StreamTuneSheet`, `GameDetailSheet`, `QuickMenuOverlay`; xác nhận 0 chữ bị ép dọc/tràn/cắt xấu và 0 crash logcat.
+3. **Windows Real-User Stress QA (`real_user_windows`):**
+   - Mở `warp-station.exe` khi Steam đang chạy -> xác nhận Steam **không bị tắt tự động**.
+   - Bấm `RefreshDoctor` & kiểm tra VDD -> UI vẫn phản hồi mượt, không freeze.
+   - Đóng cửa sổ xuống Tray -> mở lại từ Tray -> chạy lần 2 `warp-station.exe` -> đổi ngôn ngữ Vi/En **lặp 10 chu kỳ** -> 0 crash, `data/logs/crash.log` trống.
+   - Test **Thêm game thủ công** (`.exe`, `.lnk`, URI) + **Add Folder** (kiểm tra `rfd` không treo GPUI) + hiển thị nguồn game mới trên cả PC & Android.
+
+### 11.5. Checklist Theo dõi Thực thi v0.4
+
+- `[x]` **Gate 1:** Logging (`app.log`/`crash.log`) + bỏ panic ẩn (`IconAtlas::load()`) trong production UI + Win32 fatal dialog fallback.
+- `[x]` **Gate 1:** Đẩy `collect_doctor_report()` (MTA thread, bỏ `SetProcessDpiAwarenessContext` giữa phiên), `rfd::FileDialog`, decode ảnh nền, `write_vdd_settings_xml()` khỏi GPUI UI thread.
+- `[x]` **Gate 1:** Single persistent `HostTray` (`set_language`), `Local\WarpStationShowWindowEvent` wake event khi mở lại instance ẩn trong Tray.
+- `[x]` **Gate 1:** Single-flight scan coalescing guard + tắt auto-shutdown Steam ngầm lúc mở app (`auto_sync_on_startup: false`) + throttle redraw tab `LinkQr` (1Hz) + giới hạn 16 luồng TCP đồng thời.
+- `[x]` **Gate 1:** Hardening `vdd.rs` (`WaitNamedPipeW` timeout 1500ms, streaming download + `ureq` timeout) + log chi tiết lỗi VDD lên UI/`app.log`.
+- `[x]` **Gate 2:** Tách `GameSource` & `GameLaunchSpec`; Steam Native tách khỏi non-Steam `.exe` scanner (`libraryfolders.vdf` + `appmanifest_*.acf`, loại `steamapps\common` khỏi `detect_recommended_game_folders`).
+- `[x]` **Gate 2:** Provider Epic (`.item`), GOG (Registry), Xbox/Game Pass (`MicrosoftGame.config`), Ubisoft, EA/Origin, Battle.net, Riot (`RiotClientInstalls.json`), Standalone & `.lnk` (`IShellLinkW`) + Deduplication engine.
+- `[x]` **Gate 2:** UI **Thêm game thủ công** (`.exe` / `.lnk` / URI + args) trên PC Library + đồng bộ `launch_uri`/`launch_args` sang server.
+- `[x]` **Gate 3:** Refactor responsive layout Android (`FlowRow`, `weight(1f)`, `maxLines = 1`/ellipsis, `ConsoleShell` Bottom Bar/Footer, `Settings`, `Tune`, `QuickMenu`, `Hosts`, `Library`, `GameDetail`).
+- `[x]` **Aspect Ratio & FOCUS Fill Gating:** `fit_dimensions_preserving_aspect` trên Host (`session.rs`) khóa đúng tỉ lệ màn hình vật lý khi mirror; `focus_active` chỉ báo `true` khi `IddCx` VDD thực sự hoạt động (`is_virtual_display_active()`); Android `StreamActivity` ép `FIT` khi `!focusActiveState` và chỉ cho phép `FILL` trong FOCUS Mode.
+- `[x]` **Gate 4:** `cargo clippy --workspace --all-targets -- -D warnings` (0 lỗi), `cargo test --workspace` (59/59 pass), `cargo build -p warp-app`, Android `lint testDebugUnitTest assembleDebug` (`BUILD SUCCESSFUL`), Real-User Windows QA (`warp-station.exe` GPUI, `Doctor` hoàn tất trong ~1s trên MTA thread, `Thêm game thủ công`, `crash.log` trống) & Real-User Android QA (`Pixel_RealUser_API35`, 0 crash logcat, `Home`/`Bottom Nav`/`Settings Advanced FlowRow` sắc nét).

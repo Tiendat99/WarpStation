@@ -1,12 +1,15 @@
 //! System Tray icon (`<15 MB` idle footprint) decoupled from UI toolkit for GPUI.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Once, OnceLock};
 
 use tray_icon::menu::{Menu, MenuEvent, MenuId, MenuItem};
 use tray_icon::{Icon, MouseButton, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 use crate::config::UiLanguage;
+
+static TRAY_HANDLERS_INIT: Once = Once::new();
+static GLOBAL_TRAY_WAKE: OnceLock<Arc<AtomicBool>> = OnceLock::new();
 
 const TRAY_READY_PNG: &[u8] = include_bytes!("../../../../../assets/icons/tray_ready_64.png");
 const TRAY_STREAMING_PNG: &[u8] =
@@ -21,9 +24,15 @@ pub enum TrayAction {
     Quit,
 }
 
-/// Owns the Windows System Tray icon and its context menu items.
+/// Owns a single persistent Windows System Tray icon and its context menu items.
+/// Language changes update menu item text and tooltip in place without destroying/recreating
+/// the icon or overwriting global tray event handlers.
 pub struct HostTray {
     tray: TrayIcon,
+    open_item: MenuItem,
+    qr_item: MenuItem,
+    sync_item: MenuItem,
+    quit_item: MenuItem,
     open_id: MenuId,
     qr_id: MenuId,
     sync_id: MenuId,
@@ -34,26 +43,41 @@ pub struct HostTray {
     lang: UiLanguage,
 }
 
+fn localized_labels(
+    lang: UiLanguage,
+) -> (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static str,
+) {
+    match lang {
+        UiLanguage::Vi => (
+            "Mở WarpStation",
+            "Kết nối điện thoại (QR)",
+            "Đồng bộ game sang Steam",
+            "Thoát",
+            "WarpStation — Sẵn sàng chơi",
+            "WarpStation — Đang chơi",
+        ),
+        UiLanguage::En => (
+            "Open WarpStation",
+            "Link Phone (QR)",
+            "Sync Games to Steam",
+            "Quit",
+            "WarpStation — Ready to play",
+            "WarpStation — Playing",
+        ),
+    }
+}
+
 impl HostTray {
-    /// Initializes the Windows System Tray icon and sets `wake_flag` on any tray/menu event.
+    /// Initializes the Windows System Tray icon and registers global event handlers once per process.
     pub fn new(wake_flag: Arc<AtomicBool>, lang: UiLanguage) -> Result<Self, String> {
         let menu = Menu::new();
-        let (open_lbl, qr_lbl, sync_lbl, quit_lbl, tip_ready) = match lang {
-            UiLanguage::Vi => (
-                "Mở WarpStation",
-                "Kết nối điện thoại (QR)",
-                "Cập nhật game sang Steam",
-                "Thoát",
-                "WarpStation — Sẵn sàng chơi",
-            ),
-            UiLanguage::En => (
-                "Open WarpStation",
-                "Link Phone (QR)",
-                "Sync Games to Steam",
-                "Quit",
-                "WarpStation — Ready to play",
-            ),
-        };
+        let (open_lbl, qr_lbl, sync_lbl, quit_lbl, tip_ready, _) = localized_labels(lang);
         let open_item = MenuItem::new(open_lbl, true, None);
         let qr_item = MenuItem::new(qr_lbl, true, None);
         let sync_item = MenuItem::new(sync_lbl, true, None);
@@ -78,17 +102,24 @@ impl HostTray {
             .build()
             .map_err(|e| e.to_string())?;
 
-        let wake_tray = Arc::clone(&wake_flag);
-        TrayIconEvent::set_event_handler(Some(move |_ev| {
-            wake_tray.store(true, Ordering::Release);
-        }));
-        let wake_menu = wake_flag;
-        MenuEvent::set_event_handler(Some(move |_ev| {
-            wake_menu.store(true, Ordering::Release);
-        }));
+        let shared_wake = GLOBAL_TRAY_WAKE.get_or_init(|| wake_flag).clone();
+        TRAY_HANDLERS_INIT.call_once(|| {
+            let wake_tray = Arc::clone(&shared_wake);
+            TrayIconEvent::set_event_handler(Some(move |_ev| {
+                wake_tray.store(true, Ordering::Release);
+            }));
+            let wake_menu = shared_wake;
+            MenuEvent::set_event_handler(Some(move |_ev| {
+                wake_menu.store(true, Ordering::Release);
+            }));
+        });
 
         Ok(Self {
             tray,
+            open_item,
+            qr_item,
+            sync_item,
+            quit_item,
             open_id,
             qr_id,
             sync_id,
@@ -98,6 +129,26 @@ impl HostTray {
             last_streaming: false,
             lang,
         })
+    }
+
+    /// Updates menu labels and tooltip in place without recreating the tray icon or handlers.
+    pub fn set_language(&mut self, lang: UiLanguage) {
+        if self.lang == lang {
+            return;
+        }
+        self.lang = lang;
+        let (open_lbl, qr_lbl, sync_lbl, quit_lbl, tip_ready, tip_streaming) =
+            localized_labels(lang);
+        self.open_item.set_text(open_lbl);
+        self.qr_item.set_text(qr_lbl);
+        self.sync_item.set_text(sync_lbl);
+        self.quit_item.set_text(quit_lbl);
+        let tip = if self.last_streaming {
+            tip_streaming
+        } else {
+            tip_ready
+        };
+        let _ = self.tray.set_tooltip(Some(tip));
     }
 
     /// Updates tray icon badge when a live streaming session starts or stops.
@@ -112,12 +163,8 @@ impl HostTray {
             self.ready_icon.clone()
         };
         let _ = self.tray.set_icon(Some(icon));
-        let tip = match (self.lang, streaming) {
-            (UiLanguage::Vi, true) => "WarpStation — Đang chơi",
-            (UiLanguage::Vi, false) => "WarpStation — Sẵn sàng chơi",
-            (UiLanguage::En, true) => "WarpStation — Playing",
-            (UiLanguage::En, false) => "WarpStation — Ready to play",
-        };
+        let (_, _, _, _, tip_ready, tip_streaming) = localized_labels(self.lang);
+        let tip = if streaming { tip_streaming } else { tip_ready };
         let _ = self.tray.set_tooltip(Some(tip));
     }
 

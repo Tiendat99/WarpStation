@@ -2,6 +2,8 @@ package com.warpstation.app.ui.hosts
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -39,6 +41,7 @@ import com.warpstation.proto.discovery.DiscoveredHost
 /**
  * 100% QR-Only PC Linking screen: 1-Tap QR Scan Hero + Saved PCs (with silent LAN online badge & WoL).
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun HostsScreen(
     language: AppLanguage,
@@ -196,7 +199,10 @@ fun HostsScreen(
                             fontSize = 12.sp,
                         )
                         Spacer(Modifier.height(10.dp))
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             Button(
                                 enabled = !isBusy,
                                 onClick = { onConnectPaired(host) },
@@ -208,6 +214,8 @@ fun HostsScreen(
                                     } else {
                                         if (isVi) "Kết nối" else "Connect"
                                     },
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                             if (host.macAddress.isNotBlank()) {
@@ -217,11 +225,11 @@ fun HostsScreen(
                                 ) {
                                     Icon(WarpIcons.WakePower, contentDescription = null, modifier = Modifier.size(16.dp))
                                     Spacer(Modifier.width(4.dp))
-                                    Text(if (isVi) "Bật PC" else "Wake")
+                                    Text(if (isVi) "Bật PC" else "Wake", maxLines = 1, softWrap = false)
                                 }
                             }
                             TextButton(onClick = { onUnpairHost(host.hostUuid) }) {
-                                Text(if (isVi) "Huỷ ghép" else "Remove", color = Color(0xFFFB7185))
+                                Text(if (isVi) "Huỷ ghép" else "Remove", color = Color(0xFFFB7185), maxLines = 1, softWrap = false)
                             }
                         }
                     }

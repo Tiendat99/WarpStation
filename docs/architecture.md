@@ -20,25 +20,27 @@ warp-app
 
 ### Phase 0–3 Module Boundaries
 
-- `warp-win::registry` — Read-only Steam Registry discovery (`SteamPath` / `InstallPath`, `ActiveProcess/pid`, `RunningAppID`, `Apps/*/Running`).
+- `warp-win::lnk` — Windows `.lnk` Shell Link resolver (`IShellLinkW` + `IPersistFile`).
+- `warp-win::registry` — Read-only Steam & storefront Registry discovery (`SteamPath` / `InstallPath`, `read_hklm_string`, `enum_hklm_subkeys`, `ActiveProcess/pid`, `RunningAppID`, `Apps/*/Running`).
 - `warp-win::inspector` — Read-only OS & driver inspection (`TokenElevation`, `HwSchMode` HAGS, `OverlayTestMode` MPO, `QWAVE` SCM service, active Power Scheme, `WLAN` interfaces & background scan status, `ViGEmBus`, `IddCx` VDDs).
 - `warp-win::pe` — PE32/PE32+ import/engine/anti-cheat inspection (`CompatibilityClass`) and highest-resolution `RT_GROUP_ICON` RGBA extraction (`pelite` + `ico`).
 - `warp-win::network` — LAN/VPN IPv4 address enumeration and Wake-on-LAN MAC discovery (`enumerate_host_network`).
-- `warp-win::process` — Multi-layer Steam & running game detection, `Local\WarpStationSyncMutex` + `acquire_single_instance_or_focus`, `command_no_window` (`CREATE_NO_WINDOW`), graceful `steam.exe -shutdown` / `-silent`, and user-scope Start-with-Windows (`HKCU\...\Run`).
+- `warp-win::process` — Multi-layer Steam & running game detection, `Local\WarpStationSyncMutex`, `acquire_single_instance_or_focus` with `Local\WarpStationShowWindowEvent` tray wake, `command_no_window` (`CREATE_NO_WINDOW`), graceful `steam.exe -shutdown` / `-silent`, and user-scope Start-with-Windows (`HKCU\...\Run`).
 - `warp-win::power` & `warp-win::watchdog` — `OsPerfTunerGuard` (`MmcssThreadGuard`, `timeBeginPeriod(1)`, `PROCESS_POWER_THROTTLING`), Write-Ahead `active_shims.json` & `active_focus_snapshot.json`, out-of-process `guardian --parent-pid <pid>` recovery, and `Ctrl+Alt+Shift+R` panic hotkey.
 - `warp-xinput-shim` — Zero-driver x64 & x86 XInput DLL (`XInputGetState`..`@103` `XInputGetStateEx`) bridging game calls to Shared Memory + passthrough to System32.
 - `warp-steam::vdf` — `loginusers.vdf` (`SteamID3`), lossless binary `shortcuts.vdf` round-trip, AppID/LongAppID math, and surgical span-preserving `localconfig.vdf` updates.
+- `warp-steam::storefronts` — Playnite-inspired multi-storefront discovery (`SteamNative`, `Epic`, `Gog`, `XboxGamePass`, `Ubisoft`, `EaApp`, `BattleNet`, `Riot`) with `GameLaunchSpec` and priority deduplication, keeping native Steam libraries out of `shortcuts.vdf`.
 - `warp-steam::scanner` — Auxiliary `.exe` filtering, folder scoring, local art lookup, and `notify` directory watcher.
 - `warp-steam::steamgriddb` — SteamGridDB API v2 autocomplete/grids/heroes/logos client (`Bearer` key optional) + keyless Steam Store Search CDN fallback + title sanitizer (`clean_game_title`).
 - `warp-steam::artwork` — 3-tier artwork resolver (`ensure_game_artwork_with_options`, `apply_artwork_bytes_for_slot`) plus Zero-API-Key procedural 5-image Steam Grid generator (`<id>p.png`, `<id>.png`, `_hero.png`, `_logo.png`, `_icon.png`) with embedded `BeVietnamPro-Medium.ttf`.
 - `warp-steam::backup` & `warp-steam::sync` — Rolling 20-snapshot SHA-256 backups + 1-Click Restore, ownership manifest (`state.json`), Dry-Run Diff Preview, and diff-guarded safe background sync.
 - `warp-stream::{capture, encode, audio, display, input, probe}` — Read-only capability probing plus `DXGI`/`WGC` capture, `D3D11VideoConverter` (`NV12`/`P010`), `Media Foundation` Async HW MFT, 3-tier `WASAPI` + static `Opus` (`N-1` + In-Band FEC), `DisplayNegotiator` + `FocusDisplaySession` (online SHA-256 VDD provisioning + named-pipe/IOCTL hot-control + pure-Rust `zip` extraction), `GamepadToKbMouseMapper`, dynamic `OptionalViGemAdapter`, and `GamepadBackend`/`SendInputInjector`.
-- `warp-app` — Portable `./data/` config (`config.rs`), `windows_subsystem = "windows"` zero-terminal entrypoint + `AttachConsole` CLI (`doctor`, `guardian`, `apply-update`), `updater.rs` GitHub Releases self-updater (`SHA256SUMS.txt` verified), TLS 1.3 QR-Only Pairing/Control + UDP AEAD streaming server (`server/`), and native DirectX 11 **`gpui 0.3.0`** console UI (`components`, `gamepad_nav`, `station_view`, `library_view`, `qr_view`, `sync_view`, `settings_view`, `theme`, embedded icons & QR generator) + `tray-icon` System Tray (`gui/`, `QuitMode::Explicit`).
+- `warp-app` — Portable `./data/` config (`config.rs`, `ManualGameEntry`), rotating `app.log` / panic `crash.log` (`logger.rs`), `windows_subsystem = "windows"` zero-terminal entrypoint + `AttachConsole` CLI (`doctor`, `guardian`, `apply-update`), `updater.rs` GitHub Releases self-updater (`SHA256SUMS.txt` verified), TLS 1.3 QR-Only Pairing/Control + UDP AEAD streaming server (`server/`, capped TCP clients, aspect-preserving `fit_dimensions_preserving_aspect`), and native DirectX 11 **`gpui 0.3.0`** console UI (background MTA `doctor`, async `rfd`/artwork workers, `WM_SETICON` HWND icon, persistent `HostTray::set_language`, manual game drawer, hover glow & carousel controls).
 
 ### Android Client (`client-android/`)
 
 ```text
-:app               (v0.3 Gamer-Friendly Console: ConsoleShell, QrScannerSheet, StreamTuneSheet, GameDetailSheet, GitHubReleaseUpdater, NsdManager, DisplayProfileProbe, StreamActivity with hardware cursor & 15s reconnect)
+:app               (v0.4 Responsive Console: FlowRow-safe ConsoleShell/Settings/Tune/QuickMenu/Hosts/Library/GameDetail, minimalist adaptive + monochrome icon, warpTactileClick/OrbitalPulseDot, QrScannerSheet, GitHubReleaseUpdater, NsdManager, DisplayProfileProbe, StreamActivity with FIT-locked mirroring & FOCUS-gated FILL)
 ├── :core-proto    (mDNS/WoL, QrPairingPayload, TLS 1.3 Control & Self-Update protocol, ChaCha20-Poly1305 AEAD, Reed-Solomon GF(2^8))
 ├── :core-media ──▶ :core-proto  (HardwareDecoderSelector, LowLatencyVideoDecoder, LowLatencyAudioPlayer, MediaStreamClient)
 └── :core-input ──▶ :core-proto  (Unbuffered GamepadInputMapper, GyroAimController, HapticsController, TouchTrackpadHandler)

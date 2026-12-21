@@ -1,27 +1,21 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
   <defs>
-    <linearGradient id="spaceBg" x1="20" y1="16" x2="236" y2="240" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#10192D"/>
-      <stop offset="100%" stop-color="#070A12"/>
-    </linearGradient>
-    <linearGradient id="ionWarp" x1="62" y1="62" x2="194" y2="152" gradientUnits="userSpaceOnUse">
+    <linearGradient id="warpGrad" x1="48" y1="48" x2="208" y2="208" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38BDF8"/>
       <stop offset="100%" stop-color="#34D399"/>
     </linearGradient>
+    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#34D399" stop-opacity="0.22"/>
+      <stop offset="100%" stop-color="#07090F" stop-opacity="0"/>
+    </radialGradient>
   </defs>
-  <!-- Orbital Handheld Body -->
-  <rect x="20" y="20" width="216" height="216" rx="46" fill="url(#spaceBg)" stroke="#233352" stroke-width="6"/>
-  <!-- Outer Orbital Ring -->
-  <ellipse cx="128" cy="108" rx="92" ry="34" transform="rotate(-14 128 108)" stroke="#38BDF8" stroke-opacity="0.35" stroke-width="5"/>
-  <!-- Game-Boy Visor Screen -->
-  <rect x="46" y="46" width="164" height="108" rx="22" fill="#0B1324" stroke="#38BDF8" stroke-opacity="0.65" stroke-width="5"/>
-  <!-- Phosphor Warp W / Star-Chevron Inside Visor -->
-  <path d="M74 82 L94 122 L114 90 L128 118 L142 90 L162 122 L182 82" stroke="url(#ionWarp)" stroke-width="13" stroke-linecap="round" stroke-linejoin="round"/>
-  <!-- Status Led -->
-  <circle cx="192" cy="64" r="5" fill="#34D399"/>
-  <!-- Game-Boy Tactile D-Pad (Bottom Left) -->
-  <path d="M76 172 H88 V184 H100 V196 H88 V208 H76 V196 H64 V184 H76 Z" fill="#94A3B8"/>
-  <!-- Handheld A/B Buttons (Bottom Right) -->
-  <circle cx="164" cy="196" r="10" fill="#38BDF8"/>
-  <circle cx="190" cy="180" r="10" fill="#34D399"/>
+  <!-- Pure Minimal Void Canvas -->
+  <rect width="256" height="256" rx="56" fill="#07090F"/>
+  <circle cx="128" cy="128" r="108" fill="url(#coreGlow)"/>
+  <!-- Minimalist Open Orbital Ring -->
+  <path d="M188 78 A78 78 0 1 0 198 164" stroke="url(#warpGrad)" stroke-width="18" stroke-linecap="round"/>
+  <!-- Orbital Warp Node -->
+  <circle cx="198" cy="112" r="11" fill="#38BDF8"/>
+  <!-- Bold Rounded Play / Warp Emblem -->
+  <path d="M108 92 L166 128 L108 164 Z" fill="#34D399" stroke="#34D399" stroke-width="14" stroke-linejoin="round"/>
 </svg>

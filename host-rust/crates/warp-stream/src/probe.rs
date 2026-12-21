@@ -32,9 +32,6 @@ use windows::Win32::System::Com::{
     CLSCTX_ALL, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx, CoTaskMemFree,
     CoUninitialize, STGM_READ,
 };
-use windows::Win32::UI::HiDpi::{
-    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext,
-};
 use windows::core::{GUID, Interface, PWSTR};
 
 /// Complete read-only streaming capability snapshot.
@@ -130,11 +127,10 @@ impl Drop for ComGuard {
 }
 
 /// Runs all read-only DXGI, Media Foundation, and WASAPI probes without mutating OS state.
+///
+/// NOTE: Must be called from a background MTA thread (never the STA GUI thread) to avoid
+/// `RPC_E_CHANGED_MODE`, DXGI driver stalls, or mid-session DPI mutations.
 pub fn inspect_streaming_capabilities() -> StreamProbeReport {
-    // Per-Monitor V2 DPI awareness is required by `IDXGIOutput5::DuplicateOutput1`.
-    // Ignore errors if the host process already locked its DPI awareness context.
-    // SAFETY: Process-wide read-only capability query setup.
-    let _ = unsafe { SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) };
     let _com = ComGuard::init_multithreaded();
     let adapters = enumerate_dxgi_adapters();
     let hybrid_topology = detect_hybrid_topology(&adapters);

@@ -10,6 +10,7 @@ use gpui::{
 use warp_steam::artwork::GeneratedArtSet;
 use warp_steam::scanner::ScannedGame;
 use warp_steam::steamgriddb::{SgdbArtworkCandidate, SgdbGameSummary};
+use warp_steam::storefronts::{GameLaunchSpec, GameSource};
 use warp_win::pe::CompatibilityClass;
 
 use crate::config::HostConfig;
@@ -17,15 +18,25 @@ use crate::gui::components::{orbital_button, pill_badge, poster_cartridge_card};
 use crate::gui::station_view::compatibility_label;
 use crate::gui::theme::{
     IconAtlas, UiStrings, c_cartridge_bay, c_hairline, c_ion_cyan, c_nebula_amber, c_nebula_muted,
-    c_orbital_slate, c_phosphor_mint, c_starlight, c_surface_hover, c_void_canvas,
+    c_nova_coral, c_orbital_slate, c_phosphor_mint, c_starlight, c_surface_hover, c_void_canvas,
 };
 
 #[derive(Debug, Clone)]
 pub struct LibraryGameItem {
     pub scanned: ScannedGame,
+    pub source: GameSource,
+    pub launch_spec: GameLaunchSpec,
     pub appid_u32: u32,
     pub hidden: bool,
     pub art_set: Option<GeneratedArtSet>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct ManualAddFormState {
+    pub open: bool,
+    pub name: String,
+    pub target: String,
+    pub args: String,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -47,6 +58,9 @@ pub enum FocusedTextInput {
     InspectorArgs,
     SgdbQuery,
     SgdbApiKey,
+    ManualName,
+    ManualTarget,
+    ManualArgs,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +69,11 @@ pub enum LibraryAction {
     ToggleFilterXInputOnly,
     ToggleShowHidden,
     AddFolder,
+    OpenManualAdd,
+    CloseManualAdd,
+    PickManualFile,
+    SaveManualGame,
+    RemoveManualGame(String),
     RescanAndSync,
     SelectGame(String),
     CloseInspector,
@@ -94,6 +113,7 @@ pub fn render_library_view(
     selected_game_id: Option<&str>,
     focused_input: FocusedTextInput,
     sgdb_picker: &SgdbPickerState,
+    manual_form: &ManualAddFormState,
     is_busy: bool,
     on_action: impl Fn(LibraryAction, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
 ) -> AnyElement {
@@ -139,6 +159,7 @@ pub fn render_library_view(
                     let a_xinput = on_action.clone();
                     let a_hidden = on_action.clone();
                     let a_add = on_action.clone();
+                    let a_manual = on_action.clone();
                     let a_sync = on_action.clone();
                     let search_active = focused_input == FocusedTextInput::LibrarySearch;
 
@@ -227,6 +248,20 @@ pub fn render_library_view(
                                 )
                                 .child(
                                     orbital_button(
+                                        "lib_add_manual",
+                                        strings.add_manual_game,
+                                        manual_form.open,
+                                        c_ion_cyan(),
+                                        false,
+                                    )
+                                    .on_click(
+                                        move |_, w, cx| {
+                                            a_manual(LibraryAction::OpenManualAdd, w, cx);
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    orbital_button(
                                         "lib_add_folder",
                                         strings.add_folder,
                                         false,
@@ -308,8 +343,16 @@ pub fn render_library_view(
                         }),
                 ),
         )
-        // Slide-Over Cartridge Inspector Drawer
-        .when_some(selected_item, |this, item| {
+        // Slide-Over Manual Add Game Drawer OR Cartridge Inspector Drawer
+        .when(manual_form.open, |this| {
+            this.child(render_manual_add_drawer(
+                strings,
+                manual_form,
+                focused_input,
+                on_action.clone(),
+            ))
+        })
+        .when_some(selected_item.filter(|_| !manual_form.open), |this, item| {
             this.child(render_inspector_drawer(
                 strings,
                 icons,
@@ -323,6 +366,177 @@ pub fn render_library_view(
                 on_action,
             ))
         })
+        .into_any_element()
+}
+
+fn render_manual_add_drawer(
+    strings: &UiStrings,
+    form: &ManualAddFormState,
+    focused_input: FocusedTextInput,
+    on_action: impl Fn(LibraryAction, &mut gpui::Window, &mut gpui::App) + Clone + 'static,
+) -> AnyElement {
+    let a_close = on_action.clone();
+    let a_name = on_action.clone();
+    let a_target = on_action.clone();
+    let a_args = on_action.clone();
+    let a_pick = on_action.clone();
+    let a_save = on_action.clone();
+    let can_save = !form.name.trim().is_empty() && !form.target.trim().is_empty();
+
+    div()
+        .id("manual_add_drawer")
+        .w(px(360.0))
+        .h_full()
+        .flex_shrink_0()
+        .bg(c_orbital_slate())
+        .border_l_1()
+        .border_color(c_hairline())
+        .p_5()
+        .flex()
+        .flex_col()
+        .gap_3p5()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c_starlight())
+                        .child(strings.manual_game_title),
+                )
+                .child(
+                    orbital_button("manual_close_btn", "✕", false, c_nebula_muted(), false)
+                        .on_click(move |_, w, cx| {
+                            a_close(LibraryAction::CloseManualAdd, w, cx);
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .id("manual_name_input")
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .bg(c_void_canvas())
+                .border_1()
+                .border_color(if focused_input == FocusedTextInput::ManualName {
+                    c_phosphor_mint()
+                } else {
+                    c_hairline()
+                })
+                .cursor_text()
+                .on_click(move |_, w, cx| {
+                    a_name(LibraryAction::FocusInput(FocusedTextInput::ManualName), w, cx);
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if form.name.is_empty() {
+                            c_nebula_muted()
+                        } else {
+                            c_starlight()
+                        })
+                        .child(if form.name.is_empty() {
+                            strings.manual_name_placeholder.to_string()
+                        } else if focused_input == FocusedTextInput::ManualName {
+                            format!("{}|", form.name)
+                        } else {
+                            form.name.clone()
+                        }),
+                ),
+        )
+        .child(
+            div()
+                .id("manual_target_input")
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .bg(c_void_canvas())
+                .border_1()
+                .border_color(if focused_input == FocusedTextInput::ManualTarget {
+                    c_phosphor_mint()
+                } else {
+                    c_hairline()
+                })
+                .cursor_text()
+                .on_click(move |_, w, cx| {
+                    a_target(LibraryAction::FocusInput(FocusedTextInput::ManualTarget), w, cx);
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if form.target.is_empty() {
+                            c_nebula_muted()
+                        } else {
+                            c_starlight()
+                        })
+                        .child(if form.target.is_empty() {
+                            strings.manual_target_placeholder.to_string()
+                        } else if focused_input == FocusedTextInput::ManualTarget {
+                            format!("{}|", form.target)
+                        } else {
+                            form.target.clone()
+                        }),
+                ),
+        )
+        .child(
+            orbital_button("manual_pick_btn", strings.manual_pick_file, false, c_ion_cyan(), false)
+                .on_click(move |_, w, cx| {
+                    a_pick(LibraryAction::PickManualFile, w, cx);
+                }),
+        )
+        .child(
+            div()
+                .id("manual_args_input")
+                .w_full()
+                .px_3()
+                .py_2()
+                .rounded(px(8.0))
+                .bg(c_void_canvas())
+                .border_1()
+                .border_color(if focused_input == FocusedTextInput::ManualArgs {
+                    c_phosphor_mint()
+                } else {
+                    c_hairline()
+                })
+                .cursor_text()
+                .on_click(move |_, w, cx| {
+                    a_args(LibraryAction::FocusInput(FocusedTextInput::ManualArgs), w, cx);
+                })
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(if form.args.is_empty() {
+                            c_nebula_muted()
+                        } else {
+                            c_starlight()
+                        })
+                        .child(if form.args.is_empty() {
+                            strings.manual_args_placeholder.to_string()
+                        } else if focused_input == FocusedTextInput::ManualArgs {
+                            format!("{}|", form.args)
+                        } else {
+                            form.args.clone()
+                        }),
+                ),
+        )
+        .child(
+            orbital_button(
+                "manual_save_btn",
+                strings.manual_save,
+                can_save,
+                c_phosphor_mint(),
+                !can_save,
+            )
+            .on_click(move |_, w, cx| {
+                a_save(LibraryAction::SaveManualGame, w, cx);
+            }),
+        )
         .into_any_element()
 }
 
@@ -360,6 +574,9 @@ fn render_inspector_drawer(
     let gid_hide = gid.clone();
     let gid_cover = gid.clone();
     let gid_sgdb = gid.clone();
+    let gid_remove = gid.clone();
+    let is_manual = item.source == GameSource::ManualCustom;
+    let a_remove = on_action.clone();
     let sgdb_for_this_game = sgdb_picker.game_id == gid;
     let sgdb_query_str = if sgdb_for_this_game && !sgdb_picker.query.is_empty() {
         sgdb_picker.query.clone()
@@ -426,27 +643,58 @@ fn render_inspector_drawer(
                         .text_color(c_starlight())
                         .child(display_name),
                 )
-                .child(div().flex().items_center().gap_2().child(pill_badge(
-                    compatibility_label(item.scanned.pe.compatibility, strings),
-                    match item.scanned.pe.compatibility {
-                        CompatibilityClass::ZeroDriverXInputReady => c_phosphor_mint(),
-                        CompatibilityClass::KbMouseOrDirectInput => c_ion_cyan(),
-                        CompatibilityClass::AntiCheatOrUwpWarning => c_nebula_amber(),
-                    },
-                ))),
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(pill_badge(item.source.badge_label(), c_ion_cyan()))
+                        .child(pill_badge(
+                            compatibility_label(item.scanned.pe.compatibility, strings),
+                            match item.scanned.pe.compatibility {
+                                CompatibilityClass::ZeroDriverXInputReady => c_phosphor_mint(),
+                                CompatibilityClass::KbMouseOrDirectInput => c_ion_cyan(),
+                                CompatibilityClass::AntiCheatOrUwpWarning => c_nebula_amber(),
+                            },
+                        )),
+                ),
         )
-        // Play + Cover + Hide
+        // Play + Remove Manual Game
         .child(
-            orbital_button(
-                "insp_play",
-                strings.warp_in_launch,
-                true,
-                c_phosphor_mint(),
-                false,
-            )
-            .on_click(move |_, w, cx| {
-                a_launch(LibraryAction::LaunchGame(gid_launch.clone()), w, cx);
-            }),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap_2()
+                .child(
+                    orbital_button(
+                        "insp_play",
+                        strings.warp_in_launch,
+                        true,
+                        c_phosphor_mint(),
+                        false,
+                    )
+                    .on_click(move |_, w, cx| {
+                        a_launch(LibraryAction::LaunchGame(gid_launch.clone()), w, cx);
+                    }),
+                )
+                .when(is_manual, |d| {
+                    let cb = a_remove.clone();
+                    let id_rm = gid_remove.clone();
+                    d.child(
+                        orbital_button(
+                            "insp_remove_manual",
+                            strings.manual_remove,
+                            false,
+                            c_nova_coral(),
+                            false,
+                        )
+                        .on_click(move |_, w, cx| {
+                            cb(LibraryAction::RemoveManualGame(id_rm.clone()), w, cx);
+                        }),
+                    )
+                }),
         )
         // Launch Args input
         .child(

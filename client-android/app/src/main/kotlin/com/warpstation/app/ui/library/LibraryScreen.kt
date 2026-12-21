@@ -1,5 +1,7 @@
 package com.warpstation.app.ui.library
 
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -68,6 +70,7 @@ import com.warpstation.app.ui.theme.WarpColors
 import com.warpstation.app.ui.theme.cardFocusBorder
 import com.warpstation.app.ui.theme.orbitalFocusScale
 import com.warpstation.app.ui.theme.rememberAsyncArtwork
+import com.warpstation.app.ui.theme.warpTactileClick
 import com.warpstation.proto.tls.GameCompatibilityBadge
 import com.warpstation.proto.tls.GameEntry
 
@@ -136,13 +139,19 @@ fun ConsoleHomeScreen(
                 .height(258.dp)
                 .background(WarpColors.Surface),
         ) {
-            if (heroBmp != null) {
-                Image(
-                    bitmap = heroBmp,
-                    contentDescription = featuredGame.name,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.fillMaxSize(),
-                )
+            Crossfade(
+                targetState = heroBmp,
+                animationSpec = tween(260),
+                label = "hero_crossfade",
+            ) { bmp ->
+                if (bmp != null) {
+                    Image(
+                        bitmap = bmp,
+                        contentDescription = featuredGame.name,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.fillMaxSize(),
+                    )
+                }
             }
             Box(
                 modifier = Modifier
@@ -422,7 +431,7 @@ private fun SteamPosterCard(
                     false
                 }
             }
-            .clickable(onClick = onClick),
+            .warpTactileClick(strongHaptic = activeFocus, onClick = onClick),
         shape = RoundedCornerShape(12.dp),
         colors = CardDefaults.cardColors(containerColor = WarpColors.SurfaceVariant),
         border = cardFocusBorder(activeFocus),
@@ -492,6 +501,7 @@ private fun SteamPosterCard(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EmptyStationPrompt(
     isVi: Boolean,
@@ -532,7 +542,10 @@ private fun EmptyStationPrompt(
             textAlign = TextAlign.Center,
         )
         Spacer(Modifier.height(20.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
             Button(
                 onClick = onOpenQr,
                 colors = ButtonDefaults.buttonColors(containerColor = WarpColors.Primary),
@@ -545,6 +558,8 @@ private fun EmptyStationPrompt(
                     text = if (isVi) "Quét mã QR" else "Scan PC QR",
                     color = WarpColors.Background,
                     fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    softWrap = false,
                 )
             }
             OutlinedButton(
@@ -552,7 +567,7 @@ private fun EmptyStationPrompt(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.height(46.dp),
             ) {
-                Text(if (isVi) "PC đã lưu" else "Saved PCs")
+                Text(if (isVi) "PC đã lưu" else "Saved PCs", maxLines = 1, softWrap = false)
             }
         }
     }

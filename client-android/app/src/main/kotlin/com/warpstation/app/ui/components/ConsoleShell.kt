@@ -34,8 +34,10 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.warpstation.app.data.AppLanguage
+import com.warpstation.app.ui.theme.OrbitalPulseDot
 import com.warpstation.app.ui.theme.SpaceGridBackdrop
 import com.warpstation.app.ui.theme.WarpColors
+import com.warpstation.app.ui.theme.warpTactileClick
 
 enum class ConsoleTab(
     val labelVi: String,
@@ -88,11 +90,9 @@ fun ConsoleShell(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(9.dp)
-                            .clip(CircleShape)
-                            .background(if (hostName != null) WarpColors.Success else WarpColors.Warning),
+                    OrbitalPulseDot(
+                        color = if (hostName != null) WarpColors.Success else WarpColors.Warning,
+                        size = 8.dp,
                     )
                     Column {
                         Text(
@@ -203,7 +203,7 @@ fun ConsoleShell(
                                             color = if (active) WarpColors.Primary else Color.Transparent,
                                             shape = RoundedCornerShape(10.dp),
                                         )
-                                        .clickable { onSelectTab(tab) }
+                                        .warpTactileClick { onSelectTab(tab) }
                                         .padding(horizontal = 10.dp, vertical = 7.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -260,14 +260,14 @@ fun ConsoleShell(
             }
 
             if (!isWide) {
-                // Clean SteamOS Bottom Navigation Bar on Portrait Phones
+                // Clean SteamOS Bottom Navigation Bar on Portrait Phones (safe on 360dp width)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(WarpColors.Surface.copy(alpha = 0.96f))
                         .border(1.dp, WarpColors.Hairline.copy(alpha = 0.4f))
-                        .padding(horizontal = 8.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.SpaceEvenly,
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
                     for (tab in ConsoleTab.entries) {
                         val active = selectedTab == tab
@@ -275,10 +275,11 @@ fun ConsoleShell(
                         val label = if (isVi) tab.labelVi else tab.labelEn
                         Column(
                             modifier = Modifier
+                                .weight(1f)
                                 .clip(RoundedCornerShape(10.dp))
                                 .background(if (active) WarpColors.SurfaceVariant else Color.Transparent)
-                                .clickable { onSelectTab(tab) }
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                                .warpTactileClick { onSelectTab(tab) }
+                                .padding(horizontal = 4.dp, vertical = 6.dp),
                             horizontalAlignment = Alignment.CenterHorizontally,
                         ) {
                             Icon(tab.icon, contentDescription = label, tint = tint, modifier = Modifier.size(20.dp))
@@ -286,20 +287,24 @@ fun ConsoleShell(
                             Text(
                                 text = label,
                                 color = tint,
-                                fontSize = 11.sp,
+                                fontSize = 10.sp,
                                 fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
                             )
                         }
                     }
                 }
             } else {
                 // Subtle SteamOS Footer Bar on Wide / Handheld Devices
+                val isVeryWide = LocalConfiguration.current.screenWidthDp >= 780
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(WarpColors.Surface.copy(alpha = 0.85f))
-                        .padding(horizontal = 20.dp, vertical = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
@@ -310,11 +315,13 @@ fun ConsoleShell(
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f),
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         KeyLegend("A", if (isVi) "Chơi" else "Play")
-                        KeyLegend("X", if (isVi) "Chi tiết" else "Details")
-                        KeyLegend("Y", if (isVi) "Chất lượng" else "Quality")
-                        KeyLegend("LB / RB", if (isVi) "Chuyển mục" else "Switch Tab")
+                        KeyLegend("X", if (isVi) "Chi tiết" else "Info")
+                        if (isVeryWide) {
+                            KeyLegend("Y", if (isVi) "Chất lượng" else "Quality")
+                            KeyLegend("LB/RB", if (isVi) "Tab" else "Tab")
+                        }
                     }
                 }
             }
@@ -331,10 +338,11 @@ private fun TopActionIcon(
 ) {
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(9.dp))
+            .size(36.dp)
+            .clip(RoundedCornerShape(10.dp))
             .background(WarpColors.SurfaceVariant)
-            .clickable(onClick = onClick),
+            .border(1.dp, tint.copy(alpha = 0.28f), RoundedCornerShape(10.dp))
+            .warpTactileClick(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(icon, contentDescription = contentDescription, tint = tint, modifier = Modifier.size(18.dp))

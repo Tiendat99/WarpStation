@@ -96,6 +96,12 @@ impl NativeProcessTracker {
         shell_open_target("steam://open/bigpicture", None)
     }
 
+    /// Launches a launcher URI (`com.epicgames.launcher://`, `uplay://`, `shell:AppsFolder\...`)
+    /// or Windows `.lnk` shortcut directly via `ShellExecuteW`.
+    pub fn launch_uri(uri: &str) -> Result<(), String> {
+        shell_open_target(uri, None)
+    }
+
     /// Launches a non-Steam game `.exe` directly in its parent working directory.
     pub fn launch_executable(exe_path: &Path, launch_options: &str) -> Result<(), String> {
         let exe_str = exe_path.to_string_lossy();
@@ -251,6 +257,37 @@ pub struct ActiveStreamSession {
     workers: Vec<JoinHandle<()>>,
 }
 
+/// Computes aspect-preserving output dimensions fitting `(src_w, src_h)` inside `(max_w, max_h)`
+/// rounded to multiples of 8 (minimum `640x360` or `src` if smaller) so mirroring a physical monitor
+/// never stretches horizontally on a phone with a different aspect ratio.
+#[must_use]
+pub fn fit_dimensions_preserving_aspect(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
+    let sw = src_w.max(2) as f64;
+    let sh = src_h.max(2) as f64;
+    let mw = max_w.max(64) as f64;
+    let mh = max_h.max(64) as f64;
+    let scale = (mw / sw).min(mh / sh).min(1.0);
+    let raw_w = (sw * scale).round() as u32;
+    let raw_h = (sh * scale).round() as u32;
+    let out_w = ((raw_w + 4) / 8).max(2) * 8;
+    let out_h = ((raw_h + 4) / 8).max(2) * 8;
+    (out_w.max(64), out_h.max(64))
+}
+
+fn primary_monitor_dimensions() -> Option<(u32, u32)> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        // SAFETY: Read-only Win32 query for primary display pixel dimensions.
+        let w = unsafe { GetSystemMetrics(SM_CXSCREEN) };
+        let h = unsafe { GetSystemMetrics(SM_CYSCREEN) };
+        if w > 0 && h > 0 {
+            return Some((w as u32, h as u32));
+        }
+    }
+    None
+}
+
 impl ActiveStreamSession {
     /// Initializes OS guards, FOCUS mode, controller backend, UDP AEAD media/input socket,
     /// and video/audio/input worker threads.
@@ -258,7 +295,7 @@ impl ActiveStreamSession {
         let mut aead_key = [0u8; AEAD_KEY_LEN];
         OsRng.fill_bytes(&mut aead_key);
 
-        let negotiated = DisplayNegotiator::negotiate(
+        let mut negotiated = DisplayNegotiator::negotiate(
             &params.display_profile,
             &params.focus_mode,
             params.hdr_mode == HdrMode::Hdr10,
@@ -279,6 +316,19 @@ impl ActiveStreamSession {
             params.hdr_mode == HdrMode::Hdr10,
         )
         .map_err(|e| format!("FocusDisplaySession::activate: {e}"))?;
+
+        let focus_actually_active = focus_session.is_virtual_display_active();
+        if !focus_actually_active
+            && let Some((mon_w, mon_h)) = primary_monitor_dimensions()
+        {
+            // Physical monitor mirroring: lock negotiated stream size to the monitor's exact aspect ratio
+            // so clients NEVER receive a horizontally stretched frame!
+            let (fit_w, fit_h) =
+                fit_dimensions_preserving_aspect(mon_w, mon_h, negotiated.width, negotiated.height);
+            negotiated.width = fit_w;
+            negotiated.height = fit_h;
+            negotiated.aspect_ratio = (fit_w as f32) / (fit_h.max(1) as f32);
+        }
 
         let gamepad: Box<dyn GamepadBackend> = match params.controller_mode {
             ControllerMode::EmbeddedXInputShim => {
@@ -395,7 +445,7 @@ impl ActiveStreamSession {
             udp_port,
             aead_key,
             negotiated,
-            focus_active: params.focus_mode.enabled,
+            focus_active: focus_actually_active,
         };
 
         Ok(Self {
@@ -685,13 +735,18 @@ fn run_video_loop(
         .or_else(|| wgc_opt.as_ref().map(DesktopCapturer::output_dimensions))
         .unwrap_or((negotiated.width, negotiated.height));
 
+    // Double-check aspect ratio against actual captured surface dimensions so `VideoProcessorBlt`
+    // never stretches a 16:9 monitor frame into a 20:9 buffer.
+    let (enc_w, enc_h) =
+        fit_dimensions_preserving_aspect(src_w, src_h, negotiated.width, negotiated.height);
+
     let Ok(mut converter) = D3D11VideoConverter::new(
         device.clone(),
         &context,
         src_w,
         src_h,
-        negotiated.width,
-        negotiated.height,
+        enc_w,
+        enc_h,
         negotiated.hdr_mode != HdrMode::Sdr8Bit,
     ) else {
         return;
@@ -700,8 +755,8 @@ fn run_video_loop(
     let Ok(enc) = MfEncodeThread::spawn(
         device,
         EncoderConfig {
-            width: negotiated.width,
-            height: negotiated.height,
+            width: enc_w,
+            height: enc_h,
             fps: negotiated.refresh_hz.round() as u32,
             bitrate_kbps: rt.target_bitrate_kbps.load(Ordering::Relaxed),
             codec,
@@ -838,5 +893,34 @@ fn run_video_loop(
                 std::thread::sleep(step_delay);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fit_dimensions_preserves_monitor_aspect_ratio_on_wide_phones() {
+        // 16:9 physical monitor mirrored onto 20:9 phone -> MUST remain 16:9 (1920x1080), never 2400x1080!
+        assert_eq!(
+            fit_dimensions_preserving_aspect(1920, 1080, 2400, 1080),
+            (1920, 1080)
+        );
+        // 16:9 1440p monitor downscaled into 1080p-tall phone -> 1920x1080 exact 16:9!
+        assert_eq!(
+            fit_dimensions_preserving_aspect(2560, 1440, 2400, 1080),
+            (1920, 1080)
+        );
+        // 16:10 monitor into 20:9 phone -> 1728x1080 (~1.60), preserving aspect!
+        let (w, h) = fit_dimensions_preserving_aspect(1920, 1200, 2400, 1080);
+        let src_r = 1920.0 / 1200.0;
+        let out_r = w as f64 / h as f64;
+        assert!((src_r - out_r).abs() < 0.02, "ratio mismatch: {src_r} vs {out_r}");
+        // Native 20:9 FOCUS virtual display stays 2400x1080.
+        assert_eq!(
+            fit_dimensions_preserving_aspect(2400, 1080, 2400, 1080),
+            (2400, 1080)
+        );
     }
 }

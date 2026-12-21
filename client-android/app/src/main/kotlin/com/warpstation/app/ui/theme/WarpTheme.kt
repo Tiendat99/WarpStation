@@ -2,15 +2,26 @@ package com.warpstation.app.ui.theme
 
 import android.graphics.BitmapFactory
 import android.util.LruCache
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
@@ -22,6 +33,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
@@ -29,7 +41,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
@@ -98,7 +113,95 @@ fun Modifier.orbitalFocusScale(focused: Boolean): Modifier {
 }
 
 /**
- * Lightweight Space + GameBoy Phosphor dual-nebula backdrop (zero per-frame allocations for 120fps scrolling).
+ * Tactile console-like spring press bounce + light haptic click on interactive elements.
+ */
+@Composable
+fun Modifier.warpTactileClick(
+    enabled: Boolean = true,
+    strongHaptic: Boolean = false,
+    onClick: () -> Unit,
+): Modifier {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val haptics = LocalHapticFeedback.current
+    val scale by animateFloatAsState(
+        targetValue = if (pressed && enabled) 0.94f else 1.0f,
+        animationSpec = spring(
+            dampingRatio = Spring.DampingRatioMediumBouncy,
+            stiffness = Spring.StiffnessMedium,
+        ),
+        label = "warp_press_bounce",
+    )
+    return this
+        .graphicsLayer {
+            scaleX = scale
+            scaleY = scale
+        }
+        .clickable(
+            interactionSource = interactionSource,
+            indication = null,
+            enabled = enabled,
+            onClick = {
+                haptics.performHapticFeedback(
+                    if (strongHaptic) HapticFeedbackType.LongPress else HapticFeedbackType.TextHandleMove,
+                )
+                onClick()
+            },
+        )
+}
+
+/**
+ * Live breathing status beacon dot used in headers and connection pills.
+ */
+@Composable
+fun OrbitalPulseDot(
+    color: Color,
+    size: Dp = 8.dp,
+    pulse: Boolean = true,
+) {
+    val transition = rememberInfiniteTransition(label = "warp_pulse_dot")
+    val alpha by transition.animateFloat(
+        initialValue = if (pulse) 0.45f else 1f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "warp_pulse_alpha",
+    )
+    val haloScale by transition.animateFloat(
+        initialValue = 1.0f,
+        targetValue = if (pulse) 1.65f else 1.0f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "warp_pulse_scale",
+    )
+    Box(modifier = Modifier.size(size * 1.7f), contentAlignment = androidx.compose.ui.Alignment.Center) {
+        if (pulse) {
+            Box(
+                modifier = Modifier
+                    .size(size)
+                    .graphicsLayer {
+                        scaleX = haloScale
+                        scaleY = haloScale
+                    }
+                    .clip(CircleShape)
+                    .background(color.copy(alpha = 0.25f * alpha)),
+            )
+        }
+        Box(
+            modifier = Modifier
+                .size(size)
+                .clip(CircleShape)
+                .background(color.copy(alpha = alpha)),
+        )
+    }
+}
+
+/**
+ * Lightweight Space + GameBoy Phosphor breathing dual-nebula backdrop (zero per-frame allocations for 120fps scrolling).
  */
 @Composable
 fun SpaceGridBackdrop(
@@ -106,21 +209,31 @@ fun SpaceGridBackdrop(
     modifier: Modifier = Modifier,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val transition = rememberInfiniteTransition(label = "warp_nebula_breath")
+    val glowAlpha by transition.animateFloat(
+        initialValue = 0.07f,
+        targetValue = 0.14f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 4200, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "warp_nebula_alpha",
+    )
     Box(
         modifier = modifier
             .background(WarpColors.Background)
             .drawBehind {
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(accentColor.copy(alpha = 0.10f), Color.Transparent),
-                        center = Offset(size.width * 0.25f, 0f),
+                        colors = listOf(accentColor.copy(alpha = glowAlpha), Color.Transparent),
+                        center = Offset(size.width * 0.22f, 0f),
                         radius = size.maxDimension * 0.85f,
                     ),
                 )
                 drawRect(
                     brush = Brush.radialGradient(
-                        colors = listOf(WarpColors.Secondary.copy(alpha = 0.08f), Color.Transparent),
-                        center = Offset(size.width * 0.85f, size.height * 0.15f),
+                        colors = listOf(WarpColors.Secondary.copy(alpha = glowAlpha * 0.8f), Color.Transparent),
+                        center = Offset(size.width * 0.85f, size.height * 0.16f),
                         radius = size.maxDimension * 0.75f,
                     ),
                 )

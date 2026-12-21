@@ -338,28 +338,91 @@ pub fn render_station_home(
         // 3. Horizontal Jump-Back-In Shelf (Steam Big Screen Carousel)
         .child({
             let act_lib = on_action.clone();
+            let act_prev = on_action.clone();
+            let act_next = on_action.clone();
+            let count = visible.len().min(16);
             div()
                 .flex()
                 .items_center()
                 .justify_between()
                 .child(
                     div()
-                        .text_base()
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(c_starlight())
-                        .child(strings.recent_games),
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .text_color(c_starlight())
+                                .child(strings.recent_games),
+                        )
+                        .when(count > 1, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .children((0..count).map(|dot_i| {
+                                        let is_cur = dot_i == clamped_idx;
+                                        let cb = on_action.clone();
+                                        div()
+                                            .id(("home_dot", dot_i))
+                                            .cursor_pointer()
+                                            .h(px(6.0))
+                                            .w(if is_cur { px(18.0) } else { px(6.0) })
+                                            .rounded(px(99.0))
+                                            .bg(if is_cur {
+                                                c_phosphor_mint()
+                                            } else {
+                                                with_alpha(c_nebula_muted(), 0.45)
+                                            })
+                                            .on_click(move |_, w, cx| {
+                                                cb(StationAction::SelectGame(dot_i), w, cx);
+                                            })
+                                    })),
+                            )
+                        }),
                 )
                 .child(
-                    orbital_button(
-                        "home_see_all",
-                        format!("{} ({})", strings.tab_library, visible.len()),
-                        false,
-                        c_ion_cyan(),
-                        false,
-                    )
-                    .on_click(move |_, w, cx| {
-                        act_lib(StationAction::OpenLibraryTab, w, cx);
-                    }),
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .when(count > 1, |d| {
+                            let prev_i = clamped_idx.saturating_sub(1);
+                            let next_i = (clamped_idx + 1).min(count - 1);
+                            d.child(
+                                orbital_button("home_prev", "‹", false, c_ion_cyan(), clamped_idx == 0)
+                                    .on_click(move |_, w, cx| {
+                                        act_prev(StationAction::SelectGame(prev_i), w, cx);
+                                    }),
+                            )
+                            .child(
+                                orbital_button(
+                                    "home_next",
+                                    "›",
+                                    false,
+                                    c_ion_cyan(),
+                                    clamped_idx + 1 >= count,
+                                )
+                                .on_click(move |_, w, cx| {
+                                    act_next(StationAction::SelectGame(next_i), w, cx);
+                                }),
+                            )
+                        })
+                        .child(
+                            orbital_button(
+                                "home_see_all",
+                                format!("{} ({})", strings.tab_library, visible.len()),
+                                false,
+                                c_ion_cyan(),
+                                false,
+                            )
+                            .on_click(move |_, w, cx| {
+                                act_lib(StationAction::OpenLibraryTab, w, cx);
+                            }),
+                        ),
                 )
         })
         .map(|this| {

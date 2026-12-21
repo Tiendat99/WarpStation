@@ -8,6 +8,13 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -117,66 +124,78 @@ class MainActivity : ComponentActivity() {
                     onOpenTune = { showTuneSheet = true },
                     onOpenQr = { showQrScanner = true },
                 ) {
-                    when (selectedTab) {
-                        ConsoleTab.Station -> ConsoleHomeScreen(
-                            activeHost = uiState.activeHost,
-                            games = uiState.games,
-                            posterBytes = uiState.posterBytesByGameId,
-                            heroBytes = uiState.heroBytesByGameId,
-                            logoBytes = uiState.logoBytesByGameId,
-                            settings = uiState.settings,
-                            onOpenDock = { selectedTab = ConsoleTab.Dock },
-                            onOpenQr = { showQrScanner = true },
-                            onOpenTune = { showTuneSheet = true },
-                            onInspectGame = { inspectedGame = it },
-                            onLaunchGame = { controller.launchStream(this, it) },
-                        )
-                        ConsoleTab.Vault -> LibraryScreen(
-                            activeHost = uiState.activeHost,
-                            games = uiState.games,
-                            artworkBytes = uiState.posterBytesByGameId,
-                            language = uiState.settings.language,
-                            onOpenDock = { selectedTab = ConsoleTab.Dock },
-                            onOpenQr = { showQrScanner = true },
-                            onRefreshLibrary = {
-                                uiState.activeHost?.let { controller.connectHost(it) }
-                            },
-                            onInspectGame = { inspectedGame = it },
-                            onLaunchGame = { controller.launchStream(this, it) },
-                        )
-                        ConsoleTab.Dock -> HostsScreen(
-                            language = uiState.settings.language,
-                            pairedHosts = uiState.pairedHosts,
-                            discoveredHosts = discovered,
-                            activeHostUuid = uiState.activeHost?.hostUuid,
-                            isBusy = uiState.isBusy,
-                            onOpenQrScanner = { showQrScanner = true },
-                            onConnectPaired = { record ->
-                                controller.connectHost(record) {
-                                    runOnUiThread { selectedTab = ConsoleTab.Station }
-                                }
-                            },
-                            onWakeHost = { controller.wakeHost(it) },
-                            onUnpairHost = { controller.removePairedHost(it) },
-                        )
-                        ConsoleTab.Settings -> SettingsScreen(
-                            activeHost = uiState.activeHost,
-                            activeHostVersion = uiState.activeHostVersion,
-                            displayProfile = displayProfile,
-                            settings = uiState.settings,
-                            androidReleaseInfo = uiState.androidReleaseInfo,
-                            androidUpdateStatus = uiState.androidUpdateStatus,
-                            androidUpdateProgress = uiState.androidUpdateProgress,
-                            hostUpdateStatus = uiState.hostUpdateStatus,
-                            onSelectPreset = { preset ->
-                                controller.applyQualityPreset(preset, maxDeviceHz)
-                            },
-                            onUpdateSettings = { controller.updateSettings(it) },
-                            onCheckAndroidUpdate = { controller.checkAndroidUpdate() },
-                            onInstallAndroidUpdate = { controller.downloadAndInstallAndroidUpdate(this) },
-                            onCheckHostUpdate = { controller.checkHostUpdate() },
-                            onTriggerHostUpdate = { controller.triggerHostUpdate() },
-                        )
+                    AnimatedContent(
+                        targetState = selectedTab,
+                        transitionSpec = {
+                            val dir = if (targetState.ordinal >= initialState.ordinal) 1 else -1
+                            (fadeIn(tween(180)) + slideInHorizontally(tween(200)) { it / 16 * dir })
+                                .togetherWith(
+                                    fadeOut(tween(140)) + slideOutHorizontally(tween(180)) { -it / 20 * dir },
+                                )
+                        },
+                        label = "warp_tab_transition",
+                    ) { tab ->
+                        when (tab) {
+                            ConsoleTab.Station -> ConsoleHomeScreen(
+                                activeHost = uiState.activeHost,
+                                games = uiState.games,
+                                posterBytes = uiState.posterBytesByGameId,
+                                heroBytes = uiState.heroBytesByGameId,
+                                logoBytes = uiState.logoBytesByGameId,
+                                settings = uiState.settings,
+                                onOpenDock = { selectedTab = ConsoleTab.Dock },
+                                onOpenQr = { showQrScanner = true },
+                                onOpenTune = { showTuneSheet = true },
+                                onInspectGame = { inspectedGame = it },
+                                onLaunchGame = { controller.launchStream(this@MainActivity, it) },
+                            )
+                            ConsoleTab.Vault -> LibraryScreen(
+                                activeHost = uiState.activeHost,
+                                games = uiState.games,
+                                artworkBytes = uiState.posterBytesByGameId,
+                                language = uiState.settings.language,
+                                onOpenDock = { selectedTab = ConsoleTab.Dock },
+                                onOpenQr = { showQrScanner = true },
+                                onRefreshLibrary = {
+                                    uiState.activeHost?.let { controller.connectHost(it) }
+                                },
+                                onInspectGame = { inspectedGame = it },
+                                onLaunchGame = { controller.launchStream(this@MainActivity, it) },
+                            )
+                            ConsoleTab.Dock -> HostsScreen(
+                                language = uiState.settings.language,
+                                pairedHosts = uiState.pairedHosts,
+                                discoveredHosts = discovered,
+                                activeHostUuid = uiState.activeHost?.hostUuid,
+                                isBusy = uiState.isBusy,
+                                onOpenQrScanner = { showQrScanner = true },
+                                onConnectPaired = { record ->
+                                    controller.connectHost(record) {
+                                        runOnUiThread { selectedTab = ConsoleTab.Station }
+                                    }
+                                },
+                                onWakeHost = { controller.wakeHost(it) },
+                                onUnpairHost = { controller.removePairedHost(it) },
+                            )
+                            ConsoleTab.Settings -> SettingsScreen(
+                                activeHost = uiState.activeHost,
+                                activeHostVersion = uiState.activeHostVersion,
+                                displayProfile = displayProfile,
+                                settings = uiState.settings,
+                                androidReleaseInfo = uiState.androidReleaseInfo,
+                                androidUpdateStatus = uiState.androidUpdateStatus,
+                                androidUpdateProgress = uiState.androidUpdateProgress,
+                                hostUpdateStatus = uiState.hostUpdateStatus,
+                                onSelectPreset = { preset ->
+                                    controller.applyQualityPreset(preset, maxDeviceHz)
+                                },
+                                onUpdateSettings = { controller.updateSettings(it) },
+                                onCheckAndroidUpdate = { controller.checkAndroidUpdate() },
+                                onInstallAndroidUpdate = { controller.downloadAndInstallAndroidUpdate(this@MainActivity) },
+                                onCheckHostUpdate = { controller.checkHostUpdate() },
+                                onTriggerHostUpdate = { controller.triggerHostUpdate() },
+                            )
+                        }
                     }
                 }
 

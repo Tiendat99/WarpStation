@@ -7,6 +7,8 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -256,6 +258,7 @@ private fun PadChipButton(
 private fun toggleBit(cur: Int, mask: Int, on: Boolean): Int =
     if (on) cur or mask else cur and mask.inv()
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun InStreamQuickMenuOverlay(
     gameName: String,
@@ -314,16 +317,22 @@ fun InStreamQuickMenuOverlay(
                 }
 
                 // Essential Quick Shortcuts
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ALT_TAB) }, shape = RoundedCornerShape(8.dp)) { Text("Alt+Tab", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }, shape = RoundedCornerShape(8.dp)) { Text("Esc", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.WIN_D) }, shape = RoundedCornerShape(8.dp)) { Text("Win+D", fontSize = 11.sp) }
-                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.SYNC_CLIPBOARD) }, shape = RoundedCornerShape(8.dp)) { Text(if (isVi) "Dán" else "Paste", fontSize = 11.sp) }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ALT_TAB) }, shape = RoundedCornerShape(8.dp)) { Text("Alt+Tab", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }, shape = RoundedCornerShape(8.dp)) { Text("Esc", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.WIN_D) }, shape = RoundedCornerShape(8.dp)) { Text("Win+D", fontSize = 11.sp, maxLines = 1, softWrap = false) }
+                    OutlinedButton(onClick = { onShortcut(QuickShortcutAction.SYNC_CLIPBOARD) }, shape = RoundedCornerShape(8.dp)) { Text(if (isVi) "Dán" else "Paste", fontSize = 11.sp, maxLines = 1, softWrap = false) }
                 }
 
                 // Touch Mode quick switcher
                 Text(if (isVi) "Cảm ứng màn hình" else "Touch Control", color = WarpColors.TextSecondary, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     listOf(
                         TouchInputMode.TRACKPAD to (if (isVi) "Chạm chuột" else "Trackpad"),
                         TouchInputMode.VIRTUAL_PAD to (if (isVi) "Tay cầm ảo" else "On-Screen Pad"),
@@ -332,7 +341,7 @@ fun InStreamQuickMenuOverlay(
                         FilterChip(
                             selected = settings.touchMode == m,
                             onClick = { onUpdateSettings { it.copy(touchMode = m) } },
-                            label = { Text(lbl, fontSize = 12.sp) },
+                            label = { Text(lbl, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -350,15 +359,31 @@ fun InStreamQuickMenuOverlay(
                 }
 
                 if (showAdvanced) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(
-                            DisplayFramingMode.FIT to (if (isVi) "Vừa khung" else "Fit"),
-                            DisplayFramingMode.FILL to (if (isVi) "Phủ kín" else "Fill"),
-                            DisplayFramingMode.STRETCH to (if (isVi) "Kéo giãn" else "Stretch"),
-                        ).forEach { (m, lbl) ->
-                            FilterChip(selected = settings.framingMode == m, onClick = { onUpdateSettings { it.copy(framingMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
+                    if (!focusActive) {
+                        Text(
+                            text = if (isVi) "Đang phản chiếu màn hình PC — giữ đúng tỉ lệ. Bật FOCUS Mode + màn hình ảo để phủ kín." else "Mirroring PC monitor — aspect ratio locked. Enable FOCUS Mode + virtual display to fill.",
+                            color = WarpColors.Warning,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        FilterChip(
+                            selected = !focusActive || settings.framingMode == DisplayFramingMode.FIT,
+                            onClick = { onUpdateSettings { it.copy(framingMode = DisplayFramingMode.FIT) } },
+                            label = { Text(if (isVi) "Đúng tỉ lệ" else "Fit", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        )
+                        FilterChip(
+                            selected = focusActive && settings.framingMode == DisplayFramingMode.FILL,
+                            enabled = focusActive,
+                            onClick = { onUpdateSettings { it.copy(framingMode = DisplayFramingMode.FILL) } },
+                            label = { Text(if (isVi) "Phủ kín (FOCUS)" else "Fill (FOCUS)", fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        )
+                        OutlinedButton(onClick = { onShortcut(QuickShortcutAction.REQUEST_IDR) }) {
+                            Text(if (isVi) "Làm nét" else "Refresh", fontSize = 11.sp, maxLines = 1, softWrap = false)
                         }
-                        OutlinedButton(onClick = { onShortcut(QuickShortcutAction.REQUEST_IDR) }) { Text(if (isVi) "Làm nét" else "Refresh", fontSize = 11.sp) }
                     }
                     if (settings.touchMode == TouchInputMode.VIRTUAL_PAD) {
                         Text(
@@ -369,25 +394,31 @@ fun InStreamQuickMenuOverlay(
                         Slider(value = settings.virtualPadOpacity, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadOpacity = v) } }, valueRange = 0.25f..1.0f)
                         Slider(value = settings.virtualPadScale, onValueChange = { v -> onUpdateSettings { it.copy(virtualPadScale = v) } }, valueRange = 0.7f..1.4f)
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         listOf(
                             GyroActivationMode.OFF to (if (isVi) "Tắt nghiêng" else "Tilt Off"),
                             GyroActivationMode.ADS_L2_HOLD to (if (isVi) "Ngắm (L2)" else "Aim (L2)"),
                             GyroActivationMode.ALWAYS_ON to (if (isVi) "Luôn bật" else "Always On"),
                         ).forEach { (m, lbl) ->
-                            FilterChip(selected = settings.gyroMode == m, onClick = { onUpdateSettings { it.copy(gyroMode = m) } }, label = { Text(lbl, fontSize = 11.sp) })
+                            FilterChip(selected = settings.gyroMode == m, onClick = { onUpdateSettings { it.copy(gyroMode = m) } }, label = { Text(lbl, fontSize = 11.sp, maxLines = 1, softWrap = false) })
                         }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
                         FilterChip(
                             selected = settings.faceButtonLayout == FaceButtonLayout.XBOX,
                             onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.XBOX) } },
-                            label = { Text("Xbox", fontSize = 11.sp) },
+                            label = { Text("Xbox", fontSize = 11.sp, maxLines = 1, softWrap = false) },
                         )
                         FilterChip(
                             selected = settings.faceButtonLayout == FaceButtonLayout.NINTENDO,
                             onClick = { onUpdateSettings { it.copy(faceButtonLayout = FaceButtonLayout.NINTENDO) } },
-                            label = { Text("Switch", fontSize = 11.sp) },
+                            label = { Text("Switch", fontSize = 11.sp, maxLines = 1, softWrap = false) },
                         )
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {

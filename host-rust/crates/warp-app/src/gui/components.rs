@@ -176,14 +176,23 @@ pub fn orbital_button(
         .justify_center()
         .gap_2()
         .when(!disabled, |d| {
-            d.cursor_pointer().hover(|h| {
-                h.bg(if primary {
-                    with_alpha(accent, 0.90)
-                } else {
-                    with_alpha(accent, 0.18)
+            d.cursor_pointer()
+                .hover(|h| {
+                    h.bg(if primary {
+                        with_alpha(accent, 0.92)
+                    } else {
+                        with_alpha(accent, 0.22)
+                    })
+                    .border_color(c_starlight())
+                    .shadow(phosphor_focus_shadow(with_alpha(accent, 0.45)))
                 })
-                .border_color(c_starlight())
-            })
+                .active(|a| {
+                    a.bg(if primary {
+                        with_alpha(accent, 0.78)
+                    } else {
+                        with_alpha(accent, 0.34)
+                    })
+                })
         })
         .child(
             div()
@@ -255,7 +264,7 @@ pub fn orbital_titlebar(
                 .flex()
                 .items_center()
                 .gap_3()
-                .child(img(Arc::clone(&icons.logo)).size(px(24.0)).rounded(px(6.0)))
+                .child(img(Arc::clone(&icons.logo)).size(px(26.0)).rounded(px(7.0)))
                 .child(
                     div()
                         .text_sm()
@@ -582,7 +591,12 @@ pub fn poster_cartridge_card(
         .when(focused, |d| {
             d.shadow(phosphor_focus_shadow(c_phosphor_mint()))
         })
-        .hover(|h| h.border_color(c_starlight()).bg(c_surface_hover()))
+        .hover(|h| {
+            h.border_color(c_starlight())
+                .bg(c_surface_hover())
+                .shadow(phosphor_focus_shadow(with_alpha(compat_color, 0.45)))
+        })
+        .active(|a| a.border_color(c_phosphor_mint()).bg(c_cartridge_bay()))
         .on_click(move |_, window, cx| on_click(window, cx))
         .map(|this| {
             if let Some(tex) = poster {
@@ -620,6 +634,23 @@ pub fn poster_cartridge_card(
                 .border_1()
                 .border_color(c_void_canvas()),
         )
+        // Focused quick-play phosphor badge
+        .when(focused, |d| {
+            d.child(
+                div()
+                    .absolute()
+                    .top_2()
+                    .left_2()
+                    .px_1p5()
+                    .py_0p5()
+                    .rounded(px(6.0))
+                    .bg(with_alpha(c_phosphor_mint(), 0.92))
+                    .text_xs()
+                    .font_weight(FontWeight::EXTRA_BOLD)
+                    .text_color(c_void_canvas())
+                    .child("▶"),
+            )
+        })
         // Bottom gradient title scrim only when focused AND poster artwork is present (avoids duplicate title)
         .when(focused && has_poster, |d| {
             d.child(

@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -44,7 +46,7 @@ import com.warpstation.proto.tls.VideoCodec
  * 1-Click Stream Preset sheet (Recommended, Smooth 120Hz, Battery Saver, Max Quality)
  * with optional collapsed Advanced tweaks.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun StreamTuneSheet(
     focusVddAvailable: Boolean,
@@ -163,17 +165,23 @@ fun StreamTuneSheet(
 
             if (showAdvanced) {
                 Text(if (isVi) "Tốc độ khung hình" else "Frame Rate", color = WarpColors.TextMuted, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     for (hz in listOf(60, 90, 120, 144)) {
                         FilterChip(
                             selected = settings.fpsTier == hz,
                             onClick = { onUpdateSettings { it.copy(fpsTier = hz) } },
-                            label = { Text("$hz FPS") },
+                            label = { Text("$hz FPS", maxLines = 1, softWrap = false) },
                         )
                     }
                 }
                 Text(if (isVi) "Độ sắc nét" else "Sharpness", color = WarpColors.TextMuted, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     listOf(
                         RenderScalePreset.Native to (if (isVi) "Gốc" else "Native"),
                         RenderScalePreset.Balanced75 to (if (isVi) "Cân bằng" else "Balanced"),
@@ -182,7 +190,7 @@ fun StreamTuneSheet(
                         FilterChip(
                             selected = settings.renderScalePreset == preset,
                             onClick = { onUpdateSettings { it.copy(renderScalePreset = preset) } },
-                            label = { Text(label, fontSize = 12.sp) },
+                            label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                         )
                     }
                 }
@@ -197,26 +205,32 @@ fun StreamTuneSheet(
                     valueRange = 6_000f..50_000f,
                 )
                 Text(if (isVi) "Định dạng video" else "Video Format", color = WarpColors.TextMuted, fontSize = 12.sp)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     listOf(VideoCodec.H264 to "H.264", VideoCodec.Hevc to "HEVC", VideoCodec.Av1 to "AV1")
                         .forEach { (codec, label) ->
                             FilterChip(
                                 selected = settings.codec == codec,
                                 onClick = { onUpdateSettings { it.copy(codec = codec) } },
-                                label = { Text(label) },
+                                label = { Text(label, maxLines = 1, softWrap = false) },
                             )
                         }
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     FilterChip(
                         selected = settings.pacingMode == FramePacingMode.IMMEDIATE,
                         onClick = { onUpdateSettings { it.copy(pacingMode = FramePacingMode.IMMEDIATE) } },
-                        label = { Text(if (isVi) "Phản hồi nhanh" else "Fast Response", fontSize = 12.sp) },
+                        label = { Text(if (isVi) "Phản hồi nhanh" else "Fast Response", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     )
                     FilterChip(
                         selected = settings.pacingMode == FramePacingMode.BALANCED,
                         onClick = { onUpdateSettings { it.copy(pacingMode = FramePacingMode.BALANCED) } },
-                        label = { Text(if (isVi) "Mượt đều" else "Smooth", fontSize = 12.sp) },
+                        label = { Text(if (isVi) "Mượt đều" else "Smooth", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                     )
                 }
             }

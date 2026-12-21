@@ -14,7 +14,7 @@ Specification derived from [PLAN.md §2.2](../PLAN.md#22-kiến-trúc-giao-thứ
 
 3. **Control Channel (`TCP + TLS 1.3`, default port `48100`):**
    - Frame layout: `[u32 BE payload_len][UTF-8 JSON]` (`MAX_CONTROL_FRAME_BYTES = 4 MiB`).
-   - Tagged JSON (`"type"` discriminator, `snake_case`) covering `Hello` / `HelloAck` (includes `host_version`), `ListGames` / `GameLibrary` (includes `art_sha256`), `GetArtwork` / `ArtworkData`, `StartSession` (carrying `ClientDisplayProfile` and `FocusModeConfig`), `StartSessionAck` (delivering the 256-bit `aead_session_key_hex`), `StopSession`, `RequestIdr`, `Heartbeat` / `HeartbeatAck`, `ClipboardSync`, `HostTelemetry`, `RumbleEvent`, `SessionResumeCheck` / `SessionResumeAvailable`, `CheckHostUpdate` / `TriggerHostUpdate` / `HostUpdateStatus` (`UpdatePhase`), and `Error`.
+   - Tagged JSON (`"type"` discriminator, `snake_case`) covering `Hello` / `HelloAck` (includes `host_version`), `ListGames` / `GameLibrary` (includes `art_sha256`), `GetArtwork` / `ArtworkData`, `StartSession` (carrying `ClientDisplayProfile` and `FocusModeConfig`), `StartSessionAck` (delivering the 256-bit `aead_session_key_hex`, accurate `focus_active` reflecting real virtual display isolation, and aspect-preserving `negotiated_width`/`negotiated_height` when mirroring a physical monitor), `StopSession`, `RequestIdr`, `Heartbeat` / `HeartbeatAck`, `ClipboardSync`, `HostTelemetry`, `RumbleEvent`, `SessionResumeCheck` / `SessionResumeAvailable`, `CheckHostUpdate` / `TriggerHostUpdate` / `HostUpdateStatus` (`UpdatePhase`), and `Error`.
 
 4. **Media & Input Channel (`UDP + ChaCha20-Poly1305 AEAD`, default port `48101`):**
    - **16-byte Big-Endian UDP Header (also used as AEAD AAD):**

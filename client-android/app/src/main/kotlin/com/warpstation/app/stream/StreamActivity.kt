@@ -393,7 +393,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         startSessionOnSurface(holder)
     }
 
-    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) = Unit
+    override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        runOnUiThread {
+            applyDisplayFramingLayout(settingsState.framingMode, settingsState.avoidCameraCutout, lastSafeInsets)
+        }
+    }
 
     override fun surfaceDestroyed(holder: SurfaceHolder) {
         finishCleanly("surface_destroyed")
@@ -644,10 +648,16 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val availW = (totalW - padL - padR).coerceAtLeast(1)
         val availH = (totalH - padT - padB).coerceAtLeast(1)
 
+        // Strict aspect-ratio protection:
+        // When mirroring the PC physical monitor (non-FOCUS / no dedicated virtual display),
+        // ALWAYS preserve exact aspect ratio (FIT) so the image never stretches horizontally!
+        // FILL/STRETCH are only allowed when GPU renders natively for the phone in FOCUS Mode.
+        val effectiveFraming = if (focusActiveState) framing else DisplayFramingMode.FIT
+
         val streamRatio = streamWidth.toFloat() / streamHeight.coerceAtLeast(1).toFloat()
         val viewRatio = availW.toFloat() / availH.toFloat()
 
-        val (targetW, targetH) = when (framing) {
+        val (targetW, targetH) = when (effectiveFraming) {
             DisplayFramingMode.STRETCH -> availW to availH
             DisplayFramingMode.FIT -> {
                 if (streamRatio > viewRatio) {

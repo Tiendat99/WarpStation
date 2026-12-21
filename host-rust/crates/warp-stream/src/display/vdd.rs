@@ -222,10 +222,16 @@ pub fn provision_online_vdd(
     let xml_out = write_vdd_settings_xml(drivers_dir, preferred_gpu_friendly_name, &[])
         .map_err(|e| e.to_string())?;
 
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout_read(std::time::Duration::from_secs(30))
+        .timeout(std::time::Duration::from_secs(90))
+        .build();
     let api_url =
         "https://api.github.com/repos/VirtualDrivers/Virtual-Display-Driver/releases/latest";
-    let resp = ureq::get(api_url)
-        .set("User-Agent", "WarpStation/0.3")
+    let resp = agent
+        .get(api_url)
+        .set("User-Agent", "WarpStation/0.4")
         .set("Accept", "application/vnd.github+json")
         .call()
         .map_err(|e| format!("GitHub release query failed: {e}"))?;
@@ -260,16 +266,25 @@ pub fn provision_online_vdd(
         .map(str::to_string);
 
     let zip_path = drivers_dir.join(&asset_name);
-    let dl = ureq::get(download_url)
-        .set("User-Agent", "WarpStation/0.3")
+    let tmp_zip_path = drivers_dir.join(format!("{asset_name}.warp.tmp"));
+    let dl = agent
+        .get(download_url)
+        .set("User-Agent", "WarpStation/0.4")
         .call()
         .map_err(|e| format!("Download {asset_name} failed: {e}"))?;
-    let mut reader = dl.into_reader();
-    let mut buf = Vec::new();
-    reader
-        .read_to_end(&mut buf)
-        .map_err(|e| format!("Read {asset_name} failed: {e}"))?;
-    atomic_write_bytes(&zip_path, &buf).map_err(|e| e.to_string())?;
+    {
+        let mut reader = dl.into_reader().take(128 * 1024 * 1024);
+        let mut out_file = std::fs::File::create(&tmp_zip_path)
+            .map_err(|e| format!("Create temp download {asset_name}: {e}"))?;
+        std::io::copy(&mut reader, &mut out_file)
+            .map_err(|e| format!("Stream download {asset_name} failed: {e}"))?;
+        out_file
+            .sync_all()
+            .map_err(|e| format!("Flush download {asset_name}: {e}"))?;
+    }
+    let _ = std::fs::remove_file(&zip_path);
+    std::fs::rename(&tmp_zip_path, &zip_path)
+        .map_err(|e| format!("Finalize download {asset_name}: {e}"))?;
 
     let actual_sha = sha256_file(&zip_path).map_err(|e| e.to_string())?;
     if let Some(ref exp) = expected_sha256
@@ -341,7 +356,18 @@ pub fn vdd_hot_control_detach(kind: &VddBackendKind) -> Result<(), StreamError> 
 }
 
 fn send_mtt_pipe_commands(commands: &[String]) -> Result<(), StreamError> {
+    use windows::Win32::System::Pipes::WaitNamedPipeW;
+    use windows::core::w;
+
+    const PIPE_TIMEOUT_MS: u32 = 1500;
     let pipe_path = r"\\.\pipe\MTTVirtualDisplayPipe";
+    // SAFETY: Non-infinite timeout check prevents blocking the caller when the pipe server is busy/absent.
+    let available = unsafe { WaitNamedPipeW(w!(r"\\.\pipe\MTTVirtualDisplayPipe"), PIPE_TIMEOUT_MS) };
+    if !available.as_bool() {
+        return Err(StreamError::Display(format!(
+            "timed out waiting for {pipe_path} ({PIPE_TIMEOUT_MS}ms) — ensure MttVDD driver service is running"
+        )));
+    }
     let mut pipe = std::fs::OpenOptions::new()
         .write(true)
         .open(pipe_path)

@@ -4,40 +4,20 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Orbital Handheld Cartridge Shell -->
-    <path
-        android:fillColor="#0D1322"
-        android:pathData="M31,24 L77,24 A9,9 0 0,1 86,33 L86,75 A9,9 0 0,1 77,84 L31,84 A9,9 0 0,1 22,75 L22,33 A9,9 0 0,1 31,24 Z"
-        android:strokeColor="#2C4268"
-        android:strokeWidth="2.2" />
-    <!-- Visor Bezel -->
-    <path
-        android:fillColor="#080E1B"
-        android:pathData="M33,29 L75,29 A5,5 0 0,1 80,34 L80,58 A5,5 0 0,1 75,63 L33,63 A5,5 0 0,1 28,58 L28,34 A5,5 0 0,1 33,29 Z"
-        android:strokeColor="#38BDF8"
-        android:strokeAlpha="0.85"
-        android:strokeWidth="1.8" />
-    <!-- Warp 'W' Chevron -->
+    <!-- Strictly centered inside the 66dp circular adaptive safe zone (max radius ~23dp) -->
     <path
         android:fillColor="#00000000"
-        android:pathData="M36,39 L43,53 L50,42 L54,50 L58,42 L65,53 L72,39"
+        android:pathData="M69.2,40.3 A20.5,20.5 0 1,0 71.9,64.0"
         android:strokeColor="#38BDF8"
         android:strokeLineCap="round"
-        android:strokeLineJoin="round"
-        android:strokeWidth="4.2" />
-    <!-- Visor Status LED -->
-    <path
-        android:fillColor="#34D399"
-        android:pathData="M74,34m-2,0a2,2 0,1 1,4 0a2,2 0,1 1,-4 0" />
-    <!-- Handheld D-Pad -->
-    <path
-        android:fillColor="#94A3B8"
-        android:pathData="M34,68 H38 V72 H42 V76 H38 V80 H34 V76 H30 V72 H34 Z" />
-    <!-- Handheld A/B Buttons -->
+        android:strokeWidth="4.6" />
     <path
         android:fillColor="#38BDF8"
-        android:pathData="M65,75m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+        android:pathData="M73.5,50.5m-2.7,0a2.7,2.7 0,1 1,5.4 0a2.7,2.7 0,1 1,-5.4 0" />
     <path
         android:fillColor="#34D399"
-        android:pathData="M73,70m-3,0a3,3 0,1 1,6 0a3,3 0,1 1,-6 0" />
+        android:pathData="M48.5,45.5 L62.5,54.0 L48.5,62.5 Z"
+        android:strokeColor="#34D399"
+        android:strokeLineJoin="round"
+        android:strokeWidth="3.2" />
 </vector>

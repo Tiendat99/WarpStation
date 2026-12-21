@@ -5,6 +5,7 @@
 //! atomic file replacement, and zero-data-loss session watchdog recovery.
 
 pub mod inspector;
+pub mod lnk;
 pub mod network;
 pub mod pe;
 pub mod power;

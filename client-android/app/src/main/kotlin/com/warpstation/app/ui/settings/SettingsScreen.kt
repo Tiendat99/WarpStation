@@ -5,6 +5,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -37,6 +39,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.warpstation.app.BuildConfig
@@ -47,6 +50,7 @@ import com.warpstation.app.data.PairedHostRecord
 import com.warpstation.app.data.QualityPreset
 import com.warpstation.app.ui.components.WarpIcons
 import com.warpstation.app.ui.theme.WarpColors
+import com.warpstation.app.ui.theme.warpTactileClick
 import com.warpstation.app.update.AndroidReleaseInfo
 import com.warpstation.input.gamepad.FaceButtonLayout
 import com.warpstation.input.gyro.GyroActivationMode
@@ -64,6 +68,7 @@ import com.warpstation.proto.tls.VideoCodec
  * 3. Language switch
  * 4. Collapsed Advanced drawer
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     activeHost: PairedHostRecord?,
@@ -103,30 +108,17 @@ fun SettingsScreen(
                     QualityPreset.BATTERY_SAVER to (if (isVi) "Tiết kiệm pin" else "Battery Saver"),
                     QualityPreset.MAX_QUALITY to (if (isVi) "Siêu nét" else "Max Sharpness"),
                 )
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    for ((preset, label) in options.take(2)) {
+                    for ((preset, label) in options) {
                         PresetChip(
                             label = label,
                             selected = settings.preset == preset,
                             onClick = { onSelectPreset(preset) },
-                            modifier = Modifier.weight(1f),
-                        )
-                    }
-                }
-                Spacer(Modifier.height(8.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    for ((preset, label) in options.drop(2)) {
-                        PresetChip(
-                            label = label,
-                            selected = settings.preset == preset,
-                            onClick = { onSelectPreset(preset) },
-                            modifier = Modifier.weight(1f),
+                            modifier = Modifier.fillMaxWidth(0.47f),
                         )
                     }
                 }
@@ -139,23 +131,33 @@ fun SettingsScreen(
                 icon = WarpIcons.Update,
                 title = if (isVi) "Cập nhật ứng dụng" else "System Updates",
             ) {
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column {
-                        Text(
-                            text = if (isVi) "Ứng dụng Android" else "Android App",
-                            color = WarpColors.TextPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 14.sp,
-                        )
-                        Text("v${BuildConfig.VERSION_NAME}", color = WarpColors.TextMuted, fontSize = 12.sp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isVi) "Ứng dụng Android" else "Android App",
+                                color = WarpColors.TextPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 14.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text("v${BuildConfig.VERSION_NAME}", color = WarpColors.TextMuted, fontSize = 12.sp)
+                        }
                     }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         OutlinedButton(onClick = onCheckAndroidUpdate, shape = RoundedCornerShape(8.dp)) {
-                            Text(if (isVi) "Kiểm tra" else "Check", fontSize = 12.sp)
+                            Text(if (isVi) "Kiểm tra" else "Check", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         if (androidReleaseInfo?.updateAvailable == true) {
                             Button(
@@ -168,6 +170,8 @@ fun SettingsScreen(
                                     color = WarpColors.Background,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
+                                    maxLines = 1,
+                                    softWrap = false,
                                 )
                             }
                         }
@@ -186,18 +190,19 @@ fun SettingsScreen(
                 }
 
                 Spacer(Modifier.height(12.dp))
-                Row(
+                Column(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.fillMaxWidth()) {
                         Text(
                             text = activeHost?.let { "PC: ${it.hostName}" }
                                 ?: if (isVi) "PC (Chưa kết nối)" else "PC (Not Linked)",
                             color = WarpColors.TextPrimary,
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                         val hostVer = activeHostVersion.ifBlank { hostUpdateStatus?.currentVersion.orEmpty() }
                         Text(
@@ -207,9 +212,12 @@ fun SettingsScreen(
                         )
                     }
                     if (activeHost != null) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
                             OutlinedButton(onClick = onCheckHostUpdate, shape = RoundedCornerShape(8.dp)) {
-                                Text(if (isVi) "Kiểm tra PC" else "Check PC", fontSize = 12.sp)
+                                Text(if (isVi) "Kiểm tra PC" else "Check PC", fontSize = 12.sp, maxLines = 1, softWrap = false)
                             }
                             if (hostUpdateStatus?.updateAvailable == true) {
                                 Button(
@@ -222,6 +230,8 @@ fun SettingsScreen(
                                         color = WarpColors.Background,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
+                                        maxLines = 1,
+                                        softWrap = false,
                                     )
                                 }
                             }
@@ -269,16 +279,19 @@ fun SettingsScreen(
                 icon = WarpIcons.Settings,
                 title = if (isVi) "Ngôn ngữ / Language" else "Language",
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
                     FilterChip(
                         selected = settings.language == AppLanguage.VI,
                         onClick = { onUpdateSettings { it.copy(language = AppLanguage.VI) } },
-                        label = { Text("Tiếng Việt") },
+                        label = { Text("Tiếng Việt", maxLines = 1, softWrap = false) },
                     )
                     FilterChip(
                         selected = settings.language == AppLanguage.EN,
                         onClick = { onUpdateSettings { it.copy(language = AppLanguage.EN) } },
-                        label = { Text("English") },
+                        label = { Text("English", maxLines = 1, softWrap = false) },
                     )
                 }
             }
@@ -335,17 +348,23 @@ fun SettingsScreen(
                         ) { c -> onUpdateSettings { it.copy(hapticsEnabled = c) } }
 
                         Spacer(Modifier.height(8.dp))
-                        Text(if (isVi) "Khung hình" else "Screen Fit", color = WarpColors.TextMuted, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = if (isVi) "Khung hình (Phủ kín chỉ hoạt động trong chế độ FOCUS với màn hình ảo)" else "Screen Fit (Fill requires FOCUS Mode with virtual display)",
+                            color = WarpColors.TextMuted,
+                            fontSize = 12.sp,
+                        )
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             listOf(
-                                DisplayFramingMode.FIT to (if (isVi) "Vừa khung" else "Fit"),
-                                DisplayFramingMode.FILL to (if (isVi) "Phủ kín" else "Fill"),
-                                DisplayFramingMode.STRETCH to (if (isVi) "Kéo giãn" else "Stretch"),
+                                DisplayFramingMode.FIT to (if (isVi) "Đúng tỉ lệ" else "Fit"),
+                                DisplayFramingMode.FILL to (if (isVi) "Phủ kín (FOCUS)" else "Fill (FOCUS)"),
                             ).forEach { (mode, label) ->
                                 FilterChip(
                                     selected = settings.framingMode == mode,
                                     onClick = { onUpdateSettings { it.copy(framingMode = mode) } },
-                                    label = { Text(label, fontSize = 12.sp) },
+                                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
@@ -361,19 +380,25 @@ fun SettingsScreen(
                             valueRange = 6_000f..50_000f,
                         )
                         Text(if (isVi) "Định dạng video" else "Video Format", color = WarpColors.TextMuted, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             listOf(VideoCodec.H264 to "H.264", VideoCodec.Hevc to "HEVC", VideoCodec.Av1 to "AV1")
                                 .forEach { (codec, label) ->
                                     FilterChip(
                                         selected = settings.codec == codec,
                                         onClick = { onUpdateSettings { it.copy(codec = codec) } },
-                                        label = { Text(label) },
+                                        label = { Text(label, maxLines = 1, softWrap = false) },
                                     )
                                 }
                         }
 
                         Text(if (isVi) "Điều khiển" else "Controls", color = WarpColors.TextMuted, fontSize = 12.sp)
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             listOf(
                                 ControllerMode.EmbeddedXInputShim to (if (isVi) "Tay cầm" else "Controller"),
                                 ControllerMode.SendInputKbMouse to (if (isVi) "Chuột & Phím" else "KB & Mouse"),
@@ -381,7 +406,7 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = settings.controllerMode == mode,
                                     onClick = { onUpdateSettings { it.copy(controllerMode = mode) } },
-                                    label = { Text(label, fontSize = 12.sp) },
+                                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                 )
                             }
                             listOf(
@@ -391,11 +416,14 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = settings.faceButtonLayout == layout,
                                     onClick = { onUpdateSettings { it.copy(faceButtonLayout = layout) } },
-                                    label = { Text(label, fontSize = 12.sp) },
+                                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             listOf(
                                 TouchInputMode.TRACKPAD to (if (isVi) "Chạm chuột" else "Trackpad"),
                                 TouchInputMode.VIRTUAL_PAD to (if (isVi) "Tay cầm ảo" else "On-Screen Pad"),
@@ -404,11 +432,14 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = settings.touchMode == mode,
                                     onClick = { onUpdateSettings { it.copy(touchMode = mode) } },
-                                    label = { Text(label, fontSize = 12.sp) },
+                                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             listOf(
                                 GyroActivationMode.OFF to (if (isVi) "Tắt nghiêng" else "Tilt Off"),
                                 GyroActivationMode.ADS_L2_HOLD to (if (isVi) "Ngắm (L2)" else "Aim (L2)"),
@@ -417,20 +448,23 @@ fun SettingsScreen(
                                 FilterChip(
                                     selected = settings.gyroMode == mode,
                                     onClick = { onUpdateSettings { it.copy(gyroMode = mode) } },
-                                    label = { Text(label, fontSize = 12.sp) },
+                                    label = { Text(label, fontSize = 12.sp, maxLines = 1, softWrap = false) },
                                 )
                             }
                         }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
                             FilterChip(
                                 selected = settings.pacingMode == FramePacingMode.IMMEDIATE,
                                 onClick = { onUpdateSettings { it.copy(pacingMode = FramePacingMode.IMMEDIATE) } },
-                                label = { Text(if (isVi) "Phản hồi nhanh" else "Fast Response", fontSize = 12.sp) },
+                                label = { Text(if (isVi) "Phản hồi nhanh" else "Fast Response", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             )
                             FilterChip(
                                 selected = settings.pacingMode == FramePacingMode.BALANCED,
                                 onClick = { onUpdateSettings { it.copy(pacingMode = FramePacingMode.BALANCED) } },
-                                label = { Text(if (isVi) "Mượt đều" else "Smooth", fontSize = 12.sp) },
+                                label = { Text(if (isVi) "Mượt đều" else "Smooth", fontSize = 12.sp, maxLines = 1, softWrap = false) },
                             )
                         }
                     }
@@ -456,7 +490,7 @@ private fun PresetChip(
                 color = if (selected) WarpColors.Primary else WarpColors.Hairline.copy(alpha = 0.5f),
                 shape = RoundedCornerShape(10.dp),
             )
-            .clickable(onClick = onClick)
+            .warpTactileClick(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 12.dp),
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
@@ -466,6 +500,9 @@ private fun PresetChip(
             color = if (selected) WarpColors.TextPrimary else WarpColors.TextSecondary,
             fontSize = 13.sp,
             fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            maxLines = 1,
+            softWrap = false,
+            overflow = TextOverflow.Ellipsis,
         )
     }
 }

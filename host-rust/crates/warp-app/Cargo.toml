@@ -18,6 +18,7 @@ workspace = true
 
 [dependencies]
 clap = { workspace = true }
+crc32fast = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 image = { workspace = true }

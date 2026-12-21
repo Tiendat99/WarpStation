@@ -423,6 +423,13 @@ impl FocusDisplaySession {
         })
     }
 
+    /// Returns `true` when a dedicated IddCx virtual display is actively backing this session
+    /// (GPU renders natively at the client's aspect ratio instead of mirroring a physical monitor).
+    #[must_use]
+    pub const fn is_virtual_display_active(&self) -> bool {
+        self.display_mutated && !matches!(self.driver.kind, VddBackendKind::SoftFocusFallback)
+    }
+
     /// Returns the detected VDD backend used by this session.
     #[must_use]
     pub fn driver(&self) -> &DetectedDisplayDriver {

@@ -17,8 +17,9 @@ use windows::Win32::System::Registry::{
     RegSetValueExW,
 };
 use windows::Win32::System::Threading::{
-    CreateMutexW, GetExitCodeProcess, OpenProcess, PROCESS_NAME_WIN32,
-    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW, ReleaseMutex,
+    CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, GetExitCodeProcess, OpenEventW, OpenProcess,
+    PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    ReleaseMutex, SetEvent, WaitForSingleObject,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     FindWindowW, SW_RESTORE, SetForegroundWindow, ShowWindow,
@@ -31,6 +32,7 @@ use crate::{WinError, command_no_window, from_wide_nul, to_wide};
 const STARTUP_RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 const STARTUP_VALUE_NAME: &str = "WarpStation";
 const SYNC_MUTEX_NAME: &str = r"Local\WarpStationSyncMutex";
+const SHOW_WINDOW_EVENT_NAME: &str = r"Local\WarpStationShowWindowEvent";
 
 /// Summary of a currently running Windows process.
 #[derive(Debug, Clone, Serialize)]
@@ -74,20 +76,46 @@ impl Drop for SyncMutexGuard {
     }
 }
 
-/// Holds the single-instance Windows mutex for the GUI host process.
-pub struct SingleInstanceGuard(HANDLE);
+/// Holds the single-instance Windows mutex and wake event for the GUI host process.
+pub struct SingleInstanceGuard {
+    mutex: HANDLE,
+    show_event: Option<HANDLE>,
+}
+
+// SAFETY: Win32 mutex/event handles may be polled from the UI loop thread; `CloseHandle` only runs on drop.
+unsafe impl Send for SingleInstanceGuard {}
+unsafe impl Sync for SingleInstanceGuard {}
+
+impl SingleInstanceGuard {
+    /// Returns `true` if a second instance requested the hidden/minimized host window to show.
+    #[must_use]
+    pub fn poll_show_requested(&self) -> bool {
+        let Some(ev) = self.show_event else {
+            return false;
+        };
+        // SAFETY: Zero-timeout poll on an owned auto-reset Win32 event handle.
+        unsafe { WaitForSingleObject(ev, 0).0 == 0 }
+    }
+}
 
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
-        if !self.0.is_invalid() {
-            // SAFETY: `self.0` is an owned Win32 mutex handle.
-            let _ = unsafe { CloseHandle(self.0) };
+        if let Some(ev) = self.show_event.take()
+            && !ev.is_invalid()
+        {
+            // SAFETY: `ev` is an owned Win32 event handle.
+            let _ = unsafe { CloseHandle(ev) };
+        }
+        if !self.mutex.is_invalid() {
+            // SAFETY: `self.mutex` is an owned Win32 mutex handle.
+            let _ = unsafe { CloseHandle(self.mutex) };
         }
     }
 }
 
 /// Acquires `Local\WarpStationInstanceMutex`. If another instance is already running
-/// (possibly minimized to the System Tray), brings its window to the foreground and returns `None`.
+/// (possibly minimized/hidden in the System Tray), signals `Local\WarpStationShowWindowEvent`
+/// and tries to restore its window before returning `None`.
 #[must_use]
 pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
     let name_w = to_wide(r"Local\WarpStationInstanceMutex");
@@ -98,6 +126,16 @@ pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
     // SAFETY: Immediate `GetLastError` check after `CreateMutexW`.
     if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
         let _ = unsafe { CloseHandle(handle) };
+        let ev_w = to_wide(SHOW_WINDOW_EVENT_NAME);
+        // SAFETY: Signals the already-running primary instance (even if its window was hidden/destroyed in Tray).
+        if let Ok(ev) = unsafe { OpenEventW(EVENT_MODIFY_STATE, false, PCWSTR(ev_w.as_ptr())) }
+            && !ev.is_invalid()
+        {
+            unsafe {
+                let _ = SetEvent(ev);
+                let _ = CloseHandle(ev);
+            }
+        }
         let title_w = to_wide("WarpStation");
         // SAFETY: Finds an existing top-level WarpStation window by title and restores it.
         if let Ok(hwnd) = unsafe { FindWindowW(PCWSTR::null(), PCWSTR(title_w.as_ptr())) }
@@ -110,7 +148,14 @@ pub fn acquire_single_instance_or_focus() -> Option<SingleInstanceGuard> {
         }
         return None;
     }
-    Some(SingleInstanceGuard(handle))
+
+    let ev_w = to_wide(SHOW_WINDOW_EVENT_NAME);
+    // SAFETY: Auto-reset event used to wake the primary instance from System Tray.
+    let show_event = unsafe { CreateEventW(None, false, false, PCWSTR(ev_w.as_ptr())) }.ok();
+    Some(SingleInstanceGuard {
+        mutex: handle,
+        show_event,
+    })
 }
 
 /// Attempts non-blocking acquisition of `Local\WarpStationSyncMutex`.

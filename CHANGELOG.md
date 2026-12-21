@@ -2,6 +2,33 @@
 
 All notable changes to **WarpStation** are documented in this file.
 
+## [v0.4.0] — 2026-12-21
+
+### Highlights
+- **PC Host Anti-Freeze & Anti-Crash Hardening (GPUI `0.3.0`):**
+  - Added rotating file logger (`data/logs/app.log`, 2 MB cap) and panic hook (`data/logs/crash.log` with thread/location/backtrace) plus a Win32 error dialog fallback when GUI startup fails.
+  - Moved `collect_doctor_report()` off the STA UI thread onto a dedicated background MTA thread (`warp-doctor-mta`) and removed mid-session `SetProcessDpiAwarenessContext` mutation.
+  - Moved all `rfd::FileDialog` prompts, `write_vdd_settings_xml()`, and full artwork / SGDB thumbnail image decoding onto worker threads.
+  - Switched `HostTray` to a single persistent instance (`Once` event registration + in-place `set_language()`) and added `Local\WarpStationShowWindowEvent` so reopening `warp-station.exe` wakes a tray-minimized window.
+  - Added single-flight scan coalescing (`scan_in_flight` + `pending_rescan`), disabled silent Steam auto-shutdown on launch (`auto_sync_on_startup: false` default), throttled `LinkQr` redraws to `1 Hz`, capped concurrent TLS client threads (`16`), and removed `.expect(...)` from `IconAtlas::load()`.
+  - Hardened VDD IPC with `WaitNamedPipeW` timeout (`1500ms`) for `MTTVirtualDisplayPipe`, streaming downloads with `ureq` timeouts, and detailed error logging.
+- **Playnite-Inspired Non-Steam Game Discovery & Manual Add:**
+  - Added `warp-steam::storefronts` (`GameSource`, `GameLaunchSpec`) discovering **Steam Native** (`libraryfolders.vdf` + `appmanifest_*.acf`, excluded from non-Steam `.exe` scanning), **Epic Games** (`*.item`), **GOG Galaxy** (Registry), **Xbox / Game Pass** (`MicrosoftGame.config`), **Ubisoft Connect**, **EA App / Origin**, **Battle.net**, and **Riot Games** (`RiotClientInstalls.json`) with priority deduplication.
+  - Added `warp-win::lnk` (`IShellLinkW` + `IPersistFile`) `.lnk` shortcut resolution.
+  - Added a **`+ Thêm game` / `+ Add Game`** slide-over drawer in PC Library supporting `.exe`, `.lnk`, or launcher URIs (`epic://`, `uplay://`, `shell:AppsFolder\...`) with custom launch arguments, source badges, and delete controls for manual entries.
+  - Updated startup scan ordering to run after `DoctorFinished` resolves `steam_path` and always skip `\steamapps\common` paths from raw `.exe` crawling.
+- **Aspect-Ratio Protection & FOCUS-Gated `FILL`:**
+  - `FocusDisplaySession::is_virtual_display_active()` now accurately reports `true` only when a dedicated `IddCx` virtual display is active (fixing false `focus_active` reporting in fallback mirror mode).
+  - Added `fit_dimensions_preserving_aspect()` on the Host (`session.rs`) so mirroring a physical PC monitor locks both `StartSessionAck` and the D3D11/MF encoder to the monitor's exact aspect ratio (no horizontal stretching on wider phones).
+  - Android `StreamActivity` strictly enforces `FIT` when `!focusActiveState`, gating `FILL` (and `STRETCH`) to FOCUS Mode with a dedicated GPU virtual display; updated `QuickMenuOverlay` and `SettingsScreen` labels/warnings.
+- **Android Responsive UI Fixes:**
+  - Converted non-wrapping `Row` groups of buttons, pills, and `FilterChip`s to `FlowRow` with `maxLines = 1, softWrap = false` and proper `weight(1f)`/`Ellipsis` across `SettingsScreen`, `StreamTuneSheet`, `QuickMenuOverlay`, `HostsScreen`, `LibraryScreen`, `GameDetailSheet`, and `ConsoleShell` (fixing narrow portrait `360dp` bottom nav and compact landscape footer).
+- **Minimalist Adaptive App Icon & Tactile Game-Like UX:**
+  - Redesigned the WarpStation icon as a minimalist cyan-to-mint open orbital ring + rounded play/warp chevron on deep void `#07090F`.
+  - Fixed Android corner clipping by keeping the adaptive vector foreground well inside the `66dp` circular safe zone, removing the inner background box, adding `ic_launcher_monochrome.xml`, and regenerating `mipmap-mdpi..xxxhdpi` + `app_icon_256.png` / `tray_*_64.png` / multi-size `warpstation.ico`.
+  - Added explicit Win32 `WM_SETICON` (`ICON_BIG` / `ICON_SMALL`) on the GPUI `WarpStation` HWND so Windows taskbar, Alt-Tab, and titlebar show the crisp new icon.
+  - Added game-like micro-interactions: hover glow shadows, active press feedback, focused `▶` badge, carousel dots & `‹`/`›` arrows on PC GPUI; spring press bounce + haptic clicks (`warpTactileClick`), breathing `OrbitalPulseDot`, subtle nebula breath backdrop, Hero `Crossfade`, and directional `AnimatedContent` tab transitions on Android.
+
 ## [v0.3.0] — 2026-12-21
 
 ### Highlights

@@ -8,6 +8,7 @@ pub mod artwork;
 pub mod backup;
 pub mod scanner;
 pub mod steamgriddb;
+pub mod storefronts;
 pub mod sync;
 pub mod vdf;
 

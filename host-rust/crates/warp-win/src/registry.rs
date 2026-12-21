@@ -132,6 +132,16 @@ pub fn read_reg_dword(root: HKEY, subkey: &str, value_name: &str) -> Result<Opti
     Ok(Some(data))
 }
 
+/// Convenience helper reading a string value from `HKEY_LOCAL_MACHINE` (keeps higher crates free of `windows` deps).
+pub fn read_hklm_string(subkey: &str, value_name: &str) -> Result<Option<String>, WinError> {
+    read_reg_string(HKEY_LOCAL_MACHINE, subkey, value_name)
+}
+
+/// Convenience helper listing immediate subkey names under `HKEY_LOCAL_MACHINE\subkey`.
+pub fn enum_hklm_subkeys(subkey: &str) -> Result<Vec<String>, WinError> {
+    enum_subkeys(HKEY_LOCAL_MACHINE, subkey)
+}
+
 /// Lists immediate subkey names under `root\subkey`.
 pub fn enum_subkeys(root: HKEY, subkey: &str) -> Result<Vec<String>, WinError> {
     let Some(guard) = open_key_read(root, subkey)? else {

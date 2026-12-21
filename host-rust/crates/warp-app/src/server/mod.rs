@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::net::SocketAddr;
 use std::net::{TcpListener, TcpStream, UdpSocket};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -46,12 +46,14 @@ struct PairingChallengeState {
     client_fp: CertFingerprint,
 }
 
-/// Auxiliary host metadata per game (executable path and generated artwork files)
+/// Auxiliary host metadata per game (executable/URI launch spec and generated artwork files)
 /// kept server-side for `StartSession` and `GetArtwork`.
 #[derive(Debug, Clone)]
 pub struct ServerGameAssetMeta {
     pub long_app_id: u64,
     pub exe_path: PathBuf,
+    pub launch_uri: Option<String>,
+    pub launch_args: String,
     pub art_set: Option<GeneratedArtSet>,
 }
 
@@ -135,6 +137,9 @@ impl WarpHostServer {
         let stop_clone = Arc::clone(&stop_flag);
         let shared_clone = Arc::clone(&shared);
 
+        let active_clients = Arc::new(AtomicUsize::new(0));
+        const MAX_CONCURRENT_CLIENTS: usize = 16;
+
         let accept_thread = std::thread::Builder::new()
             .name("warp-tls-accept".into())
             .spawn(move || {
@@ -152,10 +157,23 @@ impl WarpHostServer {
 
                     match listener.accept() {
                         Ok((tcp, _peer)) => {
+                            let cur = active_clients.load(Ordering::Relaxed);
+                            if cur >= MAX_CONCURRENT_CLIENTS {
+                                drop(tcp);
+                                continue;
+                            }
+                            active_clients.fetch_add(1, Ordering::Relaxed);
                             let st = Arc::clone(&shared_clone);
-                            std::thread::spawn(move || {
-                                let _ = handle_tls_client(tcp, st);
-                            });
+                            let ctr = Arc::clone(&active_clients);
+                            let spawn_res = std::thread::Builder::new()
+                                .name("warp-tls-client".into())
+                                .spawn(move || {
+                                    let _ = handle_tls_client(tcp, st);
+                                    ctr.fetch_sub(1, Ordering::Relaxed);
+                                });
+                            if spawn_res.is_err() {
+                                active_clients.fetch_sub(1, Ordering::Relaxed);
+                            }
                         }
                         Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                             std::thread::sleep(Duration::from_millis(50));
@@ -775,10 +793,12 @@ fn handle_tls_client(tcp: TcpStream, shared: Arc<ServerSharedState>) -> Result<(
                             crate::server::session::NativeProcessTracker::launch_steam_rungameid(
                                 meta.long_app_id,
                             );
+                    } else if let Some(uri) = meta.launch_uri.as_deref().filter(|s| !s.is_empty()) {
+                        let _ = crate::server::session::NativeProcessTracker::launch_uri(uri);
                     } else if meta.exe_path.is_file() {
                         let _ = crate::server::session::NativeProcessTracker::launch_executable(
                             &meta.exe_path,
-                            "",
+                            &meta.launch_args,
                         );
                     }
                 }
@@ -1101,6 +1121,8 @@ mod tests {
             ServerGameAssetMeta {
                 long_app_id: 0,
                 exe_path: PathBuf::from("OrbitalQuest.exe"),
+                launch_uri: None,
+                launch_args: String::new(),
                 art_set: Some(art.clone()),
             },
         );

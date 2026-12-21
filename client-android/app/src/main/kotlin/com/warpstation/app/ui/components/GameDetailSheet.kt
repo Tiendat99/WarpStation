@@ -5,6 +5,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -40,7 +42,7 @@ import com.warpstation.app.ui.theme.rememberAsyncArtwork
 import com.warpstation.proto.tls.GameCompatibilityBadge
 import com.warpstation.proto.tls.GameEntry
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun GameDetailSheet(
     game: GameEntry,
@@ -131,7 +133,10 @@ fun GameDetailSheet(
                 GameCompatibilityBadge.AntiCheatOrUwpWarning ->
                     (if (isVi) "Lưu ý" else "Notice") to WarpColors.Warning
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
                 OrbitalPill(badgeLabel, badgeColor)
                 OrbitalPill("${settings.fpsTier} FPS", WarpColors.Secondary)
             }
@@ -158,6 +163,8 @@ fun GameDetailSheet(
                         text = if (isVi) "CHƠI NGAY" else "PLAY NOW",
                         color = WarpColors.Background,
                         fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
                     )
                 }
                 OutlinedButton(
@@ -167,7 +174,7 @@ fun GameDetailSheet(
                 ) {
                     Icon(WarpIcons.Tune, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text(if (isVi) "Chất lượng" else "Quality")
+                    Text(if (isVi) "Chất lượng" else "Quality", maxLines = 1, softWrap = false)
                 }
             }
         }

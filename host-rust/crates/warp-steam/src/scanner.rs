@@ -267,6 +267,12 @@ fn slugify_id(name: &str, exe_path: &Path) -> String {
     }
 }
 
+/// Public wrapper so storefront scanners reuse local artwork detection (`cover.*`, `hero.*`, `logo.*`, `icon.*`).
+#[must_use]
+pub fn find_local_artwork_public(dir: &Path) -> LocalArtworkCandidates {
+    find_local_artwork(dir)
+}
+
 fn find_local_artwork(dir: &Path) -> LocalArtworkCandidates {
     let Ok(entries) = std::fs::read_dir(dir) else {
         return LocalArtworkCandidates::default();

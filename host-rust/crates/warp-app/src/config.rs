@@ -93,6 +93,30 @@ pub struct GameOverride {
     pub custom_art_locked: bool,
 }
 
+/// Launch mechanism for a user-added manual game entry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ManualLaunchKind {
+    #[default]
+    DirectExe,
+    ShortcutLnk,
+    LauncherUri,
+}
+
+/// User-added non-Steam game entry (`.exe`, `.lnk`, or launcher URI such as `epic://` / `uplay://`).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ManualGameEntry {
+    pub game_id: String,
+    pub name: String,
+    pub target: String,
+    pub launch_kind: ManualLaunchKind,
+    pub start_dir: Option<PathBuf>,
+    pub launch_options: String,
+    pub sync_to_steam: bool,
+    pub hidden: bool,
+}
+
 /// Persistent portable configuration saved to `./data/config.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -108,6 +132,7 @@ pub struct HostConfig {
     pub steamgriddb_api_key: Option<String>,
     pub auto_fetch_artwork: bool,
     pub auto_check_updates: bool,
+    pub manual_games: Vec<ManualGameEntry>,
     pub game_overrides: BTreeMap<String, GameOverride>,
 }
 
@@ -116,7 +141,8 @@ impl Default for HostConfig {
         Self {
             language: UiLanguage::Vi,
             scan_folders: Vec::new(),
-            auto_sync_on_startup: true,
+            // Never silently shut down Steam on startup; Steam sync is opt-in or manual.
+            auto_sync_on_startup: false,
             minimize_to_tray_on_close: true,
             selected_steam_id3: None,
             control_port: warp_proto::DEFAULT_CONTROL_PORT,
@@ -125,6 +151,7 @@ impl Default for HostConfig {
             steamgriddb_api_key: None,
             auto_fetch_artwork: true,
             auto_check_updates: true,
+            manual_games: Vec::new(),
             game_overrides: BTreeMap::new(),
         }
     }
@@ -147,25 +174,21 @@ impl HostConfig {
     }
 }
 
-/// Auto-discovers common PC game directories on local drives so 1-click Recommended setup
-/// populates the console library immediately without manual folder picking.
+/// Auto-discovers common non-Steam PC game directories on local drives.
+/// Native Steam libraries are discovered separately via `libraryfolders.vdf` + `appmanifest_*.acf`
+/// so Steam games are never duplicated as raw `.exe` shortcuts.
 #[must_use]
-pub fn detect_recommended_game_folders(steam_path: Option<&Path>) -> Vec<PathBuf> {
+pub fn detect_recommended_game_folders(_steam_path: Option<&Path>) -> Vec<PathBuf> {
     let mut found = Vec::new();
     let mut push_if_dir = |p: PathBuf| {
         if p.is_dir() && !found.contains(&p) {
             found.push(p);
         }
     };
-    if let Some(steam) = steam_path {
-        push_if_dir(steam.join("steamapps").join("common"));
-    }
-    for drive in ['C', 'D', 'E', 'F'] {
+    for drive in ['C', 'D', 'E', 'F', 'G'] {
         push_if_dir(PathBuf::from(format!(r"{drive}:\Games")));
-        push_if_dir(PathBuf::from(format!(r"{drive}:\XboxGames")));
-        push_if_dir(PathBuf::from(format!(
-            r"{drive}:\SteamLibrary\steamapps\common"
-        )));
+        push_if_dir(PathBuf::from(format!(r"{drive}:\GOG Games")));
+        push_if_dir(PathBuf::from(format!(r"{drive}:\Epic Games")));
     }
     found
 }
@@ -184,9 +207,20 @@ mod tests {
         assert!(paths.cache_art_dir.is_dir());
 
         let mut cfg = HostConfig::default();
+        assert!(!cfg.auto_sync_on_startup);
         cfg.scan_folders.push(PathBuf::from(r"D:\Games"));
         cfg.language = UiLanguage::En;
         cfg.selected_steam_id3 = Some(736_769_523);
+        cfg.manual_games.push(ManualGameEntry {
+            game_id: "manual_demo".into(),
+            name: "Demo Game".into(),
+            target: r"D:\Games\Demo\demo.exe".into(),
+            launch_kind: ManualLaunchKind::DirectExe,
+            start_dir: Some(PathBuf::from(r"D:\Games\Demo")),
+            launch_options: "-windowed".into(),
+            sync_to_steam: false,
+            hidden: false,
+        });
         cfg.save(&paths.config_toml).unwrap();
 
         let reloaded = HostConfig::load_or_default(&paths.config_toml);
@@ -196,7 +230,8 @@ mod tests {
         let common_dir = steam_fake.join("steamapps").join("common");
         std::fs::create_dir_all(&common_dir).unwrap();
         let detected = detect_recommended_game_folders(Some(&steam_fake));
-        assert!(detected.contains(&common_dir));
+        // Native Steam libraries must NOT be added to non-Steam `.exe` scan folders.
+        assert!(!detected.contains(&common_dir));
 
         let _ = std::fs::remove_dir_all(&root);
     }
