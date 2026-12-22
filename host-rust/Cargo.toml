@@ -34,7 +34,7 @@ qrcode = { version = "0.14", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 reed-solomon-erasure = "6.0"
-rfd = "0.15"
+rfd = "0.18"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "logging", "tls12"] }
 rustls-pemfile = "2.2"
 serde = { version = "1.0", features = ["derive"] }
