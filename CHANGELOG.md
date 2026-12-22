@@ -2,6 +2,16 @@
 
 All notable changes to **WarpStation** are documented in this file.
 
+## [v1.0.1] — 2026-12-22
+
+### Security & Dependency Hardening
+- **Cleared all 4 Dependabot alerts (`host-rust/Cargo.lock`):**
+  - Upgraded `zip` from `2.6.1` to `9.10.0` (fixes critical Zip Cloaking parser differential, high symlink-target memory issue, and medium AES HMAC bypass; merged via PR #26).
+  - Upgraded `tray-icon` from `0.19.3` to `0.28.0` (`default-features = false`, `muda 0.22.3`), completely removing `glib 0.18.5` (medium `VariantStrIter` unsoundness) and `gtk` from `Cargo.lock`.
+- **Explicit Win32 Feature Declaration:** Added `Win32_Globalization` explicitly to `warp-app/Cargo.toml` (no longer implicitly pulled via transitive feature unification).
+- **Android Version Parity:** Bumped `versionCode` `5 → 6`, `versionName` `"1.0.0" → "1.0.1"`.
+- **Social Preview Banner:** Added `docs/images/social-preview.png` (`1280×640`) matching WarpStation visual tokens.
+
 ## [v1.0.0] — 2026-12-21
 
 ### Final Release Highlights

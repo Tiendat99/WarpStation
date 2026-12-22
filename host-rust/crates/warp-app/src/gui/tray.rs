@@ -121,10 +121,10 @@ impl HostTray {
                 wake_tray.store(true, Ordering::Release);
             }));
             let wake_menu = shared_wake;
-            MenuEvent::set_event_handler(Some(move |ev| {
+            MenuEvent::set_event_handler(Some(Arc::new(move |ev| {
                 let _ = menu_tx.send(ev);
                 wake_menu.store(true, Ordering::Release);
-            }));
+            })));
         });
 
         Ok(Self {
