@@ -30,7 +30,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 notify = "8.0"
 opus-static-sys = "1.5"
 pelite = "0.10"
-qrcode = { version = "0.14", default-features = false }
+qrcode = { version = "0.15", default-features = false }
 rand_core = { version = "0.6", features = ["getrandom"] }
 rcgen = { version = "0.13", default-features = false, features = ["crypto", "pem", "ring"] }
 reed-solomon-erasure = "6.0"
