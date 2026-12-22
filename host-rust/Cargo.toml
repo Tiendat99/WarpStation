@@ -45,7 +45,7 @@ toml = "0.8"
 tray-icon = { version = "0.28", default-features = false }
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 windows = "0.58"
-windows-core = "0.58"
+windows-core = "0.62"
 zip = { version = "9.0", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
