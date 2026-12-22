@@ -71,7 +71,7 @@ WarpStation follows one strict Windows principle: **the only external applicatio
 
 1. **On Windows PC:**
    - Download [`warp-station-windows-x64.zip`](https://github.com/Tiendat99/WarpStation/releases/latest/download/warp-station-windows-x64.zip) and extract the `WarpStation/` folder anywhere (settings, artwork cache, backups, and updates stay cleanly inside `./data/`).
-   - Double-click `warp-station.exe` (opens directly into the native GPUI console with zero terminal popups; auto-detects game folders & syncs Steam).
+   - Double-click `warp-station.exe` (opens directly into the native GPUI console with zero terminal popups; auto-detects game folders, click **Sync to Steam** when ready).
    - Open **Connect** (`Kết nối`) in the left rail to display your QR code.
    - *(Optional CLI check)* Run `.\warp-station.exe doctor` from PowerShell for read-only hardware diagnostics.
 2. **On Android Phone / Tablet / Handheld:**
@@ -91,10 +91,10 @@ WarpStation/
 ├── THIRD_PARTY_NOTICES.md   # Open-source dependency attributions
 ├── CONTRIBUTING.md          # Clean-room policy, dev setup, coding invariants, test/QA guide
 ├── SECURITY.md              # Threat model, crypto model & private vulnerability disclosure
-├── assets/icons/            # WARP-BOY SVG, `.ico`, Tray PNGs, UI sprite atlas
+├── assets/                  # BeVietnamPro font (+ OFL.txt), SVG, `.ico`, Tray PNGs, UI icons
 ├── host-rust/               # Windows Host Rust workspace
 │   └── crates/
-│       ├── warp-proto/        # Wire protocol, PIN/QR HMAC-SHA256, ChaCha20-Poly1305 AEAD, Reed-Solomon FEC
+│       ├── warp-proto/        # Wire protocol, QR HMAC-SHA256, ChaCha20-Poly1305 AEAD, Reed-Solomon FEC
 │       ├── warp-win/          # Registry, network/MAC enum, PE/IAT & icon extractor, perf tuner, `--guardian`
 │       ├── warp-steam/        # Scanner, VDF round-trip, SteamGridDB + Store CDN + procedural art, 20-backup sync
 │       ├── warp-xinput-shim/  # Embedded zero-driver x64 & x86 XInput proxy DLLs (Shared Memory)

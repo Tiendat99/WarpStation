@@ -1,6 +1,6 @@
 # PLAN.md — WarpStation Final Version (`v1.0.0`) Master Plan
 
-> **Trạng thái:** Đang thực thi **Final Version (`v1.0.0`)** dựa trên kết quả **audit từng dòng 100% mã nguồn & cấu trúc repo** (từ commit `079142e`, `v0.4.0`). Đã chốt 2 quyết định: **(1) Ngôn ngữ mặc định tự động theo ngôn ngữ hệ điều hành** (`VI` nếu hệ thống tiếng Việt, ngược lại `EN`), và **(2) Dời `PLAN.md` vào `docs/PLAN.md`** cho thư mục gốc gọn nhất.
+> **Trạng thái:** Đã phát hành **Final Version (`v1.0.0`)** dựa trên kết quả **audit từng dòng 100% mã nguồn & cấu trúc repo** (từ commit `079142e`, `v0.4.0`). Đã chốt 2 quyết định: **(1) Ngôn ngữ mặc định tự động theo ngôn ngữ hệ điều hành** (`VI` nếu hệ thống tiếng Việt, ngược lại `EN`), và **(2) Dời `PLAN.md` vào `docs/PLAN.md`** cho thư mục gốc gọn nhất.
 
 ---
 
@@ -221,7 +221,7 @@ WarpStation/
 │   ├── fonts/ (BeVietnamPro-Medium.ttf, OFL.txt)
 │   └── icons/ (warpstation_logo.svg, warpstation.ico, app_icon_256.png, tray_*.png, ui_*.png [9 active])
 ├── client-android/ (app/, core-proto/, core-media/, core-input/, gradle/, gradlew*, build.gradle.kts, settings.gradle.kts, gradle.properties)
-├── docs/ (images/, architecture.md, development.md, protocol.md, SIGNING.md)
+├── docs/ (images/, architecture.md, development.md, PLAN.md, protocol.md, SIGNING.md)
 ├── host-rust/ (Cargo.toml, Cargo.lock, crates/{warp-proto,warp-win,warp-steam,warp-xinput-shim,warp-stream,warp-app})
 ├── scripts/ (README.md, build-host.ps1, build-android.ps1, package-release.ps1)
 ├── shared/test-vectors/ (protocol_vectors.json)
@@ -231,7 +231,6 @@ WarpStation/
 ├── CHANGELOG.md
 ├── CONTRIBUTING.md
 ├── LICENSE
-├── PLAN.md
 ├── README.md
 ├── SECURITY.md
 └── THIRD_PARTY_NOTICES.md
@@ -308,4 +307,4 @@ Sau khi code, QA và push tag `v1.0.0` xanh toàn bộ CI/Release, mở `/browse
 - `[x]` **Gate 3B:** Dọn dẹp repo (`PLAN.md` -> `docs/PLAN.md`, xóa `assets/icons/ui_doctor.png`, thêm `assets/fonts/OFL.txt`, cập nhật `THIRD_PARTY_NOTICES.md`/`SECURITY.md`/`CONTRIBUTING.md`/`docs/*`/CI/scripts/`CARGO_TARGET_DIR`, xóa 23.8 GB `host-rust/target/` + `dist/`).
 - `[x]` **Gate 3C:** Bổ sung unit test checks (rotation logger, OS locale default, `QualityPreset.CUSTOM`, spoofed QR prefix/port/TTL/token checks).
 - `[x]` **Gate 4 (Build/Test/Lint/R8):** Pass 100% `cargo clippy -- -D warnings`, `59/59` Rust tests, `cargo build --release`, Android `:core-proto:test`, `testDebugUnitTest`, `lintDebug`, `assembleDebug`, `assembleRelease` (`R8` + `shrinkReleaseRes`). *(Real-User GUI E2E QA & chụp screenshot thật `docs/images/` chờ thực thi trên thiết bị/desktop tương tác.)*
-- `[ ]` **Gate 5:** Push tag `v1.0.0` xanh CI/CD + mở `/browser` hoàn thiện GitHub repo như bản final version (§6).
+- `[x]` **Gate 5 (CI/CD & GitHub API Polish):** Tag `v1.0.0` xanh cả **CI** (`#50855517692`) & **Release** (`#50855525408`), đủ 3 asset (`warp-station-windows-x64.zip` 5.52 MB, `WarpStation-android.apk` 2.47 MB, `SHA256SUMS.txt` — tất cả trả HTTP 200), release notes `v1.0.0 — Final Release` đã đánh dấu Latest, About/Topics (15)/Website/Issues/Discussions/Wiki OFF, branch protection `main`, **Private vulnerability reporting**, **Dependabot alerts**, **Dependabot security updates**, **Secret scanning + push protection** đều đã bật. *(Còn tùy chọn thủ công cho người dùng: upload banner Social Preview `1280×640`, chụp screenshot thật `docs/images/`, cấu hình secrets `ANDROID_KEYSTORE_*` cố định, và kiểm tra giao diện trực tiếp qua trình duyệt nếu cần.)*
