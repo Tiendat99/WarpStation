@@ -46,7 +46,7 @@ tray-icon = "0.19"
 ureq = { version = "2.12", default-features = false, features = ["tls", "json"] }
 windows = "0.58"
 windows-core = "0.58"
-zip = { version = "2.2", default-features = false, features = ["deflate"] }
+zip = { version = "9.0", default-features = false, features = ["deflate"] }
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "warn"
