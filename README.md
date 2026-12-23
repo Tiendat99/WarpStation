@@ -10,6 +10,16 @@
 ![Windows Host](https://img.shields.io/badge/Windows%2010%2F11-Rust%20%2B%20GPUI-0078D4)
 ![Android Client](https://img.shields.io/badge/Android%208.0%2B-Kotlin%20Compose-3DDC84)
 
+![WarpStation Banner](docs/images/social-preview.png)
+
+---
+
+## Screenshots (Android Client `v1.0.1`)
+
+| Home | Link PC (QR-Only) | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/images/android-home.png" width="240" alt="WarpStation Android Home" /> | <img src="docs/images/android-link-pc.png" width="240" alt="WarpStation Android Link PC" /> | <img src="docs/images/android-settings.png" width="240" alt="WarpStation Android Settings" /> |
+
 ---
 
 ## Direct Downloads
