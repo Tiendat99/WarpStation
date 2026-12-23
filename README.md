@@ -14,7 +14,15 @@
 
 ---
 
-## Screenshots (Android Client `v1.0.1`)
+## Screenshots (`v1.0.1`)
+
+### Windows Host (`Rust + GPUI`)
+
+| Home | Library | Settings |
+| :---: | :---: | :---: |
+| <img src="docs/images/pc-home.png" width="280" alt="WarpStation Windows Home" /> | <img src="docs/images/pc-library.png" width="280" alt="WarpStation Windows Library" /> | <img src="docs/images/pc-settings.png" width="280" alt="WarpStation Windows Settings" /> |
+
+### Android Client (`Kotlin + Jetpack Compose`)
 
 | Home | Link PC (QR-Only) | Settings |
 | :---: | :---: | :---: |
