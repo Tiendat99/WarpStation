@@ -31,7 +31,7 @@ class GamepadInputMapper(
     private val states = AtomicReferenceArray<GamepadState>(4).apply {
         for (i in 0 until 4) set(i, GamepadState(i, 0, 0, 0, 0, 0, 0, 0))
     }
-    private var chordLatched = false
+    private val chordLatched = BooleanArray(4)
 
     fun attachUnbufferedDispatch(view: View) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -47,16 +47,32 @@ class GamepadInputMapper(
         slotByDeviceId.keys.toList()
     }
 
-    /** Returns `true` when slot 0 Left Trigger (`L2/LT`) is depressed (used for Gyro ADS gating). */
-    fun isLeftTriggerHeld(): Boolean = states.get(0).leftTrigger >= 80
+    /** Returns `true` when any connected controller's Left Trigger (`L2/LT`) is depressed (used for Gyro ADS gating). */
+    fun isLeftTriggerHeld(): Boolean =
+        (0 until 4).any { states.get(it).leftTrigger >= 80 }
 
     fun onKeyEvent(event: KeyEvent): Boolean {
         if (!isControllerSource(event.source)) return false
         if (event.action != KeyEvent.ACTION_DOWN && event.action != KeyEvent.ACTION_UP) return false
-        val mask = keyCodeToXInputMask(event.keyCode, faceLayout) ?: return false
-        val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) }
-        val cur = states.get(slot)
         val pressed = event.action == KeyEvent.ACTION_DOWN
+        if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2 || event.keyCode == KeyEvent.KEYCODE_BUTTON_R2) {
+            val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) } ?: return false
+            val cur = states.get(slot)
+            val trigVal = if (pressed) 255 else 0
+            val updated = if (event.keyCode == KeyEvent.KEYCODE_BUTTON_L2) {
+                cur.copy(leftTrigger = trigVal)
+            } else {
+                cur.copy(rightTrigger = trigVal)
+            }
+            if (updated != cur) {
+                states.set(slot, updated)
+                onStateChanged(updated)
+            }
+            return true
+        }
+        val mask = keyCodeToXInputMask(event.keyCode, faceLayout) ?: return false
+        val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) } ?: return false
+        val cur = states.get(slot)
         val nextButtons = if (pressed) {
             cur.buttons or mask
         } else {
@@ -65,7 +81,7 @@ class GamepadInputMapper(
         if (nextButtons != cur.buttons) {
             val updated = cur.copy(buttons = nextButtons)
             states.set(slot, updated)
-            checkQuickMenuChord(nextButtons)
+            checkQuickMenuChord(slot, nextButtons)
             onStateChanged(updated)
         }
         return true
@@ -78,7 +94,7 @@ class GamepadInputMapper(
             return false
         }
         view.requestUnbufferedDispatch(event)
-        val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) }
+        val slot = synchronized(slotByDeviceId) { slotForDevice(event.deviceId) } ?: return false
         val cur = states.get(slot)
 
         val lx = normalizeStickAxis(event.getAxisValue(MotionEvent.AXIS_X), stickDeadzone)
@@ -88,12 +104,14 @@ class GamepadInputMapper(
         val rx = normalizeStickAxis(event.getAxisValue(rxAxis), stickDeadzone)
         val ry = normalizeStickAxis(-event.getAxisValue(ryAxis), stickDeadzone)
 
-        val lTrigger = ((event.getAxisValue(MotionEvent.AXIS_LTRIGGER)
-            .coerceAtLeast(event.getAxisValue(MotionEvent.AXIS_BRAKE)))
-            .coerceIn(0f, 1f) * 255f).roundToInt()
-        val rTrigger = ((event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
-            .coerceAtLeast(event.getAxisValue(MotionEvent.AXIS_GAS)))
-            .coerceIn(0f, 1f) * 255f).roundToInt()
+        val lTrigger = normalizeTriggerAxis(
+            event.getAxisValue(MotionEvent.AXIS_LTRIGGER)
+                .coerceAtLeast(event.getAxisValue(MotionEvent.AXIS_BRAKE)),
+        )
+        val rTrigger = normalizeTriggerAxis(
+            event.getAxisValue(MotionEvent.AXIS_RTRIGGER)
+                .coerceAtLeast(event.getAxisValue(MotionEvent.AXIS_GAS)),
+        )
 
         val hatX = event.getAxisValue(MotionEvent.AXIS_HAT_X)
         val hatY = event.getAxisValue(MotionEvent.AXIS_HAT_Y)
@@ -121,13 +139,13 @@ class GamepadInputMapper(
         return true
     }
 
-    private fun checkQuickMenuChord(buttons: Int) {
+    private fun checkQuickMenuChord(slot: Int, buttons: Int) {
         val held = (buttons and QUICK_MENU_CHORD_MASK) == QUICK_MENU_CHORD_MASK
-        if (held && !chordLatched) {
-            chordLatched = true
+        if (held && !chordLatched[slot]) {
+            chordLatched[slot] = true
             onQuickMenuChord()
         } else if (!held) {
-            chordLatched = false
+            chordLatched[slot] = false
         }
     }
 
@@ -137,16 +155,17 @@ class GamepadInputMapper(
             val (devId, slot) = it.next()
             if (InputDevice.getDevice(devId) == null) {
                 states.set(slot, GamepadState(slot, 0, 0, 0, 0, 0, 0, 0))
+                chordLatched[slot] = false
                 it.remove()
             }
         }
     }
 
-    private fun slotForDevice(deviceId: Int): Int {
+    private fun slotForDevice(deviceId: Int): Int? {
         slotByDeviceId[deviceId]?.let { return it }
         pruneDisconnectedLocked()
         val used = slotByDeviceId.values.toSet()
-        val freeSlot = (0..3).firstOrNull { it !in used } ?: 3
+        val freeSlot = (0..3).firstOrNull { it !in used } ?: return null
         slotByDeviceId[deviceId] = freeSlot
         return freeSlot
     }
@@ -165,6 +184,13 @@ class GamepadInputMapper(
 
         fun hasAxis(device: InputDevice?, axis: Int): Boolean =
             device?.getMotionRange(axis) != null
+
+        fun normalizeTriggerAxis(raw: Float, deadzone: Float = 0.05f): Int {
+            val clamped = raw.coerceIn(0f, 1f)
+            if (clamped < deadzone) return 0
+            val scaled = ((clamped - deadzone) / (1f - deadzone)).coerceIn(0f, 1f)
+            return (scaled * 255f).roundToInt().coerceIn(0, 255)
+        }
 
         fun normalizeStickAxis(raw: Float, deadzone: Float): Short {
             val clamped = raw.coerceIn(-1f, 1f)

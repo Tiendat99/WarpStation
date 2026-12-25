@@ -70,7 +70,7 @@ fn main() {
                 parent_pid,
                 &paths.active_focus_snapshot_json,
                 &paths.active_shims_json,
-                None,
+                Some(&warp_stream::display::teardown_vdd_by_kind_name),
             );
             std::process::exit(code);
         }
@@ -108,7 +108,7 @@ fn main() {
             if let Err(err) = rollback_focus_and_shims(
                 &paths.active_focus_snapshot_json,
                 &paths.active_shims_json,
-                None,
+                Some(&warp_stream::display::teardown_vdd_by_kind_name),
             ) {
                 logger::log_warn(&format!(
                     "Startup orphaned Focus/shim rollback warning: {err}"

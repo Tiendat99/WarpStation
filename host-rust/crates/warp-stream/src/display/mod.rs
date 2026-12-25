@@ -15,7 +15,8 @@ use warp_proto::control::{
 };
 use warp_win::watchdog::{
     FocusSnapshot, apply_display_config_bytes, capture_display_config_bytes,
-    get_default_audio_endpoint_id, load_focus_snapshot, save_focus_snapshot,
+    get_default_audio_endpoint_id, get_display_dpi_scale_rel, load_focus_snapshot,
+    save_focus_snapshot, set_display_dpi_scale_rel,
 };
 use windows::Win32::Devices::DeviceAndDriverInstallation::{
     DIGCF_PRESENT, SETUP_DI_REGISTRY_PROPERTY, SP_DEVINFO_DATA, SPDRP_DEVICEDESC, SPDRP_HARDWAREID,
@@ -29,6 +30,7 @@ use windows::Win32::Devices::Display::{
     QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
     SetDisplayConfig,
 };
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Graphics::Gdi::{
     CDS_TEST, ChangeDisplaySettingsExW, DEVMODEW, DISP_CHANGE_SUCCESSFUL, DISPLAY_DEVICEW,
     DM_DISPLAYFREQUENCY, DM_PELSHEIGHT, DM_PELSWIDTH, ENUM_CURRENT_SETTINGS, EnumDisplayDevicesW,
@@ -180,6 +182,18 @@ pub enum VddBackendKind {
     SudoVda,
     ParsecVdd,
     SoftFocusFallback,
+}
+
+/// Detaches a virtual display adapter matching a serialized [`VddBackendKind`] debug name
+/// (used by `--guardian` and startup crash rollback).
+pub fn teardown_vdd_by_kind_name(kind_name: &str) {
+    let kind = match kind_name {
+        "MttVdd" => VddBackendKind::MttVdd,
+        "SudoVda" => VddBackendKind::SudoVda,
+        "ParsecVdd" => VddBackendKind::ParsecVdd,
+        _ => return,
+    };
+    let _ = vdd_hot_control_detach(&kind);
 }
 
 /// Discovered Windows display adapter / virtual display driver record.
@@ -342,22 +356,34 @@ pub struct FocusDisplaySession {
     driver: DetectedDisplayDriver,
     negotiated: NegotiatedDisplayMode,
     audio_isolation: Option<AudioIsolationGuard>,
+    saved_dpi: Option<(LUID, u32, i32)>,
     display_mutated: bool,
     attach_attempted: bool,
     torn_down: bool,
 }
 
 impl FocusDisplaySession {
-    /// Executes the 7-step atomic FOCUS activation sequence.
-    ///
-    /// When `focus.enabled == false` or `driver.kind == SoftFocusFallback`, no destructive monitor
-    /// blanking occurs (and if `disable_physical_monitors == true` without a VDD, physical monitors
-    /// remain active to uphold the `>= 1` active display path safety invariant).
+    /// Executes the 7-step atomic FOCUS activation sequence using default `150%` virtual display DPI.
     pub fn activate(
         snapshot_path: impl AsRef<Path>,
         client: &ClientDisplayProfile,
         focus: &FocusModeConfig,
         host_hdr_supported: bool,
+    ) -> Result<Self, StreamError> {
+        Self::activate_with_dpi(snapshot_path, client, focus, host_hdr_supported, 150)
+    }
+
+    /// Executes the 7-step atomic FOCUS activation sequence, optionally scaling a dedicated
+    /// `IddCx` virtual display to `dpi_scale_percent` (`100 / 125 / 150 / 175 / 200`, default `150`).
+    ///
+    /// When `focus.enabled == false` or `driver.kind == SoftFocusFallback`, no destructive monitor
+    /// blanking or DPI mutation occurs.
+    pub fn activate_with_dpi(
+        snapshot_path: impl AsRef<Path>,
+        client: &ClientDisplayProfile,
+        focus: &FocusModeConfig,
+        host_hdr_supported: bool,
+        dpi_scale_percent: u32,
     ) -> Result<Self, StreamError> {
         let snapshot_path = snapshot_path.as_ref().to_path_buf();
         let negotiated = DisplayNegotiator::negotiate(client, focus, host_hdr_supported);
@@ -380,11 +406,15 @@ impl FocusDisplaySession {
             previous_power_scheme_guid: None,
             wlan_disabled_guids: Vec::new(),
             vdd_backend_kind: format!("{:?}", driver.kind),
+            previous_dpi_scale_rel: None,
+            previous_dpi_adapter_luid: None,
+            previous_dpi_source_id: None,
         };
         save_focus_snapshot(&snapshot_path, &snapshot)?;
 
         let mut display_mutated = false;
         let mut attach_attempted = false;
+        let mut saved_dpi: Option<(LUID, u32, i32)> = None;
 
         // Steps 2-5: Hot-attach VDD if needed & apply negotiated virtual mode when FOCUS is enabled.
         if focus.enabled && driver.kind != VddBackendKind::SoftFocusFallback {
@@ -441,6 +471,27 @@ impl FocusDisplaySession {
                 }
                 display_mutated = true;
             }
+            // Auto-scale DPI ONLY on dedicated IddCx virtual display (never on physical fallback monitors).
+            if let Some(virtual_gdi) = driver.gdi_device_name.as_deref()
+                && let Some((adapter_luid, source_id)) = find_active_path_source(virtual_gdi)
+                && let Some((min_rel, cur_rel, max_rel)) =
+                    get_display_dpi_scale_rel(adapter_luid, source_id)
+            {
+                let target_rel = compute_target_dpi_rel(dpi_scale_percent, min_rel, max_rel);
+                if target_rel != cur_rel {
+                    if let Ok(Some(mut snap)) = load_focus_snapshot(&snapshot_path) {
+                        snap.previous_dpi_scale_rel = Some(cur_rel);
+                        snap.previous_dpi_adapter_luid =
+                            Some((adapter_luid.LowPart, adapter_luid.HighPart));
+                        snap.previous_dpi_source_id = Some(source_id);
+                        let _ = save_focus_snapshot(&snapshot_path, &snap);
+                    }
+                    if set_display_dpi_scale_rel(adapter_luid, source_id, target_rel).is_ok() {
+                        saved_dpi = Some((adapter_luid, source_id, cur_rel));
+                        display_mutated = true;
+                    }
+                }
+            }
         }
 
         // Step 6: Activate audio-first isolation if requested.
@@ -455,6 +506,7 @@ impl FocusDisplaySession {
             driver,
             negotiated,
             audio_isolation,
+            saved_dpi,
             display_mutated,
             attach_attempted,
             torn_down: false,
@@ -466,6 +518,23 @@ impl FocusDisplaySession {
     #[must_use]
     pub const fn is_virtual_display_active(&self) -> bool {
         self.display_mutated && !matches!(self.driver.kind, VddBackendKind::SoftFocusFallback)
+    }
+
+    /// Persists mutated power scheme & WLAN scan GUIDs into the write-ahead snapshot so
+    /// `--guardian` can fully restore OS settings after a crash or forced kill.
+    pub fn record_perf_tuner_snapshot(
+        &self,
+        previous_power_scheme_guid: Option<String>,
+        wlan_disabled_guids: Vec<String>,
+    ) {
+        if previous_power_scheme_guid.is_none() && wlan_disabled_guids.is_empty() {
+            return;
+        }
+        if let Ok(Some(mut snapshot)) = load_focus_snapshot(&self.snapshot_path) {
+            snapshot.previous_power_scheme_guid = previous_power_scheme_guid;
+            snapshot.wlan_disabled_guids = wlan_disabled_guids;
+            let _ = save_focus_snapshot(&self.snapshot_path, &snapshot);
+        }
     }
 
     /// Returns the detected VDD backend used by this session.
@@ -489,6 +558,10 @@ impl FocusDisplaySession {
 
         if let Some(iso) = &mut self.audio_isolation {
             iso.restore();
+        }
+
+        if let Some((adapter_luid, source_id, prev_rel)) = self.saved_dpi.take() {
+            let _ = set_display_dpi_scale_rel(adapter_luid, source_id, prev_rel);
         }
 
         if let Some(snapshot) = load_focus_snapshot(&self.snapshot_path)? {
@@ -651,6 +724,54 @@ fn get_path_gdi_source_name(path: &DISPLAYCONFIG_PATH_INFO) -> Option<String> {
     Some(utf16_slice_to_string(&source_name.viewGdiDeviceName))
 }
 
+/// Standard Windows discrete DPI scaling percentage ladder used by `DISPLAYCONFIG_SOURCE_DPI_SCALE_*`.
+const WINDOWS_DPI_LADDER: &[u32] = &[100, 125, 150, 175, 200, 225, 250, 300, 350, 400, 450, 500];
+
+/// Maps a target DPI percentage (e.g. `150`) to Win32 relative DPI index clamped to `[min_rel, max_rel]`.
+#[must_use]
+pub fn compute_target_dpi_rel(target_percent: u32, min_rel: i32, max_rel: i32) -> i32 {
+    let clamped_pct = target_percent.clamp(100, 500);
+    let target_idx = WINDOWS_DPI_LADDER
+        .iter()
+        .enumerate()
+        .min_by_key(|(_, pct)| pct.abs_diff(clamped_pct))
+        .map_or(2i32, |(idx, _)| idx as i32);
+    // `min_rel` represents index 0 (100%) relative to the monitor's Windows-recommended index.
+    (target_idx + min_rel).clamp(min_rel, max_rel)
+}
+
+fn find_active_path_source(target_gdi_name: &str) -> Option<(LUID, u32)> {
+    unsafe {
+        let mut path_count = 0u32;
+        let mut mode_count = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count)
+            != windows::Win32::Foundation::ERROR_SUCCESS
+            || path_count == 0
+        {
+            return None;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut path_count,
+            paths.as_mut_ptr(),
+            &mut mode_count,
+            modes.as_mut_ptr(),
+            None,
+        ) != windows::Win32::Foundation::ERROR_SUCCESS
+        {
+            return None;
+        }
+        paths.truncate(path_count as usize);
+        paths.into_iter().find_map(|p| {
+            get_path_gdi_source_name(&p)
+                .filter(|name| name.eq_ignore_ascii_case(target_gdi_name))
+                .map(|_| (p.sourceInfo.adapterId, p.sourceInfo.id))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use warp_proto::control::{HdrCapabilities, SafeInsets};
@@ -766,5 +887,18 @@ mod tests {
         assert!(temp_snap.exists());
         session.teardown().expect("clean focus teardown");
         assert!(!temp_snap.exists());
+    }
+
+    #[test]
+    fn computes_windows_dpi_rel_index_accurately_across_recommended_baselines() {
+        // Recommended 100% (min_rel = 0): 150% is +2
+        assert_eq!(compute_target_dpi_rel(150, 0, 4), 2);
+        // Recommended 125% (min_rel = -1): 150% is +1, 100% is -1
+        assert_eq!(compute_target_dpi_rel(150, -1, 3), 1);
+        assert_eq!(compute_target_dpi_rel(100, -1, 3), -1);
+        // Recommended 150% (min_rel = -2): 150% is 0
+        assert_eq!(compute_target_dpi_rel(150, -2, 2), 0);
+        // Clamped when driver reports tighter max_rel
+        assert_eq!(compute_target_dpi_rel(200, 0, 2), 2);
     }
 }

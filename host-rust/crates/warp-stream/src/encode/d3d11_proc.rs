@@ -3,21 +3,21 @@
 
 use windows::Win32::Graphics::Direct3D11::{
     D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, D3D11_TEXTURE2D_DESC,
-    D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_CONTENT_DESC,
-    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0,
-    D3D11_VIDEO_PROCESSOR_STREAM, D3D11_VIDEO_USAGE_PLAYBACK_NORMAL,
-    D3D11_VPIV_DIMENSION_TEXTURE2D, D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device,
-    ID3D11DeviceContext, ID3D11Texture2D, ID3D11VideoContext, ID3D11VideoContext1,
-    ID3D11VideoDevice, ID3D11VideoProcessor, ID3D11VideoProcessorEnumerator,
-    ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
+    D3D11_USAGE_DEFAULT, D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE, D3D11_VIDEO_PROCESSOR_COLOR_SPACE,
+    D3D11_VIDEO_PROCESSOR_CONTENT_DESC, D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC,
+    D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC_0, D3D11_VIDEO_PROCESSOR_STREAM,
+    D3D11_VIDEO_USAGE_PLAYBACK_NORMAL, D3D11_VPIV_DIMENSION_TEXTURE2D,
+    D3D11_VPOV_DIMENSION_TEXTURE2D, ID3D11Device, ID3D11DeviceContext, ID3D11Texture2D,
+    ID3D11VideoContext, ID3D11VideoContext1, ID3D11VideoDevice, ID3D11VideoProcessor,
+    ID3D11VideoProcessorEnumerator, ID3D11VideoProcessorInputView, ID3D11VideoProcessorOutputView,
 };
 use windows::Win32::Graphics::Dxgi::Common::{
-    DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020,
-    DXGI_COLOR_SPACE_TYPE, DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709,
-    DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020, DXGI_FORMAT, DXGI_FORMAT_NV12,
-    DXGI_FORMAT_P010, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL,
-    DXGI_SAMPLE_DESC,
+    DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
+    DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_TYPE,
+    DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+    DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_R10G10B10A2_UNORM,
+    DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
 use windows::core::Interface;
 
@@ -44,7 +44,8 @@ pub struct D3D11VideoConverter {
 }
 
 impl D3D11VideoConverter {
-    /// Creates a GPU-only `ID3D11VideoProcessor` converting `(in_w, in_h)` -> `(out_w, out_h)` (`NV12` or `P010`).
+    /// Creates a GPU-only `ID3D11VideoProcessor` converting `(in_w, in_h)` -> `(out_w, out_h)` (`NV12` or `P010`)
+    /// using a default `60 fps` content descriptor.
     pub fn new(
         device: ID3D11Device,
         context: &ID3D11DeviceContext,
@@ -54,20 +55,36 @@ impl D3D11VideoConverter {
         out_h: u32,
         output_p010: bool,
     ) -> Result<Self, StreamError> {
+        Self::new_with_fps(device, context, in_w, in_h, out_w, out_h, output_p010, 60)
+    }
+
+    /// Creates a GPU-only `ID3D11VideoProcessor` configured for the negotiated stream refresh rate.
+    #[allow(clippy::too_many_arguments)]
+    pub fn new_with_fps(
+        device: ID3D11Device,
+        context: &ID3D11DeviceContext,
+        in_w: u32,
+        in_h: u32,
+        out_w: u32,
+        out_h: u32,
+        output_p010: bool,
+        fps: u32,
+    ) -> Result<Self, StreamError> {
         let video_device: ID3D11VideoDevice = device.cast()?;
         let video_context: ID3D11VideoContext = context.cast()?;
         let video_context1 = video_context.cast::<ID3D11VideoContext1>().ok();
+        let safe_fps = fps.clamp(1, 240);
 
         let content_desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
             InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
             InputFrameRate: DXGI_RATIONAL {
-                Numerator: 60,
+                Numerator: safe_fps,
                 Denominator: 1,
             },
             InputWidth: in_w,
             InputHeight: in_h,
             OutputFrameRate: DXGI_RATIONAL {
-                Numerator: 60,
+                Numerator: safe_fps,
                 Denominator: 1,
             },
             OutputWidth: out_w,
@@ -133,11 +150,7 @@ impl D3D11VideoConverter {
             pool_views.push(view);
         }
 
-        let output_color_space = if output_p010 {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
-        } else {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
-        };
+        let output_color_space = output_color_space_for(output_p010, output_p010);
 
         Ok(Self {
             video_device,
@@ -157,13 +170,10 @@ impl D3D11VideoConverter {
         })
     }
 
-    /// Configures whether P010 output uses SDR 10-bit (Rec.709 G2.2) or HDR10 (Rec.2020 PQ G2084).
+    /// Configures whether P010 output uses SDR BT.709 Full-range or HDR10 (Rec.2020 PQ Limited).
     pub fn set_output_hdr(&mut self, hdr10: bool) {
-        self.output_color_space = if self.output_format == DXGI_FORMAT_P010 && hdr10 {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
-        } else {
-            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
-        };
+        self.output_color_space =
+            output_color_space_for(self.output_format == DXGI_FORMAT_P010, hdr10);
     }
 
     #[must_use]
@@ -188,14 +198,34 @@ impl D3D11VideoConverter {
 
         let in_cs = input_color_space(src_format);
         let out_cs = self.output_color_space;
-        if let Some(vc1) = &self.video_context1
-            && (self.last_in_color_space != Some(in_cs)
-                || self.last_out_color_space != Some(out_cs))
-        {
-            // SAFETY: Configures input/output color spaces only when changed.
-            unsafe {
-                vc1.VideoProcessorSetStreamColorSpace1(&self.processor, 0, in_cs);
-                vc1.VideoProcessorSetOutputColorSpace1(&self.processor, out_cs);
+        if self.last_in_color_space != Some(in_cs) || self.last_out_color_space != Some(out_cs) {
+            if let Some(vc1) = &self.video_context1 {
+                // SAFETY: Configures input/output color spaces via ID3D11VideoContext1 when changed.
+                unsafe {
+                    vc1.VideoProcessorSetStreamColorSpace1(&self.processor, 0, in_cs);
+                    vc1.VideoProcessorSetOutputColorSpace1(&self.processor, out_cs);
+                }
+            } else {
+                // Fallback for drivers lacking ID3D11VideoContext1: BT.709 Full-range bitfields.
+                let in_legacy = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
+                let nominal_range_bits = if out_cs == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 {
+                    2u32 << 4 // 0-255 full range
+                } else {
+                    1u32 << 4 // 16-235 studio range
+                };
+                let out_legacy = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                    _bitfield: (1u32 << 2) | nominal_range_bits, // YCbCr_Matrix = BT.709
+                };
+                // SAFETY: Applies legacy D3D11 color-space flags on valid video processor.
+                unsafe {
+                    self.video_context.VideoProcessorSetStreamColorSpace(
+                        &self.processor,
+                        0,
+                        &in_legacy,
+                    );
+                    self.video_context
+                        .VideoProcessorSetOutputColorSpace(&self.processor, &out_legacy);
+                }
             }
             self.last_in_color_space = Some(in_cs);
             self.last_out_color_space = Some(out_cs);
@@ -258,9 +288,61 @@ impl D3D11VideoConverter {
 }
 
 fn input_color_space(fmt: DXGI_FORMAT) -> DXGI_COLOR_SPACE_TYPE {
-    if fmt == DXGI_FORMAT_R10G10B10A2_UNORM || fmt == DXGI_FORMAT_R16G16B16A16_FLOAT {
+    if fmt == DXGI_FORMAT_R10G10B10A2_UNORM {
         DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+    } else if fmt == DXGI_FORMAT_R16G16B16A16_FLOAT {
+        // Windows HDR desktop composition uses linear scRGB (FP16, gamma 1.0, BT.709 primaries).
+        DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
     } else {
         DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+    }
+}
+
+/// Selects exact YCbCr output color space:
+/// - SDR (`Sdr8Bit` / `Sdr10Bit`): BT.709 **Full-range (0-255)** matching desktop RGB directly.
+/// - HDR10 (`P010` + `hdr10`): Rec.2020 PQ (G2084) Studio range per CTA-861/MediaCodec spec.
+fn output_color_space_for(output_p010: bool, hdr10: bool) -> DXGI_COLOR_SPACE_TYPE {
+    if output_p010 && hdr10 {
+        DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+    } else {
+        DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+
+    #[test]
+    fn maps_fp16_scrgb_hdr10_and_sdr_color_spaces_correctly() {
+        assert_eq!(
+            input_color_space(DXGI_FORMAT_R16G16B16A16_FLOAT),
+            DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709
+        );
+        assert_eq!(
+            input_color_space(DXGI_FORMAT_R10G10B10A2_UNORM),
+            DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020
+        );
+        assert_eq!(
+            input_color_space(DXGI_FORMAT_B8G8R8A8_UNORM),
+            DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709
+        );
+    }
+
+    #[test]
+    fn selects_bt709_full_range_for_sdr_and_bt2020_pq_studio_for_hdr10() {
+        assert_eq!(
+            output_color_space_for(false, false),
+            DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+        );
+        assert_eq!(
+            output_color_space_for(true, false),
+            DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+        );
+        assert_eq!(
+            output_color_space_for(true, true),
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
+        );
     }
 }

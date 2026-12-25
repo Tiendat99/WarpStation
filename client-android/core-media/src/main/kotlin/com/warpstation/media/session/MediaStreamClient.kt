@@ -31,8 +31,10 @@ data class LiveStreamStats(
     val fps: Int = 0,
     val rxBitrateKbps: Long = 0L,
     val avgDecodeTimeUs: Long = 0L,
+    val rttUs: Long = 0L,
     val fecRecoveredShards: Long = 0L,
     val unrecoveredFrames: Long = 0L,
+    val droppedStaleFrames: Long = 0L,
     val decoderName: String = "",
 )
 
@@ -163,6 +165,7 @@ class MediaStreamClient(
         var secBytes = 0L
         var secFec = 0L
         var secUnrecovered = 0L
+        var emaDecodeUs = 0L
         while (running.get()) {
             try {
                 Thread.sleep(200)
@@ -176,7 +179,11 @@ class MediaStreamClient(
             val unrec = unrecoveredWindow.getAndSet(0L)
             val bytes = rxBytesWindow.getAndSet(0L)
             val rxKbps = (bytes * 8L * 5L) / 1000L // 200ms window -> kbps
-            val decodeUs = videoDecoder.lastDecodeTimeUs.get()
+            val rawDecodeUs = videoDecoder.lastDecodeTimeUs.get()
+            if (rawDecodeUs > 0L) {
+                emaDecodeUs = if (emaDecodeUs == 0L) rawDecodeUs else ((emaDecodeUs * 3L) + rawDecodeUs) / 4L
+            }
+            val decodeUs = emaDecodeUs
             val qDepth = videoDecoder.currentQueueDepth()
             val rttUs = rttUsProvider().coerceAtLeast(0L)
 
@@ -206,8 +213,10 @@ class MediaStreamClient(
                     fps = fps,
                     rxBitrateKbps = avgSecKbps,
                     avgDecodeTimeUs = decodeUs,
+                    rttUs = rttUs,
                     fecRecoveredShards = secFec,
                     unrecoveredFrames = secUnrecovered,
+                    droppedStaleFrames = videoDecoder.droppedStaleFramesCount.get(),
                     decoderName = videoDecoder.activeCodecName,
                 )
                 secBytes = 0L

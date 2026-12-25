@@ -54,7 +54,15 @@ data class PairedHostRecord(
     val mediaPort: Int = ProtoConstants.DEFAULT_MEDIA_PORT,
     val macAddress: String = "",
     val certFingerprintHex: String,
-)
+    val addresses: List<String> = emptyList(),
+) {
+    /** Returns the primary IP followed by any saved LAN/VPN fallback addresses without duplicates. */
+    fun allAddresses(): List<String> =
+        (listOf(address) + addresses)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+}
 
 @Serializable
 data class ClientSettings(
@@ -177,14 +185,37 @@ class ClientPrefsStore(context: Context) {
     }
 
     fun upsertPairedHost(record: PairedHostRecord): List<PairedHostRecord> {
-        val next = loadPairedHosts().filterNot { it.hostUuid == record.hostUuid } + record
+        val current = loadPairedHosts()
+        val existingIdx = current.indexOfFirst { it.hostUuid == record.hostUuid }
+        val next = if (existingIdx >= 0) {
+            current.toMutableList().apply { this[existingIdx] = record }
+        } else {
+            current + record
+        }
         prefs.edit().putString(KEY_PAIRED_HOSTS, json.encodeToString(next)).apply()
         return next
     }
 
+    fun getLastActiveHostUuid(): String? =
+        prefs.getString(KEY_LAST_ACTIVE_HOST_UUID, null)?.takeIf { it.isNotBlank() }
+
+    fun setLastActiveHostUuid(hostUuid: String?) {
+        val editor = prefs.edit()
+        if (hostUuid.isNullOrBlank()) {
+            editor.remove(KEY_LAST_ACTIVE_HOST_UUID)
+        } else {
+            editor.putString(KEY_LAST_ACTIVE_HOST_UUID, hostUuid)
+        }
+        editor.apply()
+    }
+
     fun removePairedHost(hostUuid: String): List<PairedHostRecord> {
         val next = loadPairedHosts().filterNot { it.hostUuid == hostUuid }
-        prefs.edit().putString(KEY_PAIRED_HOSTS, json.encodeToString(next)).apply()
+        val editor = prefs.edit().putString(KEY_PAIRED_HOSTS, json.encodeToString(next))
+        if (getLastActiveHostUuid() == hostUuid) {
+            editor.remove(KEY_LAST_ACTIVE_HOST_UUID)
+        }
+        editor.apply()
         return next
     }
 
@@ -193,5 +224,6 @@ class ClientPrefsStore(context: Context) {
         private const val KEY_CLIENT_FP = "client_fp_hex"
         private const val KEY_SETTINGS = "client_settings"
         private const val KEY_PAIRED_HOSTS = "paired_hosts"
+        private const val KEY_LAST_ACTIVE_HOST_UUID = "last_active_host_uuid"
     }
 }

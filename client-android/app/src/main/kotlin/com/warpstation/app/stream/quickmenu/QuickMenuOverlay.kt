@@ -41,6 +41,7 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -90,6 +91,8 @@ fun VirtualGamepadOverlay(
     var pressedButtons by remember { mutableIntStateOf(0) }
     var stickX by remember { mutableFloatStateOf(0f) }
     var stickY by remember { mutableFloatStateOf(0f) }
+    var rStickX by remember { mutableFloatStateOf(0f) }
+    var rStickY by remember { mutableFloatStateOf(0f) }
     var leftTrig by remember { mutableIntStateOf(0) }
     var rightTrig by remember { mutableIntStateOf(0) }
 
@@ -108,8 +111,8 @@ fun VirtualGamepadOverlay(
                 rightTrigger = rightTrig,
                 thumbLx = (stickX * 32767f).roundToInt().coerceIn(-32768, 32767).toShort(),
                 thumbLy = (-stickY * 32767f).roundToInt().coerceIn(-32768, 32767).toShort(),
-                thumbRx = 0,
-                thumbRy = 0,
+                thumbRx = (rStickX * 32767f).roundToInt().coerceIn(-32768, 32767).toShort(),
+                thumbRy = (-rStickY * 32767f).roundToInt().coerceIn(-32768, 32767).toShort(),
             ),
         )
     }
@@ -130,7 +133,7 @@ fun VirtualGamepadOverlay(
         val stickRadiusPx = with(density) { stickRadiusDp.toPx() }
         val stickOuterSize = stickRadiusDp * 2f
 
-        // Left side: L2/L1, quick PC keys & virtual left analog thumbstick
+        // Left side: L2/L1, quick PC keys, D-Pad & virtual left analog thumbstick
         Column(
             modifier = Modifier.align(Alignment.BottomStart),
             verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -144,55 +147,56 @@ fun VirtualGamepadOverlay(
                     pressedButtons = toggleBit(pressedButtons, XInputButtons.LEFT_SHOULDER, down)
                     emit()
                 }
+                PadChipButton("L3", menuBtnSize) { down ->
+                    pressedButtons = toggleBit(pressedButtons, XInputButtons.LEFT_THUMB, down)
+                    emit()
+                }
                 OutlinedButton(onClick = { onShortcut(QuickShortcutAction.ESC) }) {
                     Text("Esc", fontSize = 11.sp)
                 }
             }
-            Box(
-                modifier = Modifier
-                    .size(stickOuterSize)
-                    .background(Color(0x55141923), CircleShape)
-                    .border(2.dp, WarpColors.Primary.copy(alpha = 0.6f), CircleShape)
-                    .pointerInput(stickRadiusPx) {
-                        detectDragGestures(
-                            onDragEnd = {
-                                stickX = 0f
-                                stickY = 0f
-                                emit()
-                            },
-                            onDragCancel = {
-                                stickX = 0f
-                                stickY = 0f
-                                emit()
-                            },
-                            onDrag = { _, drag ->
-                                val nx = stickX * stickRadiusPx + drag.x
-                                val ny = stickY * stickRadiusPx + drag.y
-                                val dist = hypot(nx, ny).coerceAtLeast(1f)
-                                val clamped = if (dist > stickRadiusPx) stickRadiusPx / dist else 1f
-                                stickX = (nx * clamped) / stickRadiusPx
-                                stickY = (ny * clamped) / stickRadiusPx
-                                emit()
-                            },
-                        )
-                    },
-                contentAlignment = Alignment.Center,
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Box(
-                    modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                (stickX * stickRadiusPx * 0.55f).roundToInt(),
-                                (stickY * stickRadiusPx * 0.55f).roundToInt(),
-                            )
-                        }
-                        .size((44f * effectiveScale).coerceIn(34f, 58f).dp)
-                        .background(WarpColors.Primary.copy(alpha = 0.7f), CircleShape),
+                VirtualThumbStick(
+                    outerSize = stickOuterSize,
+                    knobSize = (44f * effectiveScale).coerceIn(34f, 58f).dp,
+                    radiusPx = stickRadiusPx,
+                    x = stickX,
+                    y = stickY,
+                    onMove = { nx, ny ->
+                        stickX = nx
+                        stickY = ny
+                        emit()
+                    },
                 )
+                // Compact D-Pad cluster
+                val dpadBtn = (40f * effectiveScale).coerceIn(36f, 48f).dp
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PadChipButton("▲", dpadBtn) { down ->
+                        pressedButtons = toggleBit(pressedButtons, XInputButtons.DPAD_UP, down)
+                        emit()
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        PadChipButton("◀", dpadBtn) { down ->
+                            pressedButtons = toggleBit(pressedButtons, XInputButtons.DPAD_LEFT, down)
+                            emit()
+                        }
+                        PadChipButton("▶", dpadBtn) { down ->
+                            pressedButtons = toggleBit(pressedButtons, XInputButtons.DPAD_RIGHT, down)
+                            emit()
+                        }
+                    }
+                    PadChipButton("▼", dpadBtn) { down ->
+                        pressedButtons = toggleBit(pressedButtons, XInputButtons.DPAD_DOWN, down)
+                        emit()
+                    }
+                }
             }
         }
 
-        // Right side: R1/R2, F5 shortcut & A/B/X/Y diamond
+        // Right side: R1/R2, F5 shortcut, Right Stick & A/B/X/Y diamond
         Column(
             modifier = Modifier.align(Alignment.BottomEnd),
             horizontalAlignment = Alignment.End,
@@ -201,6 +205,10 @@ fun VirtualGamepadOverlay(
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
                 OutlinedButton(onClick = { onShortcut(QuickShortcutAction.F5) }) {
                     Text("F5", fontSize = 11.sp)
+                }
+                PadChipButton("R3", menuBtnSize) { down ->
+                    pressedButtons = toggleBit(pressedButtons, XInputButtons.RIGHT_THUMB, down)
+                    emit()
                 }
                 PadChipButton("R1", btnSize) { down ->
                     pressedButtons = toggleBit(pressedButtons, XInputButtons.RIGHT_SHOULDER, down)
@@ -211,24 +219,43 @@ fun VirtualGamepadOverlay(
                     emit()
                 }
             }
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                PadChipButton("Y", btnSize) { down ->
-                    pressedButtons = toggleBit(pressedButtons, XInputButtons.Y, down)
-                    emit()
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy((28f * effectiveScale).dp)) {
-                    PadChipButton("X", btnSize) { down ->
-                        pressedButtons = toggleBit(pressedButtons, XInputButtons.X, down)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                val rStickRadiusDp = (48f * effectiveScale).coerceIn(38f, 64f).dp
+                val rStickRadiusPx = with(density) { rStickRadiusDp.toPx() }
+                VirtualThumbStick(
+                    outerSize = rStickRadiusDp * 2f,
+                    knobSize = (36f * effectiveScale).coerceIn(28f, 48f).dp,
+                    radiusPx = rStickRadiusPx,
+                    x = rStickX,
+                    y = rStickY,
+                    onMove = { nx, ny ->
+                        rStickX = nx
+                        rStickY = ny
+                        emit()
+                    },
+                )
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    PadChipButton("Y", btnSize) { down ->
+                        pressedButtons = toggleBit(pressedButtons, XInputButtons.Y, down)
                         emit()
                     }
-                    PadChipButton("B", btnSize) { down ->
-                        pressedButtons = toggleBit(pressedButtons, XInputButtons.B, down)
+                    Row(horizontalArrangement = Arrangement.spacedBy((24f * effectiveScale).dp)) {
+                        PadChipButton("X", btnSize) { down ->
+                            pressedButtons = toggleBit(pressedButtons, XInputButtons.X, down)
+                            emit()
+                        }
+                        PadChipButton("B", btnSize) { down ->
+                            pressedButtons = toggleBit(pressedButtons, XInputButtons.B, down)
+                            emit()
+                        }
+                    }
+                    PadChipButton("A", btnSize) { down ->
+                        pressedButtons = toggleBit(pressedButtons, XInputButtons.A, down)
                         emit()
                     }
-                }
-                PadChipButton("A", btnSize) { down ->
-                    pressedButtons = toggleBit(pressedButtons, XInputButtons.A, down)
-                    emit()
                 }
             }
         }
@@ -247,6 +274,51 @@ fun VirtualGamepadOverlay(
                 emit()
             }
         }
+    }
+}
+
+@Composable
+private fun VirtualThumbStick(
+    outerSize: androidx.compose.ui.unit.Dp,
+    knobSize: androidx.compose.ui.unit.Dp,
+    radiusPx: Float,
+    x: Float,
+    y: Float,
+    onMove: (Float, Float) -> Unit,
+) {
+    val curX by rememberUpdatedState(x)
+    val curY by rememberUpdatedState(y)
+    Box(
+        modifier = Modifier
+            .size(outerSize)
+            .background(Color(0x55141923), CircleShape)
+            .border(2.dp, WarpColors.Primary.copy(alpha = 0.6f), CircleShape)
+            .pointerInput(radiusPx) {
+                detectDragGestures(
+                    onDragEnd = { onMove(0f, 0f) },
+                    onDragCancel = { onMove(0f, 0f) },
+                    onDrag = { _, drag ->
+                        val nx = curX * radiusPx + drag.x
+                        val ny = curY * radiusPx + drag.y
+                        val dist = hypot(nx, ny).coerceAtLeast(1f)
+                        val clamped = if (dist > radiusPx) radiusPx / dist else 1f
+                        onMove((nx * clamped) / radiusPx, (ny * clamped) / radiusPx)
+                    },
+                )
+            },
+        contentAlignment = Alignment.Center,
+    ) {
+        Box(
+            modifier = Modifier
+                .offset {
+                    IntOffset(
+                        (x * radiusPx * 0.55f).roundToInt(),
+                        (y * radiusPx * 0.55f).roundToInt(),
+                    )
+                }
+                .size(knobSize)
+                .background(WarpColors.Primary.copy(alpha = 0.7f), CircleShape),
+        )
     }
 }
 

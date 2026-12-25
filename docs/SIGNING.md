@@ -69,7 +69,7 @@ base64 -w 0 warpstation-release.jks
 | `ANDROID_KEY_ALIAS` | Key alias (e.g., `warpstation`) |
 | `ANDROID_KEY_PASSWORD` | Key password |
 
-*(Note: If `ANDROID_KEYSTORE_BASE64` is not set yet, `.github/workflows/release.yml` automatically falls back to signing the APK with a fresh CI v2/v3 certificate so users can still install `WarpStation-android.apk` directly, though upgrading between CI-signed releases requires matching keys or reinstalling.)*
+*(Status: Persistent `ANDROID_KEYSTORE_*` secrets are configured on `Tiendat99/WarpStation` starting with `v1.1.0`, enabling seamless in-place Android upgrades across all future releases. Users upgrading from `v1.0.1` or earlier CI-key builds need a one-time reinstall before switching to the persistent release certificate. If omitted in forks, `.github/workflows/release.yml` automatically falls back to an ephemeral CI v2/v3 certificate so APKs remain directly installable.)*
 
 ### Windows Authenticode Code Signing (Optional)
 

@@ -70,4 +70,35 @@ class ClientSettingsTest {
         assertEquals(VideoCodec.H264, battery.codec)
         assertEquals(FramePacingMode.BALANCED, battery.pacingMode)
     }
+
+    @Test
+    fun pairedHostRecordMergesAndDeduplicatesFallbackAddresses() {
+        val record = com.warpstation.app.data.PairedHostRecord(
+            hostUuid = "host-123",
+            hostName = "GamingPC",
+            address = "192.168.1.10",
+            certFingerprintHex = "ab".repeat(32),
+            addresses = listOf("192.168.1.10", "100.64.0.5", " ", "10.0.0.2"),
+        )
+        assertEquals(listOf("192.168.1.10", "100.64.0.5", "10.0.0.2"), record.allAddresses())
+
+        // Backward compatibility: older JSON without `addresses` still parses cleanly
+        val legacyJson = """{"hostUuid":"h1","hostName":"PC","address":"192.168.1.5","certFingerprintHex":"cd"}"""
+        val lenientJson = Json { ignoreUnknownKeys = true }
+        val decoded = lenientJson.decodeFromString<com.warpstation.app.data.PairedHostRecord>(legacyJson)
+        assertEquals(listOf("192.168.1.5"), decoded.allAddresses())
+    }
+
+    @Test
+    fun displayModeSelectionPrefersTargetHighRefreshOverHigherRes60Hz() {
+        val modes = listOf(
+            com.warpstation.app.display.DisplayModeCandidate(1, 3200, 1440, 60f),
+            com.warpstation.app.display.DisplayModeCandidate(2, 2400, 1080, 120f),
+            com.warpstation.app.display.DisplayModeCandidate(3, 3200, 1440, 120f),
+        )
+        assertEquals(3, com.warpstation.app.display.DisplayProfileProbe.selectBestRefreshMode(modes, 120)?.modeId)
+        val noWqhd120 = modes.take(2)
+        assertEquals(2, com.warpstation.app.display.DisplayProfileProbe.selectBestRefreshMode(noWqhd120, 120)?.modeId)
+        assertEquals(1, com.warpstation.app.display.DisplayProfileProbe.selectBestRefreshMode(noWqhd120, 60)?.modeId)
+    }
 }

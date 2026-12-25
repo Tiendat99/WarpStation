@@ -76,6 +76,7 @@ fun TouchModeChipRow(
     ) {
         listOf(
             TouchInputMode.TRACKPAD to warpString(R.string.touch_trackpad),
+            TouchInputMode.DIRECT_TOUCH to warpString(R.string.touch_direct),
             TouchInputMode.VIRTUAL_PAD to warpString(R.string.touch_virtual_pad),
             TouchInputMode.OFF to warpString(R.string.touch_off),
         ).forEach { (mode, label) ->

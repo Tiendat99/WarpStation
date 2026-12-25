@@ -77,6 +77,7 @@ jobs:
             "Extract the entire WarpStation folder anywhere and launch warp-station.exe.",
             "No terminal window is opened in GUI or tray mode.",
             "Open Connect to show your QR code and scan it from WarpStation on Android (QR-Only, zero IP/PIN entry).",
+            "Update in 1 click via Settings -> Updates (or remotely from Android); .\data\ is preserved.",
             "Settings, certs, artwork cache, backups, and updates stay inside .\data\."
           ) -join "`r`n"
           [IO.File]::WriteAllText((Join-Path (Resolve-Path "dist/WarpStation") "README.txt"), $readmeLines, [System.Text.UTF8Encoding]::new($false))
@@ -140,7 +141,7 @@ jobs:
       - name: Build R8 Release APK & run unit tests
         working-directory: client-android
         env:
-          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '1.0.0' }}
+          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '1.1.0' }}
         run: |
           chmod +x gradlew
           VER_CLEAN="${WARP_VERSION_NAME#v}"
@@ -239,6 +240,11 @@ jobs:
           | **Windows 10/11 (x64)** | \`warp-station-windows-x64.zip\` | Standalone portable \`WarpStation/\` ZIP (native **GPUI** console, zero-terminal \`warp-station.exe\`, QR-Only pairing, \`README.txt\`, \`SHA256SUMS.txt\`, \`./data/config.toml\`, embedded XInput shims & icons) |
           | **Android 8.0+ (API 26–35)** | \`WarpStation-android.apk\` | R8-minified APK (100% QR-Only CameraX pairing, gamer-friendly Steam Big Screen Compose UI, TLS 1.3 + Hardware \`MediaCodec\` + Hardware Cursor + 15s Instant Resume) |
           | **Checksums** | \`SHA256SUMS.txt\` | Verifiable SHA-256 digests + GitHub Build Provenance Attestations |
+
+          ### Easy Update (PC & Android)
+          - **Windows PC:** Open **Settings → Updates** inside WarpStation and click **Check / Update** (SHA-256 verified atomic swap; preserves \`./data/\`), or trigger the update remotely from a paired Android phone.
+          - **Android:** Open **Settings → Updates** and tap **Check / Update** (SHA-256 + signing-certificate verified in-place install).
+            - *Upgrading from \`v1.0.1\` to \`v1.1.0+\`:* \`v1.1.0\` is the first release signed with the persistent release keystore. Uninstall \`v1.0.1\` once before installing \`v1.1.0\`; all future Android releases update seamlessly in place.
 
           ### Verification & Signatures
           \`\`\`text

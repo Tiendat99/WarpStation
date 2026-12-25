@@ -51,6 +51,7 @@ struct PairingChallengeState {
 #[derive(Debug, Clone)]
 pub struct ServerGameAssetMeta {
     pub long_app_id: u64,
+    pub launch_via_steam: bool,
     pub exe_path: PathBuf,
     pub launch_uri: Option<String>,
     pub launch_args: String,
@@ -76,6 +77,7 @@ struct ServerSharedState {
     game_assets: Mutex<BTreeMap<String, ServerGameAssetMeta>>,
     active_session: Mutex<Option<ActiveStreamSession>>,
     next_session_id: AtomicU32,
+    next_socket_id: AtomicU64,
     clipboard: Mutex<ClipboardSyncState>,
     clipboard_seq: AtomicU64,
     pending_update_restart: Mutex<Option<StagedHostUpdate>>,
@@ -131,6 +133,7 @@ impl WarpHostServer {
             game_assets: Mutex::new(BTreeMap::new()),
             active_session: Mutex::new(None),
             next_session_id: AtomicU32::new(1),
+            next_socket_id: AtomicU64::new(1),
             clipboard: Mutex::new(ClipboardSyncState::default()),
             clipboard_seq: AtomicU64::new(1),
             pending_update_restart: Mutex::new(None),
@@ -382,6 +385,7 @@ fn handle_tls_client(
 ) -> Result<(), String> {
     let _ = tcp.set_nonblocking(false);
     let _ = tcp.set_read_timeout(Some(Duration::from_millis(20)));
+    let socket_conn_id = shared.next_socket_id.fetch_add(1, Ordering::Relaxed);
     let conn = ServerConnection::new(Arc::clone(&shared.identity.server_config))
         .map_err(|e| format!("ServerConnection::new: {e}"))?;
     let mut stream = FramedJsonStream::new(StreamOwned::new(conn, tcp));
@@ -837,11 +841,25 @@ fn handle_tls_client(
             } => {
                 let session_id = shared.next_session_id.fetch_add(1, Ordering::Relaxed);
                 let client_uuid = display_profile.client_uuid.clone();
-                let (default_bitrate, media_port) = shared
+                let (
+                    default_bitrate,
+                    media_port,
+                    enable_power_plan_tweak,
+                    opt_in_vigem,
+                    focus_dpi_scale_percent,
+                ) = shared
                     .config
                     .lock()
-                    .map(|c| (c.default_bitrate_kbps, c.media_port))
-                    .unwrap_or((30_000, warp_proto::DEFAULT_MEDIA_PORT));
+                    .map(|c| {
+                        (
+                            c.default_bitrate_kbps,
+                            c.media_port,
+                            c.enable_power_plan_tweak,
+                            c.opt_in_vigem,
+                            c.focus_dpi_scale_percent,
+                        )
+                    })
+                    .unwrap_or((30_000, warp_proto::DEFAULT_MEDIA_PORT, false, false, 150));
                 let asset_meta = shared
                     .game_assets
                     .lock()
@@ -862,8 +880,9 @@ fn handle_tls_client(
                     codec,
                     hdr_mode,
                     controller_mode,
-                    enable_power_plan_tweak: false,
-                    opt_in_vigem: false,
+                    enable_power_plan_tweak,
+                    opt_in_vigem,
+                    focus_dpi_scale_percent,
                     udp_bind_port: media_port,
                 };
 
@@ -876,6 +895,7 @@ fn handle_tls_client(
                 match ActiveStreamSession::start(&shared.paths, params) {
                     Ok(session) => {
                         let started_id = session.info.session_id;
+                        session.set_owner_socket_id(socket_conn_id);
                         let ack = ControlMessage::StartSessionAck {
                             session_id: started_id,
                             udp_port: session.info.udp_port,
@@ -892,25 +912,24 @@ fn handle_tls_client(
                             *guard = Some(session);
                         }
                         owns_session_id = Some(started_id);
-                        if game_id == "steam_big_picture" {
-                            let _ = crate::server::session::NativeProcessTracker::launch_steam_big_picture();
-                        } else if let Some(meta) = asset_meta.as_ref() {
-                            if meta.long_app_id > 0 {
-                                let _ = crate::server::session::NativeProcessTracker::launch_steam_rungameid(
-                                    meta.long_app_id,
-                                );
-                            } else if let Some(uri) =
-                                meta.launch_uri.as_deref().filter(|s| !s.is_empty())
-                            {
+                        match resolve_launch_action(&game_id, asset_meta.as_ref()) {
+                            ResolvedLaunchAction::SteamBigPicture => {
+                                let _ = crate::server::session::NativeProcessTracker::launch_steam_big_picture();
+                            }
+                            ResolvedLaunchAction::SteamRunGameId(app_id) => {
+                                let _ = crate::server::session::NativeProcessTracker::launch_steam_rungameid(app_id);
+                            }
+                            ResolvedLaunchAction::Uri(uri) => {
                                 let _ =
-                                    crate::server::session::NativeProcessTracker::launch_uri(uri);
-                            } else if meta.exe_path.is_file() {
+                                    crate::server::session::NativeProcessTracker::launch_uri(&uri);
+                            }
+                            ResolvedLaunchAction::DirectExe { exe_path, args } => {
                                 let _ =
                                     crate::server::session::NativeProcessTracker::launch_executable(
-                                        &meta.exe_path,
-                                        &meta.launch_args,
+                                        &exe_path, &args,
                                     );
                             }
+                            ResolvedLaunchAction::None => {}
                         }
                         stream.write_control(&ack)?;
                     }
@@ -959,6 +978,7 @@ fn handle_tls_client(
                     && sess.client_uuid == client_uuid
                     && sess.try_resume()
                 {
+                    sess.set_owner_socket_id(socket_conn_id);
                     owns_session_id = Some(sess.info.session_id);
                     stream.write_control(&ControlMessage::SessionResumeAvailable {
                         session_id: sess.info.session_id,
@@ -971,11 +991,13 @@ fn handle_tls_client(
         }
     }
 
-    // Only pause the live session if this exact socket owned it.
+    // Only pause the live session if this exact socket is still the active owner
+    // (prevents a delayed EOF on an old socket from pausing a newly resumed socket).
     if let Some(sid) = owns_session_id
         && let Ok(guard) = shared.active_session.lock()
         && let Some(sess) = guard.as_ref()
         && sess.info.session_id == sid
+        && sess.owner_socket_id() == socket_conn_id
     {
         sess.pause_for_grace();
     }
@@ -1061,6 +1083,44 @@ fn encode_base64_std(input: &[u8]) -> String {
         });
     }
     out
+}
+
+/// Deterministic launch dispatch resolved from `game_id` and `ServerGameAssetMeta`.
+/// Strictly prevents non-Steam `DirectExe` entries (even when carrying a non-zero shortcut `long_app_id`)
+/// from ever invoking `steam://rungameid/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ResolvedLaunchAction {
+    SteamBigPicture,
+    SteamRunGameId(u64),
+    Uri(String),
+    DirectExe { exe_path: PathBuf, args: String },
+    None,
+}
+
+#[must_use]
+pub fn resolve_launch_action(
+    game_id: &str,
+    meta: Option<&ServerGameAssetMeta>,
+) -> ResolvedLaunchAction {
+    if game_id == "steam_big_picture" {
+        return ResolvedLaunchAction::SteamBigPicture;
+    }
+    let Some(meta) = meta else {
+        return ResolvedLaunchAction::None;
+    };
+    if meta.launch_via_steam && meta.long_app_id > 0 {
+        return ResolvedLaunchAction::SteamRunGameId(meta.long_app_id);
+    }
+    if let Some(uri) = meta.launch_uri.as_deref().filter(|s| !s.is_empty()) {
+        return ResolvedLaunchAction::Uri(uri.to_string());
+    }
+    if meta.exe_path.is_file() {
+        return ResolvedLaunchAction::DirectExe {
+            exe_path: meta.exe_path.clone(),
+            args: meta.launch_args.clone(),
+        };
+    }
+    ResolvedLaunchAction::None
 }
 
 #[cfg(test)]
@@ -1229,6 +1289,7 @@ mod tests {
             "orbital_quest".to_string(),
             ServerGameAssetMeta {
                 long_app_id: 0,
+                launch_via_steam: false,
                 exe_path: PathBuf::from("OrbitalQuest.exe"),
                 launch_uri: None,
                 launch_args: String::new(),
@@ -1418,5 +1479,47 @@ mod tests {
         assert!(!bak_dest.exists());
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn non_steam_direct_exe_with_nonzero_long_app_id_never_launches_steam() {
+        let tmp_exe =
+            std::env::temp_dir().join(format!("warp_direct_test_{}.exe", std::process::id()));
+        std::fs::write(&tmp_exe, b"stub").unwrap();
+
+        let direct_meta = ServerGameAssetMeta {
+            long_app_id: 9_876_543_210_987,
+            launch_via_steam: false,
+            exe_path: tmp_exe.clone(),
+            launch_uri: None,
+            launch_args: "-windowed".to_string(),
+            art_set: None,
+        };
+        assert_eq!(
+            resolve_launch_action("manual_mygame", Some(&direct_meta)),
+            ResolvedLaunchAction::DirectExe {
+                exe_path: tmp_exe.clone(),
+                args: "-windowed".to_string(),
+            }
+        );
+
+        let steam_meta = ServerGameAssetMeta {
+            long_app_id: 1_145_350,
+            launch_via_steam: true,
+            exe_path: tmp_exe.clone(),
+            launch_uri: None,
+            launch_args: String::new(),
+            art_set: None,
+        };
+        assert_eq!(
+            resolve_launch_action("steam_1145350", Some(&steam_meta)),
+            ResolvedLaunchAction::SteamRunGameId(1_145_350)
+        );
+        assert_eq!(
+            resolve_launch_action("steam_big_picture", None),
+            ResolvedLaunchAction::SteamBigPicture
+        );
+
+        let _ = std::fs::remove_file(&tmp_exe);
     }
 }

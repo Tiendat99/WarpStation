@@ -26,10 +26,11 @@ Specification derived from [PLAN.md](PLAN.md), implemented in Rust (`host-rust/c
    - **Video Shards + Reed-Solomon FEC (`GF(2^8)`):**
      - 24-byte `VideoShardHeader`: `[frame_id (4B) | shard_index (2B) | data_shards (2B) | parity_shards (2B) | shard_payload_len (2B) | frame_byte_len (4B) | capture_timestamp_us (8B)]`.
      - `GF(2^8)` primitive polynomial `0x1D` (`0x11D`) + Vandermonde matrix matching `reed-solomon-erasure 6.0` (Rust) and `ReedSolomonGf256` (Kotlin) byte-for-byte.
+     - Colorimetry: SDR streams use **BT.709 Full-range (`0–255`)** end-to-end (`DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709`, MF `MFNominalRange_0_255`, Android `COLOR_RANGE_FULL`); HDR10 streams use **BT.2020 `ST.2084 PQ` Limited (`16–235`)**.
    - **Audio Redundancy (`Opus 10ms` + In-Band FEC + `N-1` Piggyback):**
      - 16-byte `AudioFramePacket` header: `[frame_seq (4B) | timestamp_ms (4B) | current_len (2B) | prev_len (2B) | inband_fec_enabled (1B) | channels (1B) | sample_rate_div100 (2B)]` followed by `current_opus` and `prev_opus`.
    - **Pointer, Input & Telemetry:**
-     - `PointerUpdate` (21B header + optional BGRA pixels), `InputPacket` (13B header + `Gamepad`/`MouseMove`/`MouseButton`/`MouseWheel`/`KeyboardKey`/`GyroAim`), and 24-byte `TelemetryFeedback` (200ms cadence).
+     - `PointerUpdate` (21B header + optional BGRA pixels), `InputPacket` (13B header + `Gamepad`/`MouseMove`/`MouseButton`/`MouseWheel`/`KeyboardKey`/`GyroAim`; absolute `MouseMove` coordinates `0..65535` map directly to the streamed primary/FOCUS display without `MOUSEEVENTF_VIRTUALDESK`), and 24-byte `TelemetryFeedback` (200ms cadence).
    - **Adaptive UDP Micro-Pacing & Windows qWave QoS:**
      - `AdaptivePacer`: `0ms` delay for `<= 6` packets; linear micro-pacing window `500us..=1500us` for larger frames; `PrioritizedMediaQueue` always dequeues Audio ahead of Pointer and Video.
      - `attach_qwave_flow` binds Windows `QOSCreateHandle` / `QOSAddSocketToFlow(QOSTrafficTypeAudioVideo)` after `bind()` with graceful degradation when `QWAVE` is stopped.

@@ -30,7 +30,33 @@ data class CodecCandidateInfo(
     val supportsLowLatencyFeature: Boolean,
 )
 
+/** Pure colorimetry values applied to `MediaFormat` so SDR & HDR10 match the PC encoder exactly. */
+data class VideoColorConfig(
+    val standard: Int,
+    val transfer: Int,
+    val range: Int,
+)
+
 object HardwareDecoderSelector {
+    /**
+     * - SDR (`hdr10 == false`): BT.709 **Full-range (0-255)** matching Windows D3D11/MF encoder output.
+     * - HDR10 (`hdr10 == true`): BT.2020 PQ (`ST2084`) Limited range per CTA-861/MediaCodec spec.
+     */
+    fun colorConfigFor(hdr10: Boolean): VideoColorConfig =
+        if (hdr10) {
+            VideoColorConfig(
+                standard = MediaFormat.COLOR_STANDARD_BT2020,
+                transfer = MediaFormat.COLOR_TRANSFER_ST2084,
+                range = MediaFormat.COLOR_RANGE_LIMITED,
+            )
+        } else {
+            VideoColorConfig(
+                standard = MediaFormat.COLOR_STANDARD_BT709,
+                transfer = MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
+                range = MediaFormat.COLOR_RANGE_FULL,
+            )
+        }
+
     fun mimeTypeFor(codec: VideoCodec): String =
         when (codec) {
             VideoCodec.H264 -> MediaFormat.MIMETYPE_VIDEO_AVC
@@ -90,10 +116,14 @@ object HardwareDecoderSelector {
     }
 
     /** Selects the best hardware decoder name + `FEATURE_LowLatency` support for `mimeType`. */
-    fun findBestHardwareDecoder(mimeType: String): CodecCandidateInfo? {
+    fun findBestHardwareDecoder(
+        mimeType: String,
+        excludedCodecNames: Set<String> = emptySet(),
+    ): CodecCandidateInfo? {
         val codecList = MediaCodecList(MediaCodecList.REGULAR_CODECS)
         val candidates = codecList.codecInfos.mapNotNull { info ->
             if (info.isEncoder) return@mapNotNull null
+            if (info.name in excludedCodecNames) return@mapNotNull null
             if (info.supportedTypes.none { it.equals(mimeType, ignoreCase = true) }) {
                 return@mapNotNull null
             }
@@ -103,10 +133,11 @@ object HardwareDecoderSelector {
             } else {
                 false
             }
+            val lowerName = info.name.lowercase()
             val isSwOnly = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 info.isSoftwareOnly
             } else {
-                info.name.lowercase().startsWith("omx.google.")
+                lowerName.startsWith("omx.google.") || lowerName.startsWith("c2.android.")
             }
             val isHwAccel = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 info.isHardwareAccelerated
@@ -137,11 +168,10 @@ object HardwareDecoderSelector {
         format.setInteger(MediaFormat.KEY_OPERATING_RATE, targetFps.coerceAtLeast(30))
         format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, width * height)
 
-        if (profile.hdr10) {
-            format.setInteger(MediaFormat.KEY_COLOR_STANDARD, MediaFormat.COLOR_STANDARD_BT2020)
-            format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, MediaFormat.COLOR_TRANSFER_ST2084)
-            format.setInteger(MediaFormat.KEY_COLOR_RANGE, MediaFormat.COLOR_RANGE_LIMITED)
-        }
+        val color = colorConfigFor(profile.hdr10)
+        format.setInteger(MediaFormat.KEY_COLOR_STANDARD, color.standard)
+        format.setInteger(MediaFormat.KEY_COLOR_TRANSFER, color.transfer)
+        format.setInteger(MediaFormat.KEY_COLOR_RANGE, color.range)
 
         if (profile.preferLowLatency) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&

@@ -1,5 +1,6 @@
 package com.warpstation.media
 
+import android.media.MediaFormat
 import com.warpstation.media.video.CodecCandidateInfo
 import com.warpstation.media.video.DecoderProfile
 import com.warpstation.media.video.HardwareDecoderSelector
@@ -34,5 +35,18 @@ class DecoderSelectionTest {
             ladder,
         )
         assertTrue(HardwareDecoderSelector.mimeTypeFor(VideoCodec.Av1) == "video/av01")
+    }
+
+    @Test
+    fun selectsBt709FullRangeForSdrAndBt2020PqLimitedForHdr10() {
+        val sdr = HardwareDecoderSelector.colorConfigFor(hdr10 = false)
+        assertEquals(MediaFormat.COLOR_STANDARD_BT709, sdr.standard)
+        assertEquals(MediaFormat.COLOR_TRANSFER_SDR_VIDEO, sdr.transfer)
+        assertEquals(MediaFormat.COLOR_RANGE_FULL, sdr.range)
+
+        val hdr = HardwareDecoderSelector.colorConfigFor(hdr10 = true)
+        assertEquals(MediaFormat.COLOR_STANDARD_BT2020, hdr.standard)
+        assertEquals(MediaFormat.COLOR_TRANSFER_ST2084, hdr.transfer)
+        assertEquals(MediaFormat.COLOR_RANGE_LIMITED, hdr.range)
     }
 }

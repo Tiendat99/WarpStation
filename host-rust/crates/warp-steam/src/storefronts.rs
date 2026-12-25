@@ -640,8 +640,10 @@ fn discover_registry_storefronts() -> Vec<StorefrontGame> {
         }
     }
 
-    // EA App / Origin
+    // EA App / Origin (both 64-bit EA Desktop and legacy WOW6432Node roots)
     for ea_root in [
+        r"SOFTWARE\Electronic Arts\EA Desktop",
+        r"SOFTWARE\Electronic Arts\EA Games",
         r"SOFTWARE\WOW6432Node\Electronic Arts\EA Games",
         r"SOFTWARE\WOW6432Node\Origin Games",
     ] {
@@ -828,7 +830,8 @@ pub fn deduplicate_storefront_games(mut games: Vec<StorefrontGame>) -> Vec<Store
             .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
     });
     let mut seen_paths = BTreeSet::new();
-    let mut seen_names = BTreeSet::new();
+    let mut seen_names: std::collections::BTreeMap<String, (GameSource, PathBuf)> =
+        std::collections::BTreeMap::new();
     let mut out = Vec::new();
     for g in games {
         let exe_is_file = g.exe_path.is_file();
@@ -840,19 +843,40 @@ pub fn deduplicate_storefront_games(mut games: Vec<StorefrontGame>) -> Vec<Store
         let name_key = g
             .name
             .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
+            .filter(|c| c.is_alphanumeric())
             .collect::<String>()
-            .to_ascii_lowercase();
-        if (!exe_key.is_empty() && seen_paths.contains(&exe_key))
-            || (!name_key.is_empty() && seen_names.contains(&name_key))
-        {
+            .to_lowercase();
+        if !exe_key.is_empty() && seen_paths.contains(&exe_key) {
             continue;
+        }
+        // Only collapse by normalized title when at least one entry lacks a concrete exe,
+        // is a lower-priority folder/shortcut scan, or shares the same install directory.
+        // This prevents distinct storefronts' editions/titles from colliding.
+        if !name_key.is_empty()
+            && let Some((prev_source, prev_dir)) = seen_names.get(&name_key)
+        {
+            let same_dir = !g.install_dir.as_os_str().is_empty()
+                && g.install_dir
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&prev_dir.to_string_lossy());
+            let low_priority_match = matches!(
+                g.source,
+                GameSource::StandaloneFolder | GameSource::ShortcutLnk
+            ) || matches!(
+                prev_source,
+                GameSource::StandaloneFolder | GameSource::ShortcutLnk
+            );
+            if exe_key.is_empty() || same_dir || low_priority_match {
+                continue;
+            }
         }
         if !exe_key.is_empty() {
             seen_paths.insert(exe_key);
         }
         if !name_key.is_empty() {
-            seen_names.insert(name_key);
+            seen_names
+                .entry(name_key)
+                .or_insert_with(|| (g.source, g.install_dir.clone()));
         }
         out.push(g);
     }
@@ -1074,6 +1098,57 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name, "Forza Horizon 5");
         assert_eq!(found[0].source, GameSource::XboxGamePass);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn dedup_preserves_distinct_storefront_exes_and_unicode_titles() {
+        let root = std::env::temp_dir().join(format!("warp_dedup_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let dir_a = root.join("GameA");
+        let dir_b = root.join("GameB");
+        std::fs::create_dir_all(&dir_a).unwrap();
+        std::fs::create_dir_all(&dir_b).unwrap();
+        let exe_a = dir_a.join("a.exe");
+        let exe_b = dir_b.join("b.exe");
+        std::fs::write(&exe_a, b"MZ").unwrap();
+        std::fs::write(&exe_b, b"MZ").unwrap();
+
+        let make = |id: &str, name: &str, src: GameSource, exe: &Path, dir: &Path| StorefrontGame {
+            game_id: id.into(),
+            name: name.into(),
+            source: src,
+            launch_spec: GameLaunchSpec::DirectExe {
+                exe_path: exe.to_path_buf(),
+                start_dir: dir.to_path_buf(),
+                args: String::new(),
+            },
+            local_art: LocalArtworkCandidates::default(),
+            exe_path: exe.to_path_buf(),
+            install_dir: dir.to_path_buf(),
+            pe: synthetic_pe(CompatibilityClass::ZeroDriverXInputReady),
+        };
+
+        // Two distinct storefront entries with same normalized name but different exes/dirs are preserved.
+        let kept = deduplicate_storefront_games(vec![
+            make("g1", "Đấu Trường", GameSource::Epic, &exe_a, &dir_a),
+            make("g2", "Đấu Trường", GameSource::Gog, &exe_b, &dir_b),
+        ]);
+        assert_eq!(kept.len(), 2);
+
+        // Standalone duplicate of a storefront entry still collapses cleanly.
+        let collapsed = deduplicate_storefront_games(vec![
+            make("g1", "Đấu Trường", GameSource::Epic, &exe_a, &dir_a),
+            make(
+                "g3",
+                "Đấu Trường",
+                GameSource::StandaloneFolder,
+                &exe_b,
+                &dir_b,
+            ),
+        ]);
+        assert_eq!(collapsed.len(), 1);
+        assert_eq!(collapsed[0].source, GameSource::Epic);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

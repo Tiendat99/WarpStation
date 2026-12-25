@@ -929,6 +929,7 @@ impl WarpHostState {
                 g.scanned.game_id.clone(),
                 ServerGameAssetMeta {
                     long_app_id,
+                    launch_via_steam: matches!(g.launch_spec, GameLaunchSpec::SteamAppId { .. }),
                     exe_path: g.scanned.exe_path.clone(),
                     launch_uri,
                     launch_args,
@@ -1904,6 +1905,10 @@ impl Render for WarpConsoleView {
                                 SettingsAction::AllowFirewall => s.spawn_allow_firewall(),
                                 SettingsAction::ProvisionOnlineVdd => {
                                     s.spawn_provision_online_vdd();
+                                }
+                                SettingsAction::SetFocusDpiScale(pct) => {
+                                    s.config.focus_dpi_scale_percent = pct.clamp(100, 200);
+                                    s.save_config();
                                 }
                                 SettingsAction::RefreshDoctor => {
                                     s.spawn_doctor_check(true);

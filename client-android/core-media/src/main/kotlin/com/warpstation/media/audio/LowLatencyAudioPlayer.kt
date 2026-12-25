@@ -1,11 +1,15 @@
 package com.warpstation.media.audio
 
+import android.content.Context
 import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioFormat
+import android.media.AudioManager
 import android.media.AudioTrack
 import android.media.MediaCodec
 import android.media.MediaFormat
 import android.os.Process
+import android.util.Log
 import com.warpstation.proto.udp.EmittedAudioFrame
 import java.io.Closeable
 import java.nio.ByteBuffer
@@ -17,15 +21,22 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Low-latency `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`, `USAGE_GAME`, 48 kHz stereo)
  * fed by Android's `"audio/opus"` `MediaCodec` decoder with RFC 7845 `OpusHead` CSD (`docs/PLAN.md §5.2`).
  */
-class LowLatencyAudioPlayer : Closeable {
+class LowLatencyAudioPlayer(context: Context? = null) : Closeable {
     private val running = AtomicBoolean(true)
     private val queue = ArrayBlockingQueue<EmittedAudioFrame>(12)
 
+    private val audioManager: AudioManager? =
+        context?.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    private var focusRequest: AudioFocusRequest? = null
     private val audioTrack: AudioTrack
     private var opusCodec: MediaCodec? = null
     private val worker: Thread
 
     init {
+        val attrs = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_GAME)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
         val minBuf = AudioTrack.getMinBufferSize(
             SAMPLE_RATE,
             AudioFormat.CHANNEL_OUT_STEREO,
@@ -33,12 +44,7 @@ class LowLatencyAudioPlayer : Closeable {
         ).coerceAtLeast(FRAME_BYTES_10MS * 4)
 
         audioTrack = AudioTrack.Builder()
-            .setAudioAttributes(
-                AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_GAME)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
-                    .build(),
-            )
+            .setAudioAttributes(attrs)
             .setAudioFormat(
                 AudioFormat.Builder()
                     .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
@@ -51,7 +57,10 @@ class LowLatencyAudioPlayer : Closeable {
             .setBufferSizeInBytes(minBuf)
             .build()
 
-        opusCodec = runCatching { createOpusMediaCodec() }.getOrNull()
+        requestAudioFocus(attrs)
+        opusCodec = runCatching { createOpusMediaCodec() }
+            .onFailure { Log.w("WarpAudioOut", "Opus MediaCodec unavailable: ${it.javaClass.simpleName}") }
+            .getOrNull()
         if (audioTrack.state == AudioTrack.STATE_INITIALIZED) {
             runCatching { audioTrack.play() }
         }
@@ -97,7 +106,10 @@ class LowLatencyAudioPlayer : Closeable {
             }
 
             while (running.get()) {
-                val outIdx = runCatching { codec.dequeueOutputBuffer(outInfo, 0L) }.getOrDefault(-1)
+                val outIdx = runCatching { codec.dequeueOutputBuffer(outInfo, 0L) }
+                    .onFailure { Log.w("WarpAudioOut", "Audio dequeue error: ${it.javaClass.simpleName}") }
+                    .getOrDefault(-1)
+                if (outIdx == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) continue
                 if (outIdx < 0) break
                 val outBuf = runCatching { codec.getOutputBuffer(outIdx) }.getOrNull()
                 if (outBuf != null && outInfo.size > 0 && audioTrack.state == AudioTrack.STATE_INITIALIZED) {
@@ -113,6 +125,19 @@ class LowLatencyAudioPlayer : Closeable {
         }
     }
 
+    @Suppress("DEPRECATION")
+    private fun requestAudioFocus(attrs: AudioAttributes) {
+        val mgr = audioManager ?: return
+        runCatching {
+            val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                .setAudioAttributes(attrs)
+                .setOnAudioFocusChangeListener { }
+                .build()
+            focusRequest = req
+            mgr.requestAudioFocus(req)
+        }
+    }
+
     override fun close() {
         if (!running.compareAndSet(true, false)) return
         runCatching { worker.interrupt() }
@@ -123,6 +148,10 @@ class LowLatencyAudioPlayer : Closeable {
             runCatching { audioTrack.stop() }
         }
         runCatching { audioTrack.release() }
+        focusRequest?.let { req ->
+            runCatching { audioManager?.abandonAudioFocusRequest(req) }
+        }
+        focusRequest = null
     }
 
     companion object {

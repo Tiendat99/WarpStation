@@ -171,6 +171,7 @@
     <string name="ctrl_gamepad">Controller</string>
     <string name="ctrl_kb_mouse">KB &amp; Mouse</string>
     <string name="touch_trackpad">Trackpad</string>
+    <string name="touch_direct">Direct Touch</string>
     <string name="touch_virtual_pad">On-Screen Pad</string>
     <string name="touch_off">Off</string>
     <string name="gyro_off">Tilt Off</string>
@@ -186,6 +187,9 @@
     <string name="stream_reconnecting_desc">Bringing you back into your game…</string>
     <string name="stream_back_in_game">Back in game</string>
     <string name="stream_connect_failed">Could not connect to PC</string>
+    <string name="stream_hud_stats">%1$d FPS • %2$s Mbps</string>
+    <string name="stream_hud_stats_rtt">%1$d FPS • %2$s Mbps • %3$d ms</string>
+    <string name="stream_hud_stats_full">%1$d FPS • %2$s Mbps • %3$d ms • dec %4$s ms</string>
     <string name="stream_lock_screen">Lock Screen</string>
     <string name="stream_menu_btn">Menu</string>
     <string name="stream_touch_control">Touch Control</string>

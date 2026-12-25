@@ -261,6 +261,9 @@ class MainActivity : ComponentActivity() {
                     }
 
                     inspectedGame?.let { game ->
+                        LaunchedEffect(game.gameId) {
+                            controller.ensureGameDetailArtwork(game)
+                        }
                         GameDetailSheet(
                             game = game,
                             heroBytes = uiState.heroBytesByGameId[game.gameId],

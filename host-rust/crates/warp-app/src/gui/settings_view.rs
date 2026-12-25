@@ -31,6 +31,7 @@ pub enum SettingsAction {
     OneClickRecommendedSetup,
     AllowFirewall,
     ProvisionOnlineVdd,
+    SetFocusDpiScale(u32),
     RefreshDoctor,
 }
 
@@ -359,6 +360,33 @@ pub fn render_settings_view(
                             a_doc(SettingsAction::RefreshDoctor, w, cx);
                         }),
                     ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(c_starlight())
+                            .child(strings.focus_dpi_label),
+                    )
+                    .children([100u32, 125, 150, 175, 200].into_iter().map(|pct| {
+                        let cb = on_action.clone();
+                        orbital_button(
+                            ("set_focus_dpi", pct as usize),
+                            format!("{pct}%"),
+                            config.focus_dpi_scale_percent == pct,
+                            c_phosphor_mint(),
+                            false,
+                        )
+                        .on_click(move |_, w, cx| {
+                            cb(SettingsAction::SetFocusDpiScale(pct), w, cx);
+                        })
+                    })),
             ),
         )
         // 4. Artwork & Steam Account

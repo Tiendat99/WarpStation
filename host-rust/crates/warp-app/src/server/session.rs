@@ -18,7 +18,8 @@ use warp_proto::control::{
 use warp_proto::input::{InputEventKind, InputPacket, TelemetryFeedback};
 use warp_proto::media::{
     AEAD_KEY_LEN, AudioRedundancyEncoder, PacketDirection, PacketType, ReplayWindow, UdpHeader,
-    compute_parity_shards, open_udp_packet, packet_flags, packetize_video_frame, seal_udp_packet,
+    compute_parity_shards, new_aead_cipher, open_with_cipher, packet_flags, packetize_video_frame,
+    seal_with_cipher,
 };
 use warp_proto::pacing::{AdaptivePacer, AdaptivePacerConfig};
 use warp_proto::qos::attach_qwave_flow;
@@ -32,10 +33,10 @@ use warp_stream::input::{
     EmbeddedShimImages, EmbeddedXInputShimBackend, GamepadBackend, GamepadRumble,
     GamepadToKbMouseMapper, OptionalViGemAdapter, SendInputInjector,
 };
-use warp_win::power::{MmcssThreadGuard, OsPerfTunerGuard};
+use warp_win::power::{HighResTimer, MmcssThreadGuard, OsPerfTunerGuard};
 #[cfg(test)]
 use warp_win::process::is_pid_alive;
-use warp_win::watchdog::{GuardianChildGuard, PanicHotkeyGuard, cleanup_shims};
+use warp_win::watchdog::{GuardianChildGuard, PanicHotkeyGuard, cleanup_shims, format_guid_braced};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::Shell::ShellExecuteW;
 
@@ -220,6 +221,7 @@ pub struct SessionStartParams {
     pub controller_mode: ControllerMode,
     pub enable_power_plan_tweak: bool,
     pub opt_in_vigem: bool,
+    pub focus_dpi_scale_percent: u32,
     pub udp_bind_port: u16,
 }
 
@@ -245,6 +247,8 @@ struct SessionRuntime {
     shared_packet_seq: AtomicU64,
     target_bitrate_kbps: std::sync::atomic::AtomicU32,
     last_encode_us: std::sync::atomic::AtomicU32,
+    measured_capture_fps_x100: std::sync::atomic::AtomicU32,
+    owner_socket_id: AtomicU64,
     uac_secure_desktop: AtomicBool,
     gamepad_backend: Mutex<Option<Box<dyn GamepadBackend>>>,
     rumble_queue: Mutex<Vec<GamepadRumble>>,
@@ -323,15 +327,32 @@ impl ActiveStreamSession {
         let panic_hotkey = PanicHotkeyGuard::start(Arc::clone(&panic_triggered));
         let perf_tuner = OsPerfTunerGuard::activate(params.enable_power_plan_tweak);
 
-        let focus_session = FocusDisplaySession::activate(
+        let focus_session = FocusDisplaySession::activate_with_dpi(
             &paths.active_focus_snapshot_json,
             &params.display_profile,
             &params.focus_mode,
             params.hdr_mode == HdrMode::Hdr10,
+            params.focus_dpi_scale_percent,
         )
         .map_err(|e| format!("FocusDisplaySession::activate: {e}"))?;
 
+        let prev_power_guid = perf_tuner
+            .previous_power_scheme()
+            .as_ref()
+            .map(format_guid_braced);
+        let wlan_guids: Vec<String> = perf_tuner
+            .wlan_disabled_interfaces()
+            .iter()
+            .map(format_guid_braced)
+            .collect();
+        focus_session.record_perf_tuner_snapshot(prev_power_guid, wlan_guids);
+
         let focus_actually_active = focus_session.is_virtual_display_active();
+        let virtual_gdi_name = if focus_actually_active {
+            focus_session.driver().gdi_device_name.clone()
+        } else {
+            None
+        };
         if !focus_actually_active && let Some((mon_w, mon_h)) = primary_monitor_dimensions() {
             // Physical monitor mirroring: lock negotiated stream size to the monitor's exact aspect ratio
             // so clients NEVER receive a horizontally stretched frame!
@@ -398,6 +419,8 @@ impl ActiveStreamSession {
                 params.initial_bitrate_kbps.max(6_000),
             ),
             last_encode_us: std::sync::atomic::AtomicU32::new(0),
+            measured_capture_fps_x100: std::sync::atomic::AtomicU32::new(0),
+            owner_socket_id: AtomicU64::new(0),
             uac_secure_desktop: AtomicBool::new(false),
             gamepad_backend: Mutex::new(Some(gamepad)),
             rumble_queue: Mutex::new(Vec::new()),
@@ -447,7 +470,7 @@ impl ActiveStreamSession {
             workers.push(
                 std::thread::Builder::new()
                     .name("warp-video-tx".into())
-                    .spawn(move || run_video_loop(tx_sock, neg_clone, codec, &rt))
+                    .spawn(move || run_video_loop(tx_sock, neg_clone, codec, virtual_gdi_name, &rt))
                     .map_err(|e| format!("spawn warp-video-tx: {e}"))?,
             );
         }
@@ -484,21 +507,39 @@ impl ActiveStreamSession {
             .unwrap_or_default()
     }
 
+    /// Records the TLS control socket ID currently owning this streaming session.
+    pub fn set_owner_socket_id(&self, socket_id: u64) {
+        self.runtime
+            .owner_socket_id
+            .store(socket_id, Ordering::Release);
+    }
+
+    /// Returns the TLS control socket ID currently owning this streaming session.
+    #[must_use]
+    pub fn owner_socket_id(&self) -> u64 {
+        self.runtime.owner_socket_id.load(Ordering::Acquire)
+    }
+
     /// Builds a live `ControlMessage::HostTelemetry` snapshot for Android HUD updates.
     #[must_use]
     pub fn host_telemetry_message(&self) -> warp_proto::control::ControlMessage {
+        let measured = self
+            .runtime
+            .measured_capture_fps_x100
+            .load(Ordering::Relaxed);
+        let fallback_hz = {
+            let hz = self.info.negotiated.refresh_hz;
+            let safe_hz = if hz.is_finite() && hz > 0.0 {
+                hz.round().min(1000.0) as u32
+            } else {
+                60
+            };
+            safe_hz.saturating_mul(100)
+        };
         warp_proto::control::ControlMessage::HostTelemetry {
             session_id: self.info.session_id,
             encode_time_us: self.runtime.last_encode_us.load(Ordering::Relaxed),
-            capture_fps_x100: {
-                let hz = self.info.negotiated.refresh_hz;
-                let safe_hz = if hz.is_finite() && hz > 0.0 {
-                    hz.round().min(1000.0) as u32
-                } else {
-                    60
-                };
-                safe_hz.saturating_mul(100)
-            },
+            capture_fps_x100: if measured > 0 { measured } else { fallback_hz },
             bitrate_kbps: self.runtime.target_bitrate_kbps.load(Ordering::Relaxed),
             uac_secure_desktop: self.runtime.uac_secure_desktop.load(Ordering::Relaxed),
             focus_active: self.info.focus_active,
@@ -580,6 +621,7 @@ impl Drop for ActiveStreamSession {
 
 fn run_input_telemetry_loop(rx_sock: UdpSocket, initial_kbps: u32, rt: &SessionRuntime) {
     let _mmcss = MmcssThreadGuard::enter("Games");
+    let cipher = new_aead_cipher(&rt.aead_key);
     let mut replay = ReplayWindow::default();
     let mut injector = SendInputInjector::default();
     let mut abr = AimdAbrController::new(initial_kbps, AbrConfig::default());
@@ -591,7 +633,7 @@ fn run_input_telemetry_loop(rx_sock: UdpSocket, initial_kbps: u32, rt: &SessionR
         match rx_sock.recv_from(&mut buf) {
             Ok((len, src_addr)) => {
                 let Ok((hdr, payload)) =
-                    open_udp_packet(&rt.aead_key, PacketDirection::ClientToHost, &buf[..len])
+                    open_with_cipher(&cipher, PacketDirection::ClientToHost, &buf[..len])
                 else {
                     continue;
                 };
@@ -689,6 +731,7 @@ fn run_audio_loop(tx_sock: UdpSocket, audio_first_isolation: bool, rt: &SessionR
         }
     };
     let mut red = AudioRedundancyEncoder::default();
+    let cipher = new_aead_cipher(&rt.aead_key);
     let start = Instant::now();
 
     while !rt.stop_flag.load(Ordering::Relaxed) && !rt.panic_triggered.load(Ordering::Relaxed) {
@@ -718,7 +761,7 @@ fn run_audio_loop(tx_sock: UdpSocket, audio_first_isolation: bool, rt: &SessionR
                 let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
                 let hdr = UdpHeader::new(PacketType::AudioFrame, flags, rt.session_id, seq);
                 if let Ok(dgram) =
-                    seal_udp_packet(&rt.aead_key, PacketDirection::HostToClient, &hdr, &payload)
+                    seal_with_cipher(&cipher, PacketDirection::HostToClient, &hdr, &payload)
                 {
                     let _ = tx_sock.send_to(&dgram, dst);
                 }
@@ -731,10 +774,13 @@ fn run_video_loop(
     tx_sock: UdpSocket,
     negotiated: NegotiatedDisplayMode,
     codec: VideoCodec,
+    virtual_gdi_name: Option<String>,
     rt: &SessionRuntime,
 ) {
     let _mmcss = MmcssThreadGuard::enter("Capture");
-    let mut dxgi_opt = match DxgiDesktopCapturer::open(None) {
+    let cipher = new_aead_cipher(&rt.aead_key);
+    let pacing_timer = HighResTimer::new().ok();
+    let mut dxgi_opt = match DxgiDesktopCapturer::open(virtual_gdi_name.as_deref()) {
         Ok(d) => Some(d),
         Err(err) => {
             crate::logger::log_warn(&format!(
@@ -781,7 +827,12 @@ fn run_video_loop(
     let (enc_w, enc_h) =
         fit_dimensions_preserving_aspect(src_w, src_h, negotiated.width, negotiated.height);
 
-    let mut converter = match D3D11VideoConverter::new(
+    let safe_fps = if negotiated.refresh_hz.is_finite() && negotiated.refresh_hz > 0.0 {
+        negotiated.refresh_hz.round().clamp(1.0, 240.0) as u32
+    } else {
+        60
+    };
+    let mut converter = match D3D11VideoConverter::new_with_fps(
         device.clone(),
         &context,
         src_w,
@@ -789,18 +840,16 @@ fn run_video_loop(
         enc_w,
         enc_h,
         negotiated.hdr_mode != HdrMode::Sdr8Bit,
+        safe_fps,
     ) {
-        Ok(c) => c,
+        Ok(mut c) => {
+            c.set_output_hdr(negotiated.hdr_mode == HdrMode::Hdr10);
+            c
+        }
         Err(err) => {
             crate::logger::log_error(&format!("D3D11 video converter init failed: {err}"));
             return;
         }
-    };
-
-    let safe_fps = if negotiated.refresh_hz.is_finite() && negotiated.refresh_hz > 0.0 {
-        negotiated.refresh_hz.round().clamp(1.0, 240.0) as u32
-    } else {
-        60
     };
     let mut enc = match MfEncodeThread::spawn(
         device.clone(),
@@ -823,6 +872,8 @@ fn run_video_loop(
     let pacer = AdaptivePacer::new(AdaptivePacerConfig::default());
     let mut frame_id = 1u32;
     let mut last_bitrate = rt.target_bitrate_kbps.load(Ordering::Relaxed);
+    let mut fps_window_start = Instant::now();
+    let mut fps_window_frames = 0u32;
 
     while !rt.stop_flag.load(Ordering::Relaxed) && !rt.panic_triggered.load(Ordering::Relaxed) {
         if rt.paused_flag.load(Ordering::Relaxed) {
@@ -839,7 +890,7 @@ fn run_video_loop(
         let status = if let Some(dx) = &mut dxgi_opt {
             match dx.acquire_next_frame(16) {
                 Ok(CaptureStatus::AccessLost) => {
-                    if let Ok(reopened) = DxgiDesktopCapturer::open(None) {
+                    if let Ok(reopened) = DxgiDesktopCapturer::open(virtual_gdi_name.as_deref()) {
                         *dx = reopened;
                         std::thread::sleep(Duration::from_millis(16));
                     } else if let Ok(wgc) = WgcCapturer::open_primary() {
@@ -852,8 +903,8 @@ fn run_video_loop(
                             negotiated.width,
                             negotiated.height,
                         );
-                        if let (Ok(new_conv), Ok(new_enc)) = (
-                            D3D11VideoConverter::new(
+                        if let (Ok(mut new_conv), Ok(new_enc)) = (
+                            D3D11VideoConverter::new_with_fps(
                                 device.clone(),
                                 &context,
                                 nw,
@@ -861,6 +912,7 @@ fn run_video_loop(
                                 ew,
                                 eh,
                                 negotiated.hdr_mode != HdrMode::Sdr8Bit,
+                                safe_fps,
                             ),
                             MfEncodeThread::spawn(
                                 device.clone(),
@@ -874,6 +926,7 @@ fn run_video_loop(
                                 },
                             ),
                         ) {
+                            new_conv.set_output_hdr(negotiated.hdr_mode == HdrMode::Hdr10);
                             converter = new_conv;
                             enc = new_enc;
                             wgc_opt = Some(wgc);
@@ -901,8 +954,8 @@ fn run_video_loop(
                             negotiated.width,
                             negotiated.height,
                         );
-                        if let (Ok(new_conv), Ok(new_enc)) = (
-                            D3D11VideoConverter::new(
+                        if let (Ok(mut new_conv), Ok(new_enc)) = (
+                            D3D11VideoConverter::new_with_fps(
                                 device.clone(),
                                 &context,
                                 nw,
@@ -910,6 +963,7 @@ fn run_video_loop(
                                 ew,
                                 eh,
                                 negotiated.hdr_mode != HdrMode::Sdr8Bit,
+                                safe_fps,
                             ),
                             MfEncodeThread::spawn(
                                 device.clone(),
@@ -923,6 +977,7 @@ fn run_video_loop(
                                 },
                             ),
                         ) {
+                            new_conv.set_output_hdr(negotiated.hdr_mode == HdrMode::Hdr10);
                             converter = new_conv;
                             enc = new_enc;
                             wgc_opt = Some(wgc);
@@ -968,12 +1023,9 @@ fn run_video_loop(
         {
             let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
             let hdr = UdpHeader::new(PacketType::PointerUpdate, 0, rt.session_id, seq);
-            if let Ok(dgram) = seal_udp_packet(
-                &rt.aead_key,
-                PacketDirection::HostToClient,
-                &hdr,
-                &ptr_payload,
-            ) {
+            if let Ok(dgram) =
+                seal_with_cipher(&cipher, PacketDirection::HostToClient, &hdr, &ptr_payload)
+            {
                 let _ = tx_sock.send_to(&dgram, dst);
             }
         }
@@ -990,6 +1042,16 @@ fn run_video_loop(
             pkt.encode_time_us.min(u32::MAX as u64) as u32,
             Ordering::Relaxed,
         );
+        fps_window_frames = fps_window_frames.saturating_add(1);
+        let fps_elapsed = fps_window_start.elapsed();
+        if fps_elapsed >= Duration::from_secs(1) {
+            let fps_x100 =
+                ((fps_window_frames as f64 * 100.0) / fps_elapsed.as_secs_f64()).round() as u32;
+            rt.measured_capture_fps_x100
+                .store(fps_x100, Ordering::Relaxed);
+            fps_window_frames = 0;
+            fps_window_start = Instant::now();
+        }
 
         let approx_data = pkt.data.len().div_ceil(DEFAULT_MAX_SHARD_BYTES);
         let max_parity = 255usize.saturating_sub(approx_data);
@@ -1026,8 +1088,17 @@ fn run_video_loop(
                 && !target_offset.is_zero()
             {
                 let deadline = frame_tx_start + target_offset;
-                while Instant::now() < deadline {
-                    std::hint::spin_loop();
+                let now = Instant::now();
+                if deadline > now {
+                    let remaining = deadline.duration_since(now);
+                    if let Some(timer) = &pacing_timer
+                        && remaining > Duration::from_micros(350)
+                    {
+                        timer.sleep(remaining - Duration::from_micros(200));
+                    }
+                    while Instant::now() < deadline {
+                        std::hint::spin_loop();
+                    }
                 }
             }
             let mut flags = 0u8;
@@ -1041,7 +1112,7 @@ fn run_video_loop(
             let hdr = UdpHeader::new(PacketType::VideoShard, flags, rt.session_id, seq);
             let payload = shard.to_plaintext_payload();
             if let Ok(dgram) =
-                seal_udp_packet(&rt.aead_key, PacketDirection::HostToClient, &hdr, &payload)
+                seal_with_cipher(&cipher, PacketDirection::HostToClient, &hdr, &payload)
             {
                 let _ = tx_sock.send_to(&dgram, dst);
             }

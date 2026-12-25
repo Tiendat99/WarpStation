@@ -1,21 +1,45 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
   <defs>
-    <linearGradient id="warpGrad" x1="48" y1="48" x2="208" y2="208" gradientUnits="userSpaceOnUse">
+    <linearGradient id="shieldGrad" x1="36" y1="22" x2="220" y2="234" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#38BDF8"/>
+      <stop offset="52%" stop-color="#22D3EE"/>
+      <stop offset="100%" stop-color="#34D399"/>
+    </linearGradient>
+    <linearGradient id="padFill" x1="60" y1="100" x2="196" y2="174" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#132033"/>
+      <stop offset="100%" stop-color="#0D2624"/>
+    </linearGradient>
+    <linearGradient id="energyGrad" x1="94" y1="54" x2="162" y2="112" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38BDF8"/>
       <stop offset="100%" stop-color="#34D399"/>
     </linearGradient>
-    <radialGradient id="coreGlow" cx="50%" cy="50%" r="50%">
-      <stop offset="0%" stop-color="#34D399" stop-opacity="0.22"/>
+    <radialGradient id="coreGlow" cx="50%" cy="48%" r="50%">
+      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
+      <stop offset="55%" stop-color="#34D399" stop-opacity="0.10"/>
       <stop offset="100%" stop-color="#07090F" stop-opacity="0"/>
     </radialGradient>
   </defs>
-  <!-- Pure Minimal Void Canvas -->
   <rect width="256" height="256" rx="56" fill="#07090F"/>
-  <circle cx="128" cy="128" r="108" fill="url(#coreGlow)"/>
-  <!-- Minimalist Open Orbital Ring -->
-  <path d="M188 78 A78 78 0 1 0 198 164" stroke="url(#warpGrad)" stroke-width="18" stroke-linecap="round"/>
-  <!-- Orbital Warp Node -->
-  <circle cx="198" cy="112" r="11" fill="#38BDF8"/>
-  <!-- Bold Rounded Play / Warp Emblem -->
-  <path d="M108 92 L166 128 L108 164 Z" fill="#34D399" stroke="#34D399" stroke-width="14" stroke-linejoin="round"/>
+  <circle cx="128" cy="126" r="108" fill="url(#coreGlow)"/>
+  <!-- Hexagonal Esports Shield -->
+  <path d="M128 22 L218 68 L218 158 L128 234 L38 158 L38 68 Z" fill="#0A101C" stroke="url(#shieldGrad)" stroke-width="11" stroke-linejoin="round"/>
+  <path d="M128 38 L203 76 L203 151 L128 216 L53 151 L53 76 Z" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="2.4" stroke-linejoin="round"/>
+  <!-- Top Warp Energy Chevron -->
+  <path d="M100 78 L128 54 L156 78 L144 89 L128 75 L112 89 Z" fill="url(#energyGrad)"/>
+  <!-- Side Speed Wing Accents -->
+  <path d="M53 84 L66 92 L66 110 L53 102 Z" fill="#38BDF8" fill-opacity="0.86"/>
+  <path d="M203 84 L190 92 L190 110 L203 102 Z" fill="#34D399" fill-opacity="0.86"/>
+  <!-- Symmetric Futuristic Gamepad Body -->
+  <path d="M94 104 L162 104 C176 104 186 113 189 127 L193 149 C195 161 187 170 176 170 C169 170 164 165 160 159 L150 146 L106 146 L96 159 C92 165 87 170 80 170 C69 170 61 161 63 149 L67 127 C70 113 80 104 94 104 Z" fill="url(#padFill)" stroke="url(#shieldGrad)" stroke-width="6.8" stroke-linejoin="round"/>
+  <!-- Left D-Pad -->
+  <path d="M89 116 H97 V124 H105 V132 H97 V140 H89 V132 H81 V124 H89 Z" fill="#34D399"/>
+  <!-- Center Warp Play Prism -->
+  <path d="M121 115 L140 127 L121 139 Z" fill="#E6F9FF" stroke="#38BDF8" stroke-width="2.2" stroke-linejoin="round"/>
+  <!-- Right Action Diamond Buttons -->
+  <circle cx="163" cy="117" r="5" fill="#38BDF8"/>
+  <circle cx="174" cy="128" r="5" fill="#34D399"/>
+  <circle cx="152" cy="128" r="5" fill="#34D399"/>
+  <circle cx="163" cy="139" r="5" fill="#38BDF8"/>
+  <!-- Bottom Warp Chevron -->
+  <path d="M106 178 L128 198 L150 178 L140 171 L128 182 L116 171 Z" fill="url(#energyGrad)"/>
 </svg>

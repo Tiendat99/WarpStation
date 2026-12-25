@@ -157,6 +157,9 @@ pub struct HostConfig {
     pub default_bitrate_kbps: u32,
     pub steamgriddb_api_key: Option<String>,
     pub auto_fetch_artwork: bool,
+    pub enable_power_plan_tweak: bool,
+    pub opt_in_vigem: bool,
+    pub focus_dpi_scale_percent: u32,
     pub manual_games: Vec<ManualGameEntry>,
     pub game_overrides: BTreeMap<String, GameOverride>,
 }
@@ -175,6 +178,9 @@ impl Default for HostConfig {
             default_bitrate_kbps: 30_000,
             steamgriddb_api_key: None,
             auto_fetch_artwork: true,
+            enable_power_plan_tweak: false,
+            opt_in_vigem: false,
+            focus_dpi_scale_percent: 150,
             manual_games: Vec::new(),
             game_overrides: BTreeMap::new(),
         }

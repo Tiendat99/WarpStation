@@ -11,11 +11,12 @@ use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use windows::Win32::Devices::Display::{
-    DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO, GetDisplayConfigBufferSizes, QDC_ALL_PATHS,
-    QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY, SDC_USE_SUPPLIED_DISPLAY_CONFIG,
-    SetDisplayConfig,
+    DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO,
+    DISPLAYCONFIG_PATH_INFO, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
+    GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
+    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
-use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, WAIT_OBJECT_0};
+use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LUID, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
     IMMDeviceEnumerator, MMDeviceEnumerator, eCommunications, eConsole, eMultimedia, eRender,
 };
@@ -248,7 +249,7 @@ pub fn set_default_audio_endpoint_by_id(device_id: &str) -> Result<(), WinError>
 // Write-Ahead Focus Snapshot (`./data/active_focus_snapshot.json`)
 // ============================================================================
 
-/// Serialized display topology + audio + power + WLAN snapshot written BEFORE activating Focus Mode.
+/// Serialized display topology + audio + power + WLAN + per-monitor DPI snapshot written BEFORE activating Focus Mode.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FocusSnapshot {
     pub host_pid: u32,
@@ -258,6 +259,76 @@ pub struct FocusSnapshot {
     pub previous_power_scheme_guid: Option<String>,
     pub wlan_disabled_guids: Vec<String>,
     pub vdd_backend_kind: String,
+    #[serde(default)]
+    pub previous_dpi_scale_rel: Option<i32>,
+    #[serde(default)]
+    pub previous_dpi_adapter_luid: Option<(u32, i32)>,
+    #[serde(default)]
+    pub previous_dpi_source_id: Option<u32>,
+}
+
+const DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE: i32 = -3;
+const DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE: i32 = -4;
+
+#[repr(C)]
+struct DisplayConfigSourceDpiScaleGet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    min_scale_rel: i32,
+    cur_scale_rel: i32,
+    max_scale_rel: i32,
+}
+
+#[repr(C)]
+struct DisplayConfigSourceDpiScaleSet {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    scale_rel: i32,
+}
+
+/// Queries `(min_rel, cur_rel, max_rel)` DPI scale indices for a display source via Win32 `DisplayConfigGetDeviceInfo`.
+pub fn get_display_dpi_scale_rel(adapter_luid: LUID, source_id: u32) -> Option<(i32, i32, i32)> {
+    let mut req = DisplayConfigSourceDpiScaleGet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE),
+            size: std::mem::size_of::<DisplayConfigSourceDpiScaleGet>() as u32,
+            adapterId: adapter_luid,
+            id: source_id,
+        },
+        min_scale_rel: 0,
+        cur_scale_rel: 0,
+        max_scale_rel: 0,
+    };
+    // SAFETY: Valid `#[repr(C)]` packet matching Win32 `DISPLAYCONFIG_SOURCE_DPI_SCALE_GET` layout.
+    let rc = unsafe { DisplayConfigGetDeviceInfo(&mut req.header) };
+    if rc != 0 {
+        return None;
+    }
+    Some((req.min_scale_rel, req.cur_scale_rel, req.max_scale_rel))
+}
+
+/// Sets relative DPI scale index for a display source via Win32 `DisplayConfigSetDeviceInfo`.
+pub fn set_display_dpi_scale_rel(
+    adapter_luid: LUID,
+    source_id: u32,
+    scale_rel: i32,
+) -> Result<(), WinError> {
+    let req = DisplayConfigSourceDpiScaleSet {
+        header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+            r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE),
+            size: std::mem::size_of::<DisplayConfigSourceDpiScaleSet>() as u32,
+            adapterId: adapter_luid,
+            id: source_id,
+        },
+        scale_rel,
+    };
+    // SAFETY: Valid `#[repr(C)]` packet matching Win32 `DISPLAYCONFIG_SOURCE_DPI_SCALE_SET` layout.
+    let rc = unsafe { DisplayConfigSetDeviceInfo(&req.header) };
+    if rc != 0 {
+        return Err(WinError::from_win32_code(
+            "DisplayConfigSetDeviceInfo(DPI)",
+            rc as u32,
+        ));
+    }
+    Ok(())
 }
 
 /// Captures full Win32 `QueryDisplayConfig(QDC_ALL_PATHS)` topology into raw aligned bytes.
@@ -388,6 +459,17 @@ pub fn rollback_focus_and_shims(
     teardown_vdd_fn: Option<&dyn Fn(&str)>,
 ) -> Result<(), WinError> {
     if let Some(snap) = load_focus_snapshot(focus_snapshot_path)? {
+        if let (Some(rel), Some((low, high)), Some(src_id)) = (
+            snap.previous_dpi_scale_rel,
+            snap.previous_dpi_adapter_luid,
+            snap.previous_dpi_source_id,
+        ) {
+            let luid = LUID {
+                LowPart: low,
+                HighPart: high,
+            };
+            let _ = set_display_dpi_scale_rel(luid, src_id, rel);
+        }
         let display_res = apply_display_config_bytes(&snap.path_bytes, &snap.mode_bytes);
         if let Some(teardown) = teardown_vdd_fn {
             teardown(&snap.vdd_backend_kind);

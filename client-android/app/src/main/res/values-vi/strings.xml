@@ -171,6 +171,7 @@
     <string name="ctrl_gamepad">Tay cầm</string>
     <string name="ctrl_kb_mouse">Chuột &amp; Phím</string>
     <string name="touch_trackpad">Chạm chuột</string>
+    <string name="touch_direct">Chạm trực tiếp</string>
     <string name="touch_virtual_pad">Tay cầm ảo</string>
     <string name="touch_off">Tắt</string>
     <string name="gyro_off">Tắt nghiêng</string>
@@ -186,6 +187,9 @@
     <string name="stream_reconnecting_desc">Đang đưa bạn trở lại game…</string>
     <string name="stream_back_in_game">Đã trở lại game</string>
     <string name="stream_connect_failed">Không kết nối được PC</string>
+    <string name="stream_hud_stats">%1$d FPS • %2$s Mbps</string>
+    <string name="stream_hud_stats_rtt">%1$d FPS • %2$s Mbps • %3$d ms</string>
+    <string name="stream_hud_stats_full">%1$d FPS • %2$s Mbps • %3$d ms • giải mã %4$s ms</string>
     <string name="stream_lock_screen">Màn hình khóa</string>
     <string name="stream_menu_btn">Menu</string>
     <string name="stream_touch_control">Cảm ứng màn hình</string>

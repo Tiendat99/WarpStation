@@ -3,8 +3,9 @@
 
 use std::collections::BTreeMap;
 
+pub use chacha20poly1305::ChaCha20Poly1305;
+use chacha20poly1305::Nonce;
 use chacha20poly1305::aead::{Aead, KeyInit, Payload};
-use chacha20poly1305::{ChaCha20Poly1305, Nonce};
 use reed_solomon_erasure::galois_8::ReedSolomon;
 
 use crate::{PROTOCOL_VERSION, ProtoError};
@@ -142,6 +143,12 @@ impl UdpHeader {
             packet_seq,
         })
     }
+}
+
+/// Constructs a reusable `ChaCha20Poly1305` cipher from a 32-byte session key.
+#[must_use]
+pub fn new_aead_cipher(key: &[u8; AEAD_KEY_LEN]) -> ChaCha20Poly1305 {
+    ChaCha20Poly1305::new(key.into())
 }
 
 /// Builds the deterministic 12-byte ChaCha20-Poly1305 nonce:

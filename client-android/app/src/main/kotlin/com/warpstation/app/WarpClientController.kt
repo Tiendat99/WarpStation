@@ -99,7 +99,10 @@ class WarpClientController(context: Context) {
     fun autoConnectLastHost() {
         val cur = _state.value
         if (cur.activeHost != null) return
-        val last = cur.pairedHosts.lastOrNull() ?: return
+        val lastUuid = store.getLastActiveHostUuid()
+        val last = (if (lastUuid != null) cur.pairedHosts.firstOrNull { it.hostUuid == lastUuid } else null)
+            ?: cur.pairedHosts.lastOrNull()
+            ?: return
         connectHost(last, silentFail = true)
     }
 
@@ -117,12 +120,17 @@ class WarpClientController(context: Context) {
             val freshIp = discovered.addresses.firstOrNull { it.isNotBlank() } ?: continue
             val existing = updatedList.firstOrNull { it.hostUuid == discovered.hostUuid } ?: continue
             if (existing.address != freshIp || existing.controlPort != discovered.controlPort) {
+                val mergedAddresses = (listOf(freshIp) + discovered.addresses + existing.allAddresses())
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
                 val refreshed = existing.copy(
                     hostName = discovered.hostName.ifBlank { existing.hostName },
                     address = freshIp,
                     controlPort = discovered.controlPort,
                     mediaPort = discovered.mediaPort,
                     macAddress = discovered.macAddress.ifBlank { existing.macAddress },
+                    addresses = mergedAddresses,
                 )
                 updatedList = store.upsertPairedHost(refreshed)
                 reconnectBackoffByUuid.remove(discovered.hostUuid)
@@ -245,8 +253,13 @@ class WarpClientController(context: Context) {
                         mediaPort = payload.controlPort + 1,
                         macAddress = payload.macAddress,
                         certFingerprintHex = conn.peerCertFingerprintHex,
+                        addresses = (listOf(bestIp) + payload.addresses)
+                            .map { it.trim() }
+                            .filter { it.isNotEmpty() }
+                            .distinct(),
                     )
                     val updatedList = store.upsertPairedHost(record)
+                    store.setLastActiveHostUuid(record.hostUuid)
                     val games = runCatching { conn.listGames() }.getOrDefault(emptyList())
                     Triple(record, updatedList, Triple(ack.focusVddAvailable, ack.hostVersion, games))
                 }
@@ -345,21 +358,36 @@ class WarpClientController(context: Context) {
         }
         scope.launch {
             runCatching {
-                HostTlsClient.connect(
-                    record.address,
-                    record.controlPort,
+                val winner = raceFirstReachableHost(
+                    addresses = record.allAddresses(),
+                    port = record.controlPort,
                     expectedFingerprintHex = record.certFingerprintHex,
                     connectTimeoutMs = if (silentFail) 2000 else 5000,
-                ).use { tls ->
-                    val ack = tls.hello(cur.clientUuid, Build.MODEL)
-                    val resumable = tls.sessionResumeCheck(cur.clientUuid)
-                    val games = tls.listGames()
-                    Triple(ack, games, resumable)
+                    readTimeoutMs = 15_000,
+                ) ?: error("unreachable")
+                val (bestIp, tls) = winner
+                val effectiveRecord = if (bestIp != record.address) {
+                    record.copy(address = bestIp)
+                } else {
+                    record
                 }
-            }.onSuccess { (ack, games, resumable) ->
-                reconnectBackoffByUuid.remove(record.hostUuid)
+                tls.use { conn ->
+                    val ack = conn.hello(cur.clientUuid, Build.MODEL)
+                    val resumable = conn.sessionResumeCheck(cur.clientUuid)
+                    val games = conn.listGames()
+                    Pair(effectiveRecord, Triple(ack, games, resumable))
+                }
+            }.onSuccess { (effectiveRecord, meta) ->
+                val (ack, games, resumable) = meta
+                val updatedHosts = if (effectiveRecord.address != record.address) {
+                    store.upsertPairedHost(effectiveRecord)
+                } else {
+                    _state.value.pairedHosts
+                }
+                store.setLastActiveHostUuid(effectiveRecord.hostUuid)
+                reconnectBackoffByUuid.remove(effectiveRecord.hostUuid)
                 _state.update { s ->
-                    val switchedHost = s.activeHost?.hostUuid != record.hostUuid
+                    val switchedHost = s.activeHost?.hostUuid != effectiveRecord.hostUuid
                     val msg = if (resumable != null) {
                         str(s.settings, R.string.status_connected_resume)
                     } else {
@@ -367,7 +395,8 @@ class WarpClientController(context: Context) {
                     }
                     s.copy(
                         isBusy = false,
-                        activeHost = record,
+                        pairedHosts = updatedHosts,
+                        activeHost = effectiveRecord,
                         activeHostVersion = ack.hostVersion,
                         focusVddAvailable = ack.focusVddAvailable,
                         games = games,
@@ -378,7 +407,7 @@ class WarpClientController(context: Context) {
                         statusMessage = msg,
                     )
                 }
-                fetchAndCacheArtwork(record, games)
+                fetchAndCacheArtwork(effectiveRecord, games)
                 onConnected()
             }.onFailure { err ->
                 Log.w(TAG, "Connect failed for ${record.hostUuid}: ${err.javaClass.simpleName}")
@@ -503,6 +532,63 @@ class WarpClientController(context: Context) {
                 }
             }.onFailure { err ->
                 Log.w(TAG, "Artwork fetch stopped: ${err.javaClass.simpleName}")
+            }
+        }
+    }
+
+    /** On-demand Hero/Logo fetch when opening GameDetailSheet for games beyond the initial preload batch. */
+    fun ensureGameDetailArtwork(game: GameEntry) {
+        val host = _state.value.activeHost ?: return
+        if (game.gameId == "desktop" || game.gameId == "steam_big_picture") return
+        val curState = _state.value
+        val needHero = !curState.heroBytesByGameId.containsKey(game.gameId)
+        val needLogo = !curState.logoBytesByGameId.containsKey(game.gameId)
+        if (!needHero && !needLogo) return
+        scope.launch {
+            runCatching {
+                HostTlsClient.connect(
+                    host.address,
+                    host.controlPort,
+                    expectedFingerprintHex = host.certFingerprintHex,
+                ).use { tls ->
+                    tls.hello(_state.value.clientUuid, Build.MODEL)
+                    val fetchedHero = if (needHero) {
+                        runCatching {
+                            Base64.decode(tls.requestArtwork(game.gameId, ArtworkKind.Hero).dataBase64, Base64.DEFAULT)
+                                .takeIf { it.isNotEmpty() }
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    val fetchedLogo = if (needLogo) {
+                        runCatching {
+                            Base64.decode(tls.requestArtwork(game.gameId, ArtworkKind.Logo).dataBase64, Base64.DEFAULT)
+                                .takeIf { it.isNotEmpty() }
+                        }.getOrNull()
+                    } else {
+                        null
+                    }
+                    if (fetchedHero != null || fetchedLogo != null) {
+                        _state.update { s ->
+                            if (s.activeHost?.hostUuid != host.hostUuid) {
+                                s
+                            } else {
+                                s.copy(
+                                    heroBytesByGameId = if (fetchedHero != null) {
+                                        s.heroBytesByGameId + (game.gameId to fetchedHero)
+                                    } else {
+                                        s.heroBytesByGameId
+                                    },
+                                    logoBytesByGameId = if (fetchedLogo != null) {
+                                        s.logoBytesByGameId + (game.gameId to fetchedLogo)
+                                    } else {
+                                        s.logoBytesByGameId
+                                    },
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -785,6 +871,7 @@ class WarpClientController(context: Context) {
         }
         val intent = Intent(activityContext, StreamActivity::class.java).apply {
             putExtra(StreamActivity.EXTRA_HOST_ADDRESS, host.address)
+            putExtra(StreamActivity.EXTRA_FALLBACK_ADDRESSES, host.allAddresses().toTypedArray())
             putExtra(StreamActivity.EXTRA_CONTROL_PORT, host.controlPort)
             putExtra(StreamActivity.EXTRA_CERT_FP, host.certFingerprintHex)
             putExtra(StreamActivity.EXTRA_GAME_ID, game.gameId)

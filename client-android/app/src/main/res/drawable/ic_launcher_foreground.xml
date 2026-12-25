@@ -4,20 +4,50 @@
     android:height="108dp"
     android:viewportWidth="108"
     android:viewportHeight="108">
-    <!-- Strictly centered inside the 66dp circular adaptive safe zone (max radius ~23dp) -->
+    <!-- Hexagonal Esports Shield centered strictly in the 66dp circular adaptive safe zone -->
     <path
-        android:fillColor="#00000000"
-        android:pathData="M69.2,40.3 A20.5,20.5 0 1,0 71.9,64.0"
+        android:fillColor="#0B111E"
+        android:pathData="M54,23 L78.5,35.5 L78.5,61 L54,84.5 L29.5,61 L29.5,35.5 Z"
         android:strokeColor="#38BDF8"
-        android:strokeLineCap="round"
-        android:strokeWidth="4.6" />
-    <path
-        android:fillColor="#38BDF8"
-        android:pathData="M73.5,50.5m-2.7,0a2.7,2.7 0,1 1,5.4 0a2.7,2.7 0,1 1,-5.4 0" />
-    <path
-        android:fillColor="#34D399"
-        android:pathData="M48.5,45.5 L62.5,54.0 L48.5,62.5 Z"
-        android:strokeColor="#34D399"
         android:strokeLineJoin="round"
         android:strokeWidth="3.2" />
+    <!-- Top Warp Chevron -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M45.5,39 L54,32 L62.5,39 L59,42.5 L54,38.5 L49,42.5 Z" />
+    <!-- Futuristic Gamepad Silhouette -->
+    <path
+        android:fillColor="#132033"
+        android:pathData="M41.5,46 L66.5,46 C70.5,46 73.5,49 74.5,53 L76,60.5 C76.6,64 74,66.8 70.8,66.8 C68.5,66.8 66.8,65.4 65.6,63.4 L62.2,58.8 L45.8,58.8 L42.4,63.4 C41.2,65.4 39.5,66.8 37.2,66.8 C34,66.8 31.4,64 32,60.5 L33.5,53 C34.5,49 37.5,46 41.5,46 Z"
+        android:strokeColor="#34D399"
+        android:strokeLineJoin="round"
+        android:strokeWidth="2.3" />
+    <!-- Left D-Pad -->
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M41,50.5 H43.6 V53.1 H46.2 V55.7 H43.6 V58.3 H41 V55.7 H38.4 V53.1 H41 Z" />
+    <!-- Center Warp Play Core -->
+    <path
+        android:fillColor="#E0F7FF"
+        android:pathData="M51.8,49.8 L57.8,53.6 L51.8,57.4 Z"
+        android:strokeColor="#38BDF8"
+        android:strokeLineJoin="round"
+        android:strokeWidth="0.9" />
+    <!-- Right Action Buttons -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M65.8,51.2m-1.6,0a1.6,1.6 0,1 1,3.2 0a1.6,1.6 0,1 1,-3.2 0" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M69.2,54.6m-1.6,0a1.6,1.6 0,1 1,3.2 0a1.6,1.6 0,1 1,-3.2 0" />
+    <path
+        android:fillColor="#34D399"
+        android:pathData="M62.4,54.6m-1.6,0a1.6,1.6 0,1 1,3.2 0a1.6,1.6 0,1 1,-3.2 0" />
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M65.8,58.0m-1.6,0a1.6,1.6 0,1 1,3.2 0a1.6,1.6 0,1 1,-3.2 0" />
+    <!-- Bottom Warp Tail Chevron -->
+    <path
+        android:fillColor="#38BDF8"
+        android:pathData="M47,68 L54,74.5 L61,68 L58,65.8 L54,69.5 L50,65.8 Z" />
 </vector>

@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicLong
  * Implements 2-mode frame pacing (`IMMEDIATE` / `BALANCED`) and `500ms` stall fallback (`docs/PLAN.md §8.3`).
  */
 class LowLatencyVideoDecoder(
-    private val surface: Surface,
+    @Volatile private var surface: Surface,
     private val width: Int,
     private val height: Int,
     private val targetFps: Int,
@@ -32,6 +32,8 @@ class LowLatencyVideoDecoder(
     private val ladder = HardwareDecoderSelector.buildFallbackLadder(initialCodec, hdr10)
     private var ladderIdx = 0
     private var lastStepRetries = 0
+    private val failedCodecNames = LinkedHashSet<String>()
+    private var currentCodecRawName: String? = null
 
     @Volatile
     var pacingMode: FramePacingMode = initialPacingMode
@@ -55,6 +57,8 @@ class LowLatencyVideoDecoder(
 
     private val running = AtomicBoolean(true)
     private val firstInputAtNs = AtomicLong(0L)
+    private val lastOutputAtNs = AtomicLong(0L)
+    private val lastInputAtNs = AtomicLong(0L)
     private val firstOutputRendered = AtomicBoolean(false)
     private val waitingForKeyframe = AtomicBoolean(false)
     private val waitingSinceMs = AtomicLong(0L)
@@ -75,9 +79,33 @@ class LowLatencyVideoDecoder(
     )
 
     private val stallWatchdogRunnable = Runnable {
-        if (!running.get() || firstOutputRendered.get()) return@Runnable
-        if (firstInputAtNs.get() != 0L) {
-            stepDownDecoderAndRequestIdr()
+        if (!running.get()) return@Runnable
+        if (!firstOutputRendered.get()) {
+            if (firstInputAtNs.get() != 0L) {
+                stepDownDecoderAndRequestIdr()
+            }
+            return@Runnable
+        }
+        val lastIn = lastInputAtNs.get()
+        val lastOut = lastOutputAtNs.get()
+        if (lastIn > lastOut) {
+            val stalledMs = (System.nanoTime() - lastOut.coerceAtLeast(firstInputAtNs.get())) / 1_000_000L
+            if (stalledMs >= MID_STREAM_STALL_TIMEOUT_MS) {
+                stepDownDecoderAndRequestIdr()
+            }
+        }
+    }
+
+    /** Rebinds the live `MediaCodec` output surface after Android recreates `SurfaceView` on resume. */
+    fun updateOutputSurface(newSurface: Surface) {
+        if (!running.get() || !newSurface.isValid) return
+        surface = newSurface
+        handler.post {
+            val codec = mediaCodec ?: return@post
+            if (running.get() && newSurface.isValid) {
+                runCatching { codec.setOutputSurface(newSurface) }
+                    .onFailure { stepDownDecoderAndRequestIdr() }
+            }
         }
     }
 
@@ -131,8 +159,13 @@ class LowLatencyVideoDecoder(
             }
         }
         pendingFrames.offer(frame)
-        if (firstInputAtNs.compareAndSet(0L, System.nanoTime())) {
+        val nowNs = System.nanoTime()
+        lastInputAtNs.set(nowNs)
+        if (firstInputAtNs.compareAndSet(0L, nowNs)) {
             handler.postDelayed(stallWatchdogRunnable, STALL_TIMEOUT_MS)
+        } else if (firstOutputRendered.get()) {
+            handler.removeCallbacks(stallWatchdogRunnable)
+            handler.postDelayed(stallWatchdogRunnable, MID_STREAM_STALL_TIMEOUT_MS)
         }
         handler.post {
             drainInputs()
@@ -159,7 +192,8 @@ class LowLatencyVideoDecoder(
         releaseCodecOnly()
         val profile = ladder[ladderIdx.coerceIn(0, ladder.lastIndex)]
         val mime = HardwareDecoderSelector.mimeTypeFor(profile.codec)
-        val candidate = HardwareDecoderSelector.findBestHardwareDecoder(mime)
+        val candidate = HardwareDecoderSelector.findBestHardwareDecoder(mime, failedCodecNames)
+            ?: HardwareDecoderSelector.findBestHardwareDecoder(mime)
         val format = HardwareDecoderSelector.configureVideoFormat(profile, width, height, targetFps, candidate)
 
         val codec = runCatching {
@@ -173,8 +207,11 @@ class LowLatencyVideoDecoder(
         }
 
         val resolvedName = runCatching { codec.name }.getOrNull() ?: candidate?.name ?: mime
+        currentCodecRawName = resolvedName
         activeCodecName = "$resolvedName (ll=${profile.preferLowLatency})"
         firstInputAtNs.set(0L)
+        lastOutputAtNs.set(0L)
+        lastInputAtNs.set(0L)
         firstOutputRendered.set(false)
         handler.removeCallbacks(stallWatchdogRunnable)
 
@@ -192,14 +229,18 @@ class LowLatencyVideoDecoder(
                     info: MediaCodec.BufferInfo,
                 ) {
                     if (!running.get() || mc !== mediaCodec) return
+                    val nowNs = System.nanoTime()
+                    lastOutputAtNs.set(nowNs)
                     if (firstOutputRendered.compareAndSet(false, true)) {
                         handler.removeCallbacks(stallWatchdogRunnable)
                         lastStepRetries = 0
+                    } else {
+                        handler.removeCallbacks(stallWatchdogRunnable)
                     }
                     decodedFramesCount.incrementAndGet()
-                    val nowNs = System.nanoTime()
                     if (info.presentationTimeUs > 0L) {
-                        lastDecodeTimeUs.set(((nowNs / 1000L) - info.presentationTimeUs).coerceIn(100L, 50_000L))
+                        val decodeUs = ((nowNs / 1000L) - info.presentationTimeUs).coerceIn(100L, 500_000L)
+                        lastDecodeTimeUs.set(decodeUs)
                     }
 
                     if (pacingMode == FramePacingMode.IMMEDIATE) {
@@ -281,6 +322,7 @@ class LowLatencyVideoDecoder(
 
     private fun stepDownDecoderAndRequestIdr() {
         handler.removeCallbacks(stallWatchdogRunnable)
+        currentCodecRawName?.let { failedCodecNames.add(it) }
         while (running.get()) {
             if (ladderIdx + 1 < ladder.size) {
                 ladderIdx += 1
@@ -289,6 +331,7 @@ class LowLatencyVideoDecoder(
                 if (lastStepRetries >= MAX_LAST_STEP_RETRIES) {
                     return
                 }
+                failedCodecNames.clear()
                 lastStepRetries += 1
             }
             pendingFrames.clear()
@@ -330,6 +373,7 @@ class LowLatencyVideoDecoder(
 
     companion object {
         private const val STALL_TIMEOUT_MS = 500L
+        private const val MID_STREAM_STALL_TIMEOUT_MS = 1800L
         private const val MAX_LAST_STEP_RETRIES = 1
     }
 }

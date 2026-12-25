@@ -18,11 +18,38 @@ import com.warpstation.proto.tls.SafeInsets
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+data class DisplayModeCandidate(
+    val modeId: Int,
+    val physicalWidth: Int,
+    val physicalHeight: Int,
+    val refreshRate: Float,
+)
+
 /**
  * Probes real `Display.getSupportedModes()`, `HdrCapabilities`, and `DisplayCutout` safe insets
  * to construct `ClientDisplayProfile`, and locks SoC/Wi-Fi/refresh rate (`docs/PLAN.md §5.2 & §8.6`).
  */
 object DisplayProfileProbe {
+    /**
+     * Picks the best display mode matching `targetFps` without letting a high-res 60Hz mode
+     * override a 120Hz mode when the user requested 90/120/144 FPS.
+     */
+    fun selectBestRefreshMode(
+        modes: List<DisplayModeCandidate>,
+        targetFps: Int,
+    ): DisplayModeCandidate? {
+        if (modes.isEmpty()) return null
+        val maxArea = modes.maxOfOrNull { it.physicalWidth.toLong() * it.physicalHeight.toLong() } ?: 1L
+        return modes.minByOrNull { mode ->
+            val fpsDelta = abs(mode.refreshRate - targetFps.toFloat())
+            val area = mode.physicalWidth.toLong() * mode.physicalHeight.toLong()
+            val areaRatio = (area.toFloat() / maxArea.coerceAtLeast(1L).toFloat()).coerceIn(0f, 1f)
+            // Strongly prefer hitting target refresh rate (within ~2 Hz) over raw pixel area.
+            val refreshPenalty = if (fpsDelta <= 2f) fpsDelta else 2_000f + fpsDelta * 10f
+            val areaPenalty = (1f - areaRatio) * 100f
+            refreshPenalty + areaPenalty
+        }
+    }
     @Suppress("DEPRECATION")
     fun currentDisplay(context: Context): Display? =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
@@ -110,13 +137,15 @@ object DisplayProfileProbe {
      */
     fun lockRefreshRate(activity: Activity, surface: Surface?, targetFps: Int) {
         val display = currentDisplay(activity)
-        val modes = display?.supportedModes?.toList().orEmpty()
-        val maxArea = modes.maxOfOrNull { it.physicalWidth.toLong() * it.physicalHeight.toLong() } ?: 0L
-        val bestMode = modes.minByOrNull { mode ->
-            val area = mode.physicalWidth.toLong() * mode.physicalHeight.toLong()
-            val areaPenalty = if (area >= maxArea) 0f else 1000f
-            abs(mode.refreshRate - targetFps.toFloat()) + areaPenalty
-        }
+        val modes = display?.supportedModes?.map {
+            DisplayModeCandidate(
+                modeId = it.modeId,
+                physicalWidth = it.physicalWidth,
+                physicalHeight = it.physicalHeight,
+                refreshRate = it.refreshRate,
+            )
+        }.orEmpty()
+        val bestMode = selectBestRefreshMode(modes, targetFps)
         if (bestMode != null) {
             activity.runOnUiThread {
                 if (activity.isDestroyed || activity.isFinishing) return@runOnUiThread

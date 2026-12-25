@@ -27,18 +27,21 @@ use windows::Win32::Media::MediaFoundation::{
     IMFSample, IMFTransform, MEError, METransformDrainComplete, METransformHaveOutput,
     METransformNeedInput, MF_E_NO_EVENTS_AVAILABLE, MF_E_TRANSFORM_NEED_MORE_INPUT,
     MF_EVENT_FLAG_NO_WAIT, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
-    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE, MF_TRANSFORM_ASYNC,
-    MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes, MFCreateDXGIDeviceManager,
-    MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample, MFMediaType_Video,
-    MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint, MFShutdown, MFStartup,
-    MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_ASYNCMFT,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_END_OF_STREAM,
-    MFT_MESSAGE_NOTIFY_START_OF_STREAM, MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER,
-    MFT_OUTPUT_STREAM_INFO, MFT_REGISTER_TYPE_INFO, MFTEnum2, MFTEnumEx, MFVideoFormat_AV1,
-    MFVideoFormat_H264, MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010,
-    MFVideoInterlace_Progressive, eAVEncCommonRateControlMode_CBR, eAVEncH264VProfile_High,
-    eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_PROFILE, MF_MT_SUBTYPE,
+    MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
+    MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes,
+    MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample,
+    MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235, MFSTARTUP_NOSOCKET,
+    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
+    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
+    MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO,
+    MFT_REGISTER_TYPE_INFO, MFTEnum2, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
+    MFVideoFormat_HEVC, MFVideoFormat_NV12, MFVideoFormat_P010, MFVideoInterlace_Progressive,
+    MFVideoPrimaries_BT709, MFVideoPrimaries_BT2020, MFVideoTransFunc_709, MFVideoTransFunc_2084,
+    MFVideoTransferMatrix_BT709, MFVideoTransferMatrix_BT2020_10, eAVEncCommonRateControlMode_CBR,
+    eAVEncH264VProfile_High, eAVEncH265VProfile_Main_420_8, eAVEncH265VProfile_Main_420_10,
 };
 use windows::Win32::System::Com::{
     COINIT_MULTITHREADED, CoInitializeEx, CoTaskMemFree, CoUninitialize,
@@ -274,6 +277,7 @@ impl MfHwEncoder {
                 pack_u32_pair(config.width, config.height),
             )?;
             out_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(config.fps.max(1), 1))?;
+            apply_mf_colorimetry(&out_type, config.hdr_mode);
             match config.codec {
                 VideoCodec::H264 => {
                     out_type.SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)?;
@@ -302,6 +306,7 @@ impl MfHwEncoder {
                 pack_u32_pair(config.width, config.height),
             )?;
             in_type.SetUINT64(&MF_MT_FRAME_RATE, pack_u32_pair(config.fps.max(1), 1))?;
+            apply_mf_colorimetry(&in_type, config.hdr_mode);
             transform.SetInputType(0, &in_type, 0)?;
         }
 
@@ -641,6 +646,39 @@ fn activate_hw_encoder(
 
 const fn pack_u32_pair(hi: u32, lo: u32) -> u64 {
     ((hi as u64) << 32) | (lo as u64)
+}
+
+fn apply_mf_colorimetry(media_type: &IMFMediaType, hdr_mode: HdrMode) {
+    let (primaries, transfer, matrix, nominal_range) = colorimetry_values_for(hdr_mode);
+    // Best-effort: older GPU MFTs may reject one optional color tag without failing encode init.
+    unsafe {
+        let _ = media_type.SetUINT32(&MF_MT_VIDEO_PRIMARIES, primaries);
+        let _ = media_type.SetUINT32(&MF_MT_TRANSFER_FUNCTION, transfer);
+        let _ = media_type.SetUINT32(&MF_MT_YUV_MATRIX, matrix);
+        let _ = media_type.SetUINT32(&MF_MT_VIDEO_NOMINAL_RANGE, nominal_range);
+    }
+}
+
+/// Returns `(primaries, transfer, yuv_matrix, nominal_range)` matching `D3D11VideoConverter` output
+/// and Android `HardwareDecoderSelector`:
+/// - SDR (`Sdr8Bit` / `Sdr10Bit`): BT.709 Full-range (`0..255`).
+/// - HDR10: BT.2020 PQ (`ST.2084`) Limited range (`16..235`).
+fn colorimetry_values_for(hdr_mode: HdrMode) -> (u32, u32, u32, u32) {
+    if hdr_mode == HdrMode::Hdr10 {
+        (
+            MFVideoPrimaries_BT2020.0 as u32,
+            MFVideoTransFunc_2084.0 as u32,
+            MFVideoTransferMatrix_BT2020_10.0 as u32,
+            MFNominalRange_16_235.0 as u32,
+        )
+    } else {
+        (
+            MFVideoPrimaries_BT709.0 as u32,
+            MFVideoTransFunc_709.0 as u32,
+            MFVideoTransferMatrix_BT709.0 as u32,
+            MFNominalRange_0_255.0 as u32,
+        )
+    }
 }
 
 fn set_codec_bool(api: &ICodecAPI, key: &GUID, val: bool) -> windows::core::Result<()> {

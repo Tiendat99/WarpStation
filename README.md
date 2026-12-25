@@ -14,7 +14,7 @@
 
 ---
 
-## Screenshots (`v1.0.1`)
+## Screenshots (`v1.0.1` UI)
 
 ### Windows Host (`Rust + GPUI`)
 
@@ -65,23 +65,23 @@ WarpStation follows one strict Windows principle: **the only external applicatio
 
 ### 1. Windows Host (`host-rust/` -> `warp-station-windows-x64.zip`)
 - **Native GPUI Console UI & Hardened Background Runtime:** Built on **`gpui 0.3.0`** (custom frameless window, `windows_subsystem = "windows"`, explicit `WM_SETICON` taskbar/Alt-Tab icon), clean 5-tab navigation (`Home`, `Library`, `Connect`, `Steam`, `Settings`), keyboard + XInput gamepad navigation, hover/active glow & carousel controls, single persistent System Tray icon (`set_language` in place, wake event on second launch), rotating `data/logs/app.log` + panic `crash.log`, background MTA `doctor`, async `rfd` dialogs & artwork decoding, and standalone `./data/` portability.
-- **Multi-Storefront Non-Steam Discovery & Manual Add:** Discovers **Steam Native** (`libraryfolders.vdf` / `appmanifest_*.acf`, never duplicated into `shortcuts.vdf`), **Epic**, **GOG**, **Xbox / Game Pass**, **Ubisoft Connect**, **EA App**, **Battle.net**, **Riot Games**, standalone folders, and `.lnk` shortcuts (`IShellLinkW`) with priority deduplication, plus an in-app **`+ Add Game`** drawer for `.exe`, `.lnk`, or launcher URIs.
+- **Multi-Storefront Non-Steam Discovery & Manual Add:** Discovers **Steam Native** (`libraryfolders.vdf` / `appmanifest_*.acf`, never duplicated into `shortcuts.vdf`), **Epic**, **GOG**, **Xbox / Game Pass**, **Ubisoft Connect**, **EA App**, **Battle.net**, **Riot Games**, standalone folders, and `.lnk` shortcuts (`IShellLinkW`) with priority deduplication, plus an in-app **`+ Add Game`** drawer for `.exe`, `.lnk`, or launcher URIs. Non-Steam games launch directly without invoking Steam (`resolve_launch_action`).
 - **100% QR-Only Pairing & Self-Update:** Generates rotating multi-IP `warpstation://pair/v1` QR codes (`qrcode`) with zero manual IP/PIN entry, throttled `1 Hz` countdown redraws, GitHub Releases updates (`SHA256SUMS.txt` verified) with atomic `--apply-update` swap (preserving `./data/`), and remote update triggers from paired phones.
-- **Zero-Driver Standard Mode:** Built-in `warp-xinput-shim` (`x64` & `x86` proxy DLLs with hidden ordinal `XInputGetStateEx @100..@103`) embedded directly inside `warp-station.exe`, communicating over `Local\WarpStationPad_<slot>` Shared Memory + Win32 `SendInput` KB/M/Gyro (`GamepadToKbMouseMapper` + dynamic `OptionalViGemAdapter`).
+- **Zero-Driver Standard Mode:** Built-in `warp-xinput-shim` (`x64` & `x86` proxy DLLs with hidden ordinal `XInputGetStateEx @100..@103`) embedded directly inside `warp-station.exe`, communicating over `Local\WarpStationPad_<slot>` Shared Memory + Win32 `SendInput` KB/M/Gyro (`GamepadToKbMouseMapper` + optional opt-in `OptionalViGemAdapter`).
 - **3-Tier Artwork Engine (SteamGridDB + Steam CDN + Procedural Fallback):** Auto-scans game folders (`notify` live watcher), inspects PE32/PE32+ compatibility, fetches official `600x900` / `920x430` / `1920x620` / logo art from **SteamGridDB** (optional free key + interactive picker) or keyless **Steam Store CDN**, falls back to procedural cover art (`BeVietnamPro-Medium.ttf` embedded), and performs safe atomic `shortcuts.vdf` / `localconfig.vdf` sync with 20 rolling SHA-256 backups.
 - **Hardware Low-Latency Streaming Pipeline:**
   - `IDXGIOutput5::DuplicateOutput1` (+ `WGC` fallback, `SetGPUThreadPriority(7)`, `<100ms` recovery) + decoupled `PointerUpdate` hardware cursor over UDP AEAD
-  - `D3D11VideoConverter` 4-slot VRAM ring-pool (`BGRA/R10G10B10A2/FP16 -> NV12/P010` + HDR->SDR tone-mapping)
-  - Dedicated COM MTA **Media Foundation Hardware MFT** (`H.264` / `HEVC` / `AV1` with `AVLowLatencyMode` & 200ms AIMD ABR)
+  - `D3D11VideoConverter` 4-slot VRAM ring-pool (`BGRA/R10G10B10A2/FP16 -> NV12/P010`, **BT.709 Full-range `0–255` SDR** & **BT.2020 PQ Limited HDR10**)
+  - Dedicated COM MTA **Media Foundation Hardware MFT** (`H.264` / `HEVC` / `AV1` with `AVLowLatencyMode`, complete colorimetry metadata & 200ms AIMD ABR)
   - 3-tier `WASAPI` audio capture (`ProcessLoopback` -> `Steam Streaming Speakers` -> default) + static `libopus` (`10ms` In-Band FEC + `N-1` piggyback)
   - Adaptive UDP Micro-Pacing (`<= 6` packets 0ms burst) + Windows `qWave` QoS (`QOSCreateHandle`).
-- **Virtual Display & OS Perf Tuner:** Matches client resolution/Hz/HDR via `DisplayNegotiator` (`provision_online_vdd` + `MTTVirtualDisplayPipe` / `SudoVda` / `ParsecVda` hot-control + `SoftFocusFallback`), disables `PROCESS_POWER_THROTTLING`, enforces `timeBeginPeriod(1)` + MMCSS (`"Games"` / `"Pro Audio"`), never writes `SDC_SAVE_TO_DATABASE`, and pairs with out-of-process `warp-station guardian --parent-pid <pid>` (`<500ms` crash rollback) + `Ctrl+Alt+Shift+R` Panic Hotkey + 15s reconnect grace window.
+- **Virtual Display, Auto-DPI & OS Perf Tuner:** Matches client resolution/Hz/HDR via `DisplayNegotiator` (`provision_online_vdd` + `MTTVirtualDisplayPipe` / `SudoVda` / `ParsecVda` hot-control + `SoftFocusFallback`), auto-scales **dedicated FOCUS virtual displays** (`100–200%`, default **`150%`**) with snapshot & restore on teardown/crash, disables `PROCESS_POWER_THROTTLING`, enforces `timeBeginPeriod(1)` + MMCSS (`"Games"` / `"Pro Audio"`), never writes `SDC_SAVE_TO_DATABASE`, and pairs with out-of-process `warp-station guardian --parent-pid <pid>` (`<500ms` crash rollback) + `Ctrl+Alt+Shift+R` Panic Hotkey + 15s reconnect grace window.
 
 ### 2. Android Client (`client-android/` -> `WarpStation-android.apk`)
-- **Gamer-Friendly Console UI, Adaptive Icon & 100% QR-Only Link:** Responsive `FlowRow`-backed Jetpack Compose Material 3 layout synced 1:1 with Windows GPUI (safe on `360dp` portrait & compact landscape), minimalist adaptive + monochrome launcher icon, tactile spring press bounce & haptics (`warpTactileClick`), animated tab/hero transitions, `OrbitalPulseDot`, CameraX + ZXing QR pairing (`warpstation://pair/v1`), silent mDNS IP refresh, Wake-on-LAN, and 1-click Android/PC updates.
+- **Gamer-Friendly Console UI, Gaming Icon & 100% QR-Only Link:** Responsive `FlowRow`-backed Jetpack Compose Material 3 layout synced 1:1 with Windows GPUI (safe on `360dp` portrait & compact landscape), esports hexagonal shield adaptive + monochrome launcher icon, tactile spring press bounce & haptics (`warpTactileClick`), animated tab/hero transitions, `OrbitalPulseDot`, CameraX + ZXing QR pairing (`warpstation://pair/v1`), multi-IP connect racing, silent mDNS IP refresh, Wake-on-LAN, and 1-click Android/PC updates.
 - **True Aspect-Ratio Mirroring & FOCUS-Gated `FILL`:** Preserves the PC monitor's exact aspect ratio (`FIT`) when mirroring without a virtual display so frames never stretch horizontally; `FILL` is enabled only inside active FOCUS Mode with a dedicated GPU virtual display matching the phone's aspect ratio.
 - **Display Negotiation & SoC Refresh Locking:** Inspects `Display.getSupportedModes()`, `HdrCapabilities`, and camera cutout `SafeInsets`; locks panel refresh rate with both `preferredDisplayModeId` and `Surface.setFrameRate(..., CHANGE_FRAME_RATE_ALWAYS)`, acquires `WIFI_MODE_FULL_LOW_LATENCY`, and signals `GameManager.setGameState(MODE_GAMEPLAY_UNINTERRUPTIBLE)`.
-- **Low-Latency Video/Audio & Pro Input:** Async hardware `MediaCodec` (`FEATURE_LowLatency`, zero-snowball / smooth pacing, `500ms` stall fallback ladder), `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`), hardware cursor overlay, seamless 15-second reconnect inside `StreamActivity`, unbuffered controller mapping (`Xbox` / `Switch`), controller/device `HapticsController`, `GyroAimController` (`Always` / `Aim L2`), `TouchTrackpadHandler`, customizable on-screen gamepad, and `InStreamQuickMenuOverlay` (`L1+R1+Start+Back`).
+- **Low-Latency Video/Audio & Pro Input:** Async hardware `MediaCodec` (`FEATURE_LowLatency`, BT.709 Full-range SDR / BT.2020 PQ HDR10 color config, zero-snowball / smooth pacing, `500ms` stall fallback ladder), `AudioTrack` (`PERFORMANCE_MODE_LOW_LATENCY`), hardware cursor overlay, seamless 15-second reconnect inside `StreamActivity`, unbuffered controller mapping (`Xbox` / `Switch`), controller/device `HapticsController`, `GyroAimController` (`Always` / `Aim L2`), laptop-like **Trackpad** (acceleration, momentum scroll, double-tap-drag, pinch-to-zoom, 3-finger gestures) + **Direct Touch** mode, customizable on-screen gamepad, and `InStreamQuickMenuOverlay` (`L1+R1+Start+Back`).
 
 ---
 
@@ -99,12 +99,20 @@ WarpStation follows one strict Windows principle: **the only external applicatio
 
 ---
 
+## Easy Updates (PC & Android)
+
+- **Windows PC Host:** Open **Settings → Updates** inside `warp-station.exe` and click **Check / Update**. The updater verifies `SHA256SUMS.txt`, atomically swaps the binary via `apply-update`, relaunches silently, and preserves your `./data/` folder (config, certs, backups, artwork cache). You can also trigger a PC update remotely from a paired Android phone.
+- **Android Client:** Open **Settings → Updates** and tap **Check / Update**. The app downloads `WarpStation-android.apk` from GitHub Releases, verifies `SHA256SUMS.txt` and signing-certificate match, and opens the Android package installer for a seamless in-place update.
+  > **One-time note for `v1.0.1` → `v1.1.0+`:** `v1.1.0` enables a **persistent release keystore** on Android. If you currently have `v1.0.1` installed, uninstall it once before installing `v1.1.0`; every future update will install in place seamlessly.
+
+---
+
 ## Repository Layout
 
 ```text
 WarpStation/
 ├── .github/                 # CI & Release CD (`warp-station-windows-x64.zip`, `WarpStation-android.apk`, `SHA256SUMS.txt`)
-├── CHANGELOG.md             # Release history (v0.1.0 -> v1.0.0)
+├── CHANGELOG.md             # Release history (v0.1.0 -> v1.1.0)
 ├── LICENSE                  # MIT License
 ├── THIRD_PARTY_NOTICES.md   # Open-source dependency attributions
 ├── CONTRIBUTING.md          # Clean-room policy, dev setup, coding invariants, test/QA guide

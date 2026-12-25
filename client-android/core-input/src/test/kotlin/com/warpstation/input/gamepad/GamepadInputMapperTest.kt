@@ -20,4 +20,13 @@ class GamepadInputMapperTest {
         assertEquals(XInputButtons.A, GamepadInputMapper.keyCodeToXInputMask(android.view.KeyEvent.KEYCODE_BUTTON_A))
         assertEquals(XInputButtons.GUIDE, GamepadInputMapper.keyCodeToXInputMask(android.view.KeyEvent.KEYCODE_BUTTON_MODE))
     }
+
+    @Test
+    fun triggerDeadzoneZeroesRestingDriftAndScalesFullPull() {
+        assertEquals(0, GamepadInputMapper.normalizeTriggerAxis(0.0f))
+        assertEquals(0, GamepadInputMapper.normalizeTriggerAxis(0.03f))
+        assertEquals(255, GamepadInputMapper.normalizeTriggerAxis(1.0f))
+        val half = GamepadInputMapper.normalizeTriggerAxis(0.525f)
+        assertTrue("expected ~127, got $half", half in 120..135)
+    }
 }

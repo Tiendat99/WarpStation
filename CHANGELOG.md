@@ -2,6 +2,30 @@
 
 All notable changes to **WarpStation** are documented in this file.
 
+## [v1.1.0] — 2026-12-25
+
+### Highlights & New Features
+- **Accurate Streaming Colorimetry (`SDR` & `HDR10`):**
+  - Switched SDR PC → Android pipeline end-to-end to **BT.709 Full-range (`0–255`)** across `D3D11VideoProcessor` (`DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709` with legacy fallback), Media Foundation HW MFT (`MF_MT_VIDEO_PRIMARIES`, `TRANSFER_FUNCTION`, `YUV_MATRIX`, `NOMINAL_RANGE`), and Android `MediaCodec` (`COLOR_STANDARD_BT709` / `COLOR_TRANSFER_SDR_VIDEO` / `COLOR_RANGE_FULL`).
+  - Kept HDR10 spec-compliant (`BT.2020`, `ST.2084 PQ`, Limited `16–235`) end-to-end.
+- **Smooth Laptop-like Trackpad & Direct Touch Mode:**
+  - Upgraded **Trackpad** mode with cursor acceleration, momentum/inertia scrolling (`postOnAnimation`), double-tap-and-drag, 2-finger pinch-to-zoom (`Ctrl+Wheel`), and 3-finger tap/swipe gestures (`Win+Tab`, `Win+D`, `Alt+Tab`, `Alt+Shift+Tab`).
+  - Added **Direct Touch** mode (`TouchInputMode.DIRECT_TOUCH`) with absolute `0..65535` cursor mapping, drag, `450ms` long-press right-click + haptic tick, and 2-finger scroll/pinch.
+  - Removed `MOUSEEVENTF_VIRTUALDESK` for absolute mouse injection in `sendinput.rs` so touch coordinates map accurately to the streamed primary/FOCUS display.
+- **Esports Gaming Icon Redesign:**
+  - Redesigned `warpstation_logo.svg` (sharp hexagonal shield, symmetric gamepad, warp play prism, speed fins in cyan `#38BDF8` & mint `#34D399` on `#07090F`).
+  - Regenerated seamless 4x-supersampled Windows icons (`app_icon_256.png`, `tray_ready_64.png`, `tray_streaming_64.png`, multi-size `warpstation.ico`) and Android adaptive/monochrome launcher drawables & all `mipmap-*` PNGs.
+- **FOCUS Virtual Display Auto-DPI Scaling (`150%` Default):**
+  - Added configurable `focus_dpi_scale_percent` (`100 / 125 / 150 / 175 / 200%`, default `150%`) in Windows Host Settings (EN/VI).
+  - Applies **only** when a dedicated `IddCx` virtual display is active (never on `SoftFocusFallback` physical monitors); snapshots prior DPI and restores it on clean teardown and out-of-process `--guardian` crash rollback.
+- **Non-Steam Direct Launch Bug Fix:**
+  - Fixed a bug where non-Steam `.exe` games with a non-zero `long_app_id` mistakenly launched Steam (`steam://rungameid/`). Extracted testable `resolve_launch_action()` gated on `launch_via_steam` with unit coverage.
+
+### Reliability & Quality Hardening
+- **Windows Host (`host-rust`):** Cached `ChaCha20Poly1305` cipher instance; hybrid `HighResTimer::sleep` pacing; per-connection `owner_socket_id`; measured FPS telemetry; snapshot perf-tuner GUIDs; `virtual_gdi_name` tracking; guardian `teardown_vdd_by_kind_name`; 64-bit EA storefront roots & Unicode-safe deduplication; `enable_power_plan_tweak` and `opt_in_vigem` defaulting to `false`.
+- **Android Client (`client-android`):** Multi-IP connection & reconnect racing; `lastActiveHostUuid` & `ensureGameDetailArtwork`; `selectBestRefreshMode()`; `HEARTBEAT_ACK_TIMEOUT_MS`; `updateOutputSurface` & HDR colorMode; `QuickMenuOverlay` Right Stick / D-Pad / L3 / R3; `GamepadInputMapper` digital L2/R2, trigger deadzone, per-slot chord, and 5th-controller fix; decoder blacklist & stall watchdog; audio focus & format-change handling; `rttUs`, `droppedStaleFrames`, and EMA decode time metrics.
+- **Persistent Android Release Signing:** Repository `ANDROID_KEYSTORE_*` secrets are now enabled starting with **`v1.1.0`**. *(Users upgrading from `v1.0.1` need to uninstall `v1.0.1` once before installing `v1.1.0`; all future releases update seamlessly in place.)*
+
 ## [v1.0.1] — 2026-12-22
 
 ### Security & Dependency Hardening

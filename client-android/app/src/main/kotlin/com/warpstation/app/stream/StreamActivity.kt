@@ -74,6 +74,9 @@ import com.warpstation.app.ui.theme.WarpStationTheme
 import com.warpstation.input.gamepad.GamepadInputMapper
 import com.warpstation.input.gyro.GyroAimController
 import com.warpstation.input.haptics.HapticsController
+import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import com.warpstation.input.touch.DirectTouchHandler
 import com.warpstation.input.touch.TouchInputMode
 import com.warpstation.input.touch.TouchTrackpadHandler
 import com.warpstation.media.audio.LowLatencyAudioPlayer
@@ -122,6 +125,40 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     private lateinit var hapticsController: HapticsController
     private lateinit var gyroController: GyroAimController
     private lateinit var trackpadHandler: TouchTrackpadHandler
+    private lateinit var directTouchHandler: DirectTouchHandler
+    private var touchTickScheduled = false
+    private var lastTouchTickMs = 0L
+    private val touchTickRunnable = object : Runnable {
+        override fun run() {
+            touchTickScheduled = false
+            if (shuttingDown.get()) return
+            val now = SystemClock.uptimeMillis()
+            val dtMs = (now - lastTouchTickMs).coerceIn(1L, 50L).toFloat()
+            lastTouchTickMs = now
+            var keepGoing = false
+            if (trackpadHandler.hasActiveMomentum()) {
+                keepGoing = trackpadHandler.stepMomentum(dtMs) || keepGoing
+            }
+            if (directTouchHandler.hasActiveMomentum()) {
+                keepGoing = directTouchHandler.stepMomentum(dtMs) || keepGoing
+            }
+            if (directTouchHandler.needsLongPressCheck()) {
+                directTouchHandler.checkLongPress(now)
+                keepGoing = directTouchHandler.needsLongPressCheck() || keepGoing
+            }
+            if (keepGoing) {
+                scheduleTouchTick()
+            }
+        }
+    }
+
+    private fun scheduleTouchTick() {
+        if (!touchTickScheduled && ::surfaceView.isInitialized && !shuttingDown.get()) {
+            touchTickScheduled = true
+            lastTouchTickMs = SystemClock.uptimeMillis()
+            surfaceView.postOnAnimation(touchTickRunnable)
+        }
+    }
 
     @Volatile
     private var tlsClient: HostTlsClient? = null
@@ -203,6 +240,14 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         trackpadHandler = TouchTrackpadHandler { touchEv ->
             mediaClient?.sendInputEvent(touchEv)
         }
+        directTouchHandler = DirectTouchHandler(
+            onHapticTick = {
+                surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+            },
+            onInput = { touchEv ->
+                mediaClient?.sendInputEvent(touchEv)
+            },
+        )
 
         val container = FrameLayout(this).apply {
             setBackgroundColor(AndroidColor.BLACK)
@@ -212,11 +257,25 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             isFocusable = true
             isFocusableInTouchMode = true
             gamepadMapper.attachUnbufferedDispatch(this)
-            setOnTouchListener { _, ev ->
-                if (settingsState.touchMode == TouchInputMode.TRACKPAD && !showQuickMenu && !reconnectingState) {
-                    trackpadHandler.onTouchEvent(ev)
-                } else {
+            setOnTouchListener { view, ev ->
+                if (showQuickMenu || reconnectingState) {
                     false
+                } else {
+                    when (settingsState.touchMode) {
+                        TouchInputMode.TRACKPAD -> {
+                            val handled = trackpadHandler.onTouchEvent(ev)
+                            if (trackpadHandler.hasActiveMomentum()) scheduleTouchTick()
+                            handled
+                        }
+                        TouchInputMode.DIRECT_TOUCH -> {
+                            val handled = directTouchHandler.onTouchEvent(ev, view.width, view.height)
+                            if (directTouchHandler.hasActiveMomentum() || directTouchHandler.needsLongPressCheck()) {
+                                scheduleTouchTick()
+                            }
+                            handled
+                        }
+                        else -> false
+                    }
                 }
             }
         }
@@ -325,12 +384,22 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 ) {
                                     Text(gameName, color = WarpColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     val mbps = String.format(Locale.US, "%.1f", stats.rxBitrateKbps / 1000f)
+                                    val hudText = if (stats.fps > 0) {
+                                        val rttMs = (stats.rttUs / 1000L).toInt()
+                                        val decMs = String.format(Locale.US, "%.1f", stats.avgDecodeTimeUs / 1000f)
+                                        when {
+                                            rttMs > 0 && stats.avgDecodeTimeUs > 0L ->
+                                                warpString(R.string.stream_hud_stats_full, stats.fps, mbps, rttMs, decMs)
+                                            rttMs > 0 ->
+                                                warpString(R.string.stream_hud_stats_rtt, stats.fps, mbps, rttMs)
+                                            else ->
+                                                warpString(R.string.stream_hud_stats, stats.fps, mbps)
+                                        }
+                                    } else {
+                                        negotiatedSummary
+                                    }
                                     Text(
-                                        text = if (stats.fps > 0) {
-                                            "${stats.fps} FPS • $mbps Mbps"
-                                        } else {
-                                            negotiatedSummary
-                                        },
+                                        text = hudText,
                                         color = WarpColors.TextSecondary,
                                         fontSize = 11.sp,
                                     )
@@ -505,6 +574,12 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     override fun onPause() {
+        trackpadHandler.cancelMomentum()
+        directTouchHandler.cancelMomentum()
+        if (::surfaceView.isInitialized) {
+            surfaceView.removeCallbacks(touchTickRunnable)
+            touchTickScheduled = false
+        }
         gyroController.stop()
         hapticsController.stopAll()
         super.onPause()
@@ -526,6 +601,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     override fun surfaceCreated(holder: SurfaceHolder) {
         if (activeSessionId == 0L) {
             startSessionOnSurface(holder)
+        } else {
+            // Rebind the live MediaCodec output surface after returning from brief backgrounding.
+            videoDecoder?.updateOutputSurface(holder.surface)
         }
     }
 
@@ -550,6 +628,10 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         val settings = settingsState
         val clientUuid = prefsStore.getOrCreateClientUuid()
         val hostAddr = intent.getStringExtra(EXTRA_HOST_ADDRESS).orEmpty()
+        val fallbackAddresses = (
+            listOf(hostAddr) +
+                intent.getStringArrayExtra(EXTRA_FALLBACK_ADDRESSES)?.toList().orEmpty()
+            ).map { it.trim() }.filter { it.isNotEmpty() }.distinct()
         val controlPort = intent.getIntExtra(EXTRA_CONTROL_PORT, ProtoConstants.DEFAULT_CONTROL_PORT)
         val certFp = intent.getStringExtra(EXTRA_CERT_FP)
         val gameId = intent.getStringExtra(EXTRA_GAME_ID) ?: "desktop"
@@ -615,6 +697,13 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                 runOnUiThread {
                     if (!isDestroyed && !isFinishing) {
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                            window.colorMode = if (ack.hdrMode == HdrMode.Hdr10) {
+                                android.content.pm.ActivityInfo.COLOR_MODE_HDR
+                            } else {
+                                android.content.pm.ActivityInfo.COLOR_MODE_DEFAULT
+                            }
+                        }
                         applyDisplayFramingLayout(settings.framingMode, settings.avoidCameraCutout, displayProfile.safeInsets)
                         DisplayProfileProbe.lockRefreshRate(this@StreamActivity, holder.surface, ack.negotiatedFps)
                         powerWifiGuard.acquire()
@@ -634,7 +723,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     },
                 )
                 videoDecoder = dec
-                val aud = LowLatencyAudioPlayer()
+                val aud = LowLatencyAudioPlayer(this@StreamActivity)
                 audioPlayer = aud
                 val keyBytes = HexCodec.decode(ack.aeadSessionKeyHex)
                 val mc = MediaStreamClient(
@@ -655,7 +744,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                     mc.pointerState.collect { pointerOverlayState.value = it }
                 }
                 scope.launch {
-                    listenControlEvents(tls, hostAddr, controlPort, certFp, clientUuid)
+                    listenControlEvents(tls, fallbackAddresses, controlPort, certFp, clientUuid)
                 }
             }.onFailure {
                 runCatching { localTls?.close() }
@@ -670,18 +759,24 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private suspend fun listenControlEvents(
         initialTls: HostTlsClient,
-        hostAddr: String,
+        hostAddresses: List<String>,
         controlPort: Int,
         certFp: String?,
         clientUuid: String,
     ) {
         var tls = initialTls
         var lastHeartbeatSentMs = 0L
+        var lastHeartbeatAckMs = System.currentTimeMillis()
         while (!shuttingDown.get() && scope.isActive) {
             tls.setReadTimeout(250)
             var explicitStop = false
+            lastHeartbeatAckMs = System.currentTimeMillis()
             while (!shuttingDown.get() && scope.isActive) {
                 val nowMs = System.currentTimeMillis()
+                // Detect silent Wi-Fi drops (no FIN/RST) promptly instead of stalling on TCP write timeouts.
+                if (nowMs - lastHeartbeatAckMs > HEARTBEAT_ACK_TIMEOUT_MS) {
+                    break
+                }
                 if (nowMs - lastHeartbeatSentMs >= 2000L) {
                     lastHeartbeatSentMs = nowMs
                     runCatching {
@@ -698,6 +793,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
                 when (msg) {
                     is ControlMessage.HeartbeatAck -> {
+                        lastHeartbeatAckMs = System.currentTimeMillis()
                         val rtt = (System.nanoTime() / 1000L) - msg.timestampUs
                         if (rtt in 1L..5_000_000L) {
                             lastHeartbeatRttUs = rtt
@@ -741,18 +837,23 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
             var resumedTls: HostTlsClient? = null
             val deadline = System.currentTimeMillis() + 15_000L
             while (!shuttingDown.get() && scope.isActive && System.currentTimeMillis() < deadline) {
-                val candidate = runCatching {
-                    val c = HostTlsClient.connect(hostAddr, controlPort, expectedFingerprintHex = certFp, connectTimeoutMs = 1500)
-                    c.hello(clientUuid, android.os.Build.MODEL)
-                    val avail = c.sessionResumeCheck(clientUuid)
-                    if (avail != null) {
-                        c.requestIdr(activeSessionId, "instant_resume")
-                        c
-                    } else {
-                        c.close()
-                        null
-                    }
-                }.getOrNull()
+                var candidate: HostTlsClient? = null
+                for (addr in hostAddresses) {
+                    if (shuttingDown.get() || !scope.isActive) break
+                    candidate = runCatching {
+                        val c = HostTlsClient.connect(addr, controlPort, expectedFingerprintHex = certFp, connectTimeoutMs = 1500)
+                        c.hello(clientUuid, android.os.Build.MODEL)
+                        val avail = c.sessionResumeCheck(clientUuid)
+                        if (avail != null) {
+                            c.requestIdr(activeSessionId, "instant_resume")
+                            c
+                        } else {
+                            c.close()
+                            null
+                        }
+                    }.getOrNull()
+                    if (candidate != null) break
+                }
                 if (candidate != null) {
                     resumedTls = candidate
                     break
@@ -913,7 +1014,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     }
 
     companion object {
+        private const val HEARTBEAT_ACK_TIMEOUT_MS = 6500L
         const val EXTRA_HOST_ADDRESS = "com.warpstation.app.EXTRA_HOST_ADDRESS"
+        const val EXTRA_FALLBACK_ADDRESSES = "com.warpstation.app.EXTRA_FALLBACK_ADDRESSES"
         const val EXTRA_CONTROL_PORT = "com.warpstation.app.EXTRA_CONTROL_PORT"
         const val EXTRA_CERT_FP = "com.warpstation.app.EXTRA_CERT_FP"
         const val EXTRA_GAME_ID = "com.warpstation.app.EXTRA_GAME_ID"
