@@ -213,64 +213,6 @@ pub fn query_host_cursor_snapshot() -> Option<HostCursorSnapshot> {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn gyro_accumulator_preserves_fractional_mickeys() {
-        let mut inj = SendInputInjector::default();
-        // 50 mdeg = 0.05 deg * 12 = 0.6 px * 0.85 = 0.51 px -> 0 on first call, 1 on second.
-        let ev = InputEventKind::GyroAim {
-            delta_yaw_mdeg: 50,
-            delta_pitch_mdeg: 0,
-            ads_active: false,
-        };
-        let _ = inj.inject(&ev);
-        assert!(inj.gyro_yaw_remainder > 0.4 && inj.gyro_yaw_remainder < 0.6);
-    }
-
-    #[test]
-    fn query_cursor_returns_valid_struct_or_none_headlessly() {
-        let _ = query_host_cursor_snapshot();
-    }
-
-    #[test]
-    fn gamepad_to_kbm_mapper_tracks_state_transitions_and_deadzone() {
-        let mut mapper = GamepadToKbMouseMapper::default();
-        let gp = GamepadState {
-            controller_index: 0,
-            buttons: xinput_buttons::A,
-            left_trigger: 0,
-            right_trigger: 200,
-            thumb_lx: 0,
-            thumb_ly: 28_000,
-            thumb_rx: 18_000,
-            thumb_ry: 0,
-        };
-        let events = mapper.compute_delta_events(&gp);
-        assert!(events.iter().any(|e| matches!(
-            e,
-            InputEventKind::KeyboardKey {
-                scan_code: 0x11,
-                pressed: true,
-                ..
-            }
-        )));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            InputEventKind::MouseButton {
-                button: 1,
-                pressed: true
-            }
-        )));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            InputEventKind::MouseMove { dx, .. } if *dx > 0
-        )));
-    }
-}
-
 /// Zero-driver `GamepadBackend` translating Android `GamepadState` into `SendInput` WASD + Mouse
 /// for keyboard-only PC games and Steam Big Picture navigation (`docs/PLAN.md §4.2`).
 #[derive(Debug, Default)]
@@ -413,5 +355,63 @@ impl GamepadBackend for GamepadToKbMouseMapper {
     fn disconnect_slot(&mut self, _slot: u8) -> Result<(), StreamError> {
         let zero = GamepadState::default();
         self.set_state(&zero)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gyro_accumulator_preserves_fractional_mickeys() {
+        let mut inj = SendInputInjector::default();
+        // 50 mdeg = 0.05 deg * 12 = 0.6 px * 0.85 = 0.51 px -> 0 on first call, 1 on second.
+        let ev = InputEventKind::GyroAim {
+            delta_yaw_mdeg: 50,
+            delta_pitch_mdeg: 0,
+            ads_active: false,
+        };
+        let _ = inj.inject(&ev);
+        assert!(inj.gyro_yaw_remainder > 0.4 && inj.gyro_yaw_remainder < 0.6);
+    }
+
+    #[test]
+    fn query_cursor_returns_valid_struct_or_none_headlessly() {
+        let _ = query_host_cursor_snapshot();
+    }
+
+    #[test]
+    fn gamepad_to_kbm_mapper_tracks_state_transitions_and_deadzone() {
+        let mut mapper = GamepadToKbMouseMapper::default();
+        let gp = GamepadState {
+            controller_index: 0,
+            buttons: xinput_buttons::A,
+            left_trigger: 0,
+            right_trigger: 200,
+            thumb_lx: 0,
+            thumb_ly: 28_000,
+            thumb_rx: 18_000,
+            thumb_ry: 0,
+        };
+        let events = mapper.compute_delta_events(&gp);
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEventKind::KeyboardKey {
+                scan_code: 0x11,
+                pressed: true,
+                ..
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEventKind::MouseButton {
+                button: 1,
+                pressed: true
+            }
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            InputEventKind::MouseMove { dx, .. } if *dx > 0
+        )));
     }
 }
