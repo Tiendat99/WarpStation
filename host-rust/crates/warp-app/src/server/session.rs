@@ -252,6 +252,8 @@ struct SessionRuntime {
     uac_secure_desktop: AtomicBool,
     gamepad_backend: Mutex<Option<Box<dyn GamepadBackend>>>,
     rumble_queue: Mutex<Vec<GamepadRumble>>,
+    pointer_shape_queue: Mutex<Vec<warp_proto::control::ControlMessage>>,
+    last_pointer_shape_id: std::sync::atomic::AtomicU32,
 }
 
 /// Owned streaming runtime coordinating worker threads, guards, and atomic teardown.
@@ -313,11 +315,14 @@ impl ActiveStreamSession {
         let mut aead_key = [0u8; AEAD_KEY_LEN];
         OsRng.fill_bytes(&mut aead_key);
 
-        let mut negotiated = DisplayNegotiator::negotiate(
-            &params.display_profile,
-            &params.focus_mode,
-            params.hdr_mode == HdrMode::Hdr10,
-        );
+        let host_hdr_active = warp_win::watchdog::is_output_hdr_active(None);
+        let allow_hdr = params.hdr_mode == HdrMode::Hdr10 && host_hdr_active;
+        crate::logger::log_info(&format!(
+            "Session {} color negotiation: client_hdr={:?}, host_hdr_active={host_hdr_active}, allow_hdr={allow_hdr}",
+            params.session_id, params.hdr_mode
+        ));
+        let mut negotiated =
+            DisplayNegotiator::negotiate(&params.display_profile, &params.focus_mode, allow_hdr);
 
         let guardian = std::env::current_exe()
             .ok()
@@ -331,7 +336,7 @@ impl ActiveStreamSession {
             &paths.active_focus_snapshot_json,
             &params.display_profile,
             &params.focus_mode,
-            params.hdr_mode == HdrMode::Hdr10,
+            allow_hdr,
             params.focus_dpi_scale_percent,
         )
         .map_err(|e| format!("FocusDisplaySession::activate: {e}"))?;
@@ -424,6 +429,8 @@ impl ActiveStreamSession {
             uac_secure_desktop: AtomicBool::new(false),
             gamepad_backend: Mutex::new(Some(gamepad)),
             rumble_queue: Mutex::new(Vec::new()),
+            pointer_shape_queue: Mutex::new(Vec::new()),
+            last_pointer_shape_id: std::sync::atomic::AtomicU32::new(0),
         });
 
         let mut workers = Vec::new();
@@ -502,6 +509,16 @@ impl ActiveStreamSession {
     pub fn drain_rumbles(&self) -> Vec<GamepadRumble> {
         self.runtime
             .rumble_queue
+            .lock()
+            .map(|mut q| std::mem::take(&mut *q))
+            .unwrap_or_default()
+    }
+
+    /// Drains pending reliable `ControlMessage::PointerShape` updates for TLS delivery.
+    #[must_use]
+    pub fn drain_pointer_shapes(&self) -> Vec<warp_proto::control::ControlMessage> {
+        self.runtime
+            .pointer_shape_queue
             .lock()
             .map(|mut q| std::mem::take(&mut *q))
             .unwrap_or_default()
@@ -1004,12 +1021,20 @@ fn run_video_loop(
             break;
         };
 
-        let CaptureStatus::Frame(captured) = status else {
-            if matches!(status, CaptureStatus::SecureDesktopActive) {
+        let captured = match status {
+            CaptureStatus::Frame(captured) => captured,
+            CaptureStatus::PointerOnly(ptr_update) => {
+                if let Some(dst) = rt.client_udp_addr.lock().ok().and_then(|g| *g) {
+                    emit_pointer_update(&tx_sock, dst, rt, &ptr_update);
+                }
+                continue;
+            }
+            CaptureStatus::SecureDesktopActive => {
                 rt.uac_secure_desktop.store(true, Ordering::Release);
                 std::thread::sleep(Duration::from_millis(40));
+                continue;
             }
-            continue;
+            _ => continue,
         };
         rt.uac_secure_desktop.store(false, Ordering::Release);
 
@@ -1017,17 +1042,9 @@ fn run_video_loop(
             continue;
         };
 
-        // Stream decoupled hardware cursor (`PointerUpdate`) whenever position or shape changed.
-        if let Some(ptr_update) = &captured.pointer
-            && let Ok(ptr_payload) = ptr_update.encode()
-        {
-            let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
-            let hdr = UdpHeader::new(PacketType::PointerUpdate, 0, rt.session_id, seq);
-            if let Ok(dgram) =
-                seal_with_cipher(&cipher, PacketDirection::HostToClient, &hdr, &ptr_payload)
-            {
-                let _ = tx_sock.send_to(&dgram, dst);
-            }
+        // Stream decoupled hardware cursor: position over UDP (tiny), bitmap shape over reliable TLS.
+        if let Some(ptr_update) = &captured.pointer {
+            emit_pointer_update(&tx_sock, dst, rt, ptr_update);
         }
 
         let Ok(surface) = converter.convert_to_ring_surface(&captured.texture, captured.format)
@@ -1116,6 +1133,62 @@ fn run_video_loop(
             {
                 let _ = tx_sock.send_to(&dgram, dst);
             }
+        }
+    }
+}
+
+fn emit_pointer_update(
+    tx_sock: &UdpSocket,
+    dst: SocketAddr,
+    rt: &SessionRuntime,
+    ptr_update: &warp_proto::media::PointerUpdate,
+) {
+    let cipher = new_aead_cipher(&rt.aead_key);
+    // 1. Send tiny position-only PointerUpdate over UDP (never fragmented / never truncated).
+    let pos_only = warp_proto::media::PointerUpdate {
+        visible: ptr_update.visible,
+        x: ptr_update.x,
+        y: ptr_update.y,
+        hotspot_x: ptr_update.hotspot_x,
+        hotspot_y: ptr_update.hotspot_y,
+        shape_id: ptr_update.shape_id,
+        width: 0,
+        height: 0,
+        bgra_pixels: Vec::new(),
+    };
+    if let Ok(ptr_payload) = pos_only.encode() {
+        let seq = rt.shared_packet_seq.fetch_add(1, Ordering::Relaxed);
+        let hdr = UdpHeader::new(PacketType::PointerUpdate, 0, rt.session_id, seq);
+        if let Ok(dgram) =
+            seal_with_cipher(&cipher, PacketDirection::HostToClient, &hdr, &ptr_payload)
+        {
+            let _ = tx_sock.send_to(&dgram, dst);
+        }
+    }
+
+    // 2. Push bitmap shape reliably over TLS whenever shape_id changes (capped at 128x128).
+    if !ptr_update.bgra_pixels.is_empty()
+        && ptr_update.shape_id != 0
+        && ptr_update.width > 0
+        && ptr_update.height > 0
+        && ptr_update.width <= 128
+        && ptr_update.height <= 128
+        && rt.last_pointer_shape_id.load(Ordering::Acquire) != ptr_update.shape_id
+    {
+        rt.last_pointer_shape_id
+            .store(ptr_update.shape_id, Ordering::Release);
+        let msg = warp_proto::control::ControlMessage::PointerShape {
+            shape_id: ptr_update.shape_id,
+            width: ptr_update.width,
+            height: ptr_update.height,
+            hotspot_x: ptr_update.hotspot_x,
+            hotspot_y: ptr_update.hotspot_y,
+            bgra_hex: warp_proto::encode_hex_lower(&ptr_update.bgra_pixels),
+        };
+        if let Ok(mut q) = rt.pointer_shape_queue.lock() {
+            // Keep only the latest pending shape so slow TLS links never build cursor lag.
+            q.clear();
+            q.push(msg);
         }
     }
 }

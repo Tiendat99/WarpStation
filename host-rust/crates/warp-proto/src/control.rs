@@ -227,6 +227,15 @@ pub enum ControlMessage {
         low_freq_motor: u16,
         high_freq_motor: u16,
     },
+    /// Reliable hardware cursor shape delivered over TLS so large BGRA bitmaps never truncate on UDP.
+    PointerShape {
+        shape_id: u32,
+        width: u16,
+        height: u16,
+        hotspot_x: u16,
+        hotspot_y: u16,
+        bgra_hex: String,
+    },
     SessionResumeCheck {
         client_uuid: String,
     },

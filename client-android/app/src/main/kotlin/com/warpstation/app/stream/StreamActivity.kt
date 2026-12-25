@@ -16,6 +16,7 @@ import android.view.SurfaceView
 import android.view.WindowManager
 import android.widget.FrameLayout
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -47,7 +48,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -58,6 +61,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import com.warpstation.app.R
+import com.warpstation.app.debug.CrashGuard
 import com.warpstation.app.data.ClientPrefsStore
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.data.DisplayFramingMode
@@ -206,6 +210,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.install(this)
         prefsStore = ClientPrefsStore(this)
         settingsState = prefsStore.loadSettings()
         negotiatedSummary = s(R.string.stream_connecting)
@@ -242,7 +247,11 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         }
         directTouchHandler = DirectTouchHandler(
             onHapticTick = {
-                surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                if (::surfaceView.isInitialized) {
+                    runCatching {
+                        surfaceView.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    }
+                }
             },
             onInput = { touchEv ->
                 mediaClient?.sendInputEvent(touchEv)
@@ -321,29 +330,37 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         }
 
                         Box(modifier = Modifier.fillMaxSize()) {
-                            // Decoupled zero-lag Hardware Cursor Overlay
+                            // Decoupled zero-lag Hardware Cursor Overlay (with crisp vector fallback so cursor never vanishes!)
                             pointer?.let { ptr ->
                                 val bmp = cachedCursorBitmap
-                                if (ptr.visible && bmp != null && streamWidth > 0 && streamHeight > 0) {
+                                if (ptr.visible && streamWidth > 0 && streamHeight > 0) {
                                     val viewW = surfaceView.width.takeIf { it > 0 } ?: streamWidth
                                     val viewH = surfaceView.height.takeIf { it > 0 } ?: streamHeight
                                     val leftOff = surfaceView.left
                                     val topOff = surfaceView.top
-                                    val wDp = with(density) { ptr.width.toDp() }.coerceAtMost(42.dp)
-                                    val hDp = with(density) { ptr.height.toDp() }.coerceAtMost(42.dp)
-                                    val wPx = with(density) { wDp.toPx() }
-                                    val hPx = with(density) { hDp.toPx() }
-                                    val hotXScaled = if (ptr.width > 0) ptr.hotspotX * (wPx / ptr.width) else 0f
-                                    val hotYScaled = if (ptr.height > 0) ptr.hotspotY * (hPx / ptr.height) else 0f
-                                    val px = (leftOff + ptr.x.toFloat() / streamWidth * viewW - hotXScaled).roundToInt()
-                                    val py = (topOff + ptr.y.toFloat() / streamHeight * viewH - hotYScaled).roundToInt()
-                                    Image(
-                                        bitmap = bmp,
-                                        contentDescription = null,
-                                        modifier = Modifier
-                                            .offset { IntOffset(px, py) }
-                                            .size(wDp, hDp),
-                                    )
+                                    if (bmp != null) {
+                                        val wDp = with(density) { ptr.width.toDp() }.coerceAtMost(42.dp)
+                                        val hDp = with(density) { ptr.height.toDp() }.coerceAtMost(42.dp)
+                                        val wPx = with(density) { wDp.toPx() }
+                                        val hPx = with(density) { hDp.toPx() }
+                                        val hotXScaled = if (ptr.width > 0) ptr.hotspotX * (wPx / ptr.width) else 0f
+                                        val hotYScaled = if (ptr.height > 0) ptr.hotspotY * (hPx / ptr.height) else 0f
+                                        val px = (leftOff + ptr.x.toFloat() / streamWidth * viewW - hotXScaled).roundToInt()
+                                        val py = (topOff + ptr.y.toFloat() / streamHeight * viewH - hotYScaled).roundToInt()
+                                        Image(
+                                            bitmap = bmp,
+                                            contentDescription = null,
+                                            modifier = Modifier
+                                                .offset { IntOffset(px, py) }
+                                                .size(wDp, hDp),
+                                        )
+                                    } else {
+                                        val px = (leftOff + ptr.x.toFloat() / streamWidth * viewW).roundToInt()
+                                        val py = (topOff + ptr.y.toFloat() / streamHeight * viewH).roundToInt()
+                                        FallbackVectorCursor(
+                                            modifier = Modifier.offset { IntOffset(px, py) },
+                                        )
+                                    }
                                 }
                             }
 
@@ -382,7 +399,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
-                                    Text(gameName, color = WarpColors.TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                                    Text(gameName, color = WarpColors.OnDarkScrim, fontWeight = FontWeight.Bold, fontSize = 12.sp)
                                     val mbps = String.format(Locale.US, "%.1f", stats.rxBitrateKbps / 1000f)
                                     val hudText = if (stats.fps > 0) {
                                         val rttMs = (stats.rttUs / 1000L).toInt()
@@ -400,7 +417,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                                     }
                                     Text(
                                         text = hudText,
-                                        color = WarpColors.TextSecondary,
+                                        color = Color(0xFFCBD5E1),
                                         fontSize = 11.sp,
                                     )
                                     if (uacActiveState) {
@@ -414,14 +431,50 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                                 }
                             }
 
-                            OutlinedButton(
+                            Row(
                                 modifier = Modifier
                                     .align(Alignment.TopEnd)
                                     .then(hudCutoutMod)
                                     .padding(12.dp),
-                                onClick = { showQuickMenu = !showQuickMenu },
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(warpString(R.string.stream_menu_btn), fontSize = 11.sp)
+                                val modeLabel = when (settingsState.touchMode) {
+                                    TouchInputMode.DIRECT_TOUCH -> "Direct"
+                                    TouchInputMode.TRACKPAD -> "Trackpad"
+                                    TouchInputMode.VIRTUAL_PAD -> "Pad"
+                                    TouchInputMode.OFF -> "Off"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .background(Color(0xBB0E121B), RoundedCornerShape(10.dp))
+                                        .border(1.dp, WarpColors.Primary.copy(alpha = 0.7f), RoundedCornerShape(10.dp))
+                                        .clickable {
+                                            val nextMode = when (settingsState.touchMode) {
+                                                TouchInputMode.DIRECT_TOUCH -> TouchInputMode.TRACKPAD
+                                                TouchInputMode.TRACKPAD -> TouchInputMode.VIRTUAL_PAD
+                                                TouchInputMode.VIRTUAL_PAD -> TouchInputMode.DIRECT_TOUCH
+                                                TouchInputMode.OFF -> TouchInputMode.DIRECT_TOUCH
+                                            }
+                                            val updated = settingsState.copy(touchMode = nextMode)
+                                            settingsState = updated
+                                            prefsStore.saveSettings(updated)
+                                            applyRuntimeSettings(updated)
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                                ) {
+                                    Text(
+                                        text = modeLabel,
+                                        color = Color(0xFFA78BFA),
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 11.sp,
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = { showQuickMenu = !showQuickMenu },
+                                ) {
+                                    Text(warpString(R.string.stream_menu_btn), fontSize = 11.sp)
+                                }
                             }
 
                             if (connectFailedState && !reconnectingState) {
@@ -464,7 +517,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                                             ) {
                                                 Text(
                                                     text = warpString(R.string.action_retry),
-                                                    color = WarpColors.Background,
+                                                    color = WarpColors.OnAccent,
                                                     fontWeight = FontWeight.Bold,
                                                 )
                                             }
@@ -512,7 +565,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                                         ) {
                                             Text(
                                                 text = warpString(R.string.action_leave),
-                                                color = WarpColors.Background,
+                                                color = WarpColors.OnAccent,
                                                 fontWeight = FontWeight.Bold,
                                             )
                                         }
@@ -663,7 +716,9 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                 tlsClient = tls
                 tls.hello(clientUuid, android.os.Build.MODEL)
 
-                val hdrMode = if (displayProfile.hdrCapabilities.hdr10) HdrMode.Hdr10 else HdrMode.Sdr8Bit
+                // Only request HDR10 when user explicitly enabled HDR AND device supports HDR10.
+                // Prevents washed-out colors on HDR OLED phones streaming from SDR Windows desktops.
+                val hdrMode = if (settings.enableHdr && displayProfile.hdrCapabilities.hdr10) HdrMode.Hdr10 else HdrMode.Sdr8Bit
                 val ack = tls.startSession(
                     ControlMessage.StartSession(
                         gameId = gameId,
@@ -810,6 +865,21 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
                         focusActiveState = msg.focusActive
                         uacActiveState = msg.uacSecureDesktop
                     }
+                    is ControlMessage.PointerShape -> {
+                        if (msg.width in 1..128 && msg.height in 1..128) {
+                            runCatching {
+                                val pixels = HexCodec.decode(msg.bgraHex)
+                                mediaClient?.updatePointerShape(
+                                    shapeId = msg.shapeId,
+                                    width = msg.width,
+                                    height = msg.height,
+                                    hotspotX = msg.hotspotX,
+                                    hotspotY = msg.hotspotY,
+                                    bgraPixels = pixels,
+                                )
+                            }
+                        }
+                    }
                     is ControlMessage.ClipboardSync -> {
                         if (msg.text.isNotEmpty() && msg.text != lastRemoteClipboardText) {
                             lastRemoteClipboardText = msg.text
@@ -877,6 +947,7 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
 
     private fun bgraToImageBitmap(width: Int, height: Int, bgra: ByteArray): ImageBitmap? =
         runCatching {
+            if (width !in 1..128 || height !in 1..128) return null
             val count = width * height
             if (bgra.size < count * 4) return null
             val argb = IntArray(count)
@@ -1021,5 +1092,25 @@ class StreamActivity : ComponentActivity(), SurfaceHolder.Callback {
         const val EXTRA_CERT_FP = "com.warpstation.app.EXTRA_CERT_FP"
         const val EXTRA_GAME_ID = "com.warpstation.app.EXTRA_GAME_ID"
         const val EXTRA_GAME_NAME = "com.warpstation.app.EXTRA_GAME_NAME"
+    }
+}
+
+@androidx.compose.runtime.Composable
+private fun FallbackVectorCursor(modifier: Modifier = Modifier) {
+    Canvas(modifier = modifier.size(22.dp)) {
+        val w = size.width
+        val h = size.height
+        val path = Path().apply {
+            moveTo(0f, 0f)
+            lineTo(0f, h * 0.88f)
+            lineTo(w * 0.28f, h * 0.64f)
+            lineTo(w * 0.48f, h * 0.96f)
+            lineTo(w * 0.60f, h * 0.90f)
+            lineTo(w * 0.40f, h * 0.58f)
+            lineTo(w * 0.76f, h * 0.58f)
+            close()
+        }
+        drawPath(path = path, color = Color(0xFF07090F), style = Stroke(width = 3.2f))
+        drawPath(path = path, color = Color(0xFFF8FAFC))
     }
 }

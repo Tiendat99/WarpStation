@@ -404,10 +404,11 @@ class TouchTrackpadHandler(
 }
 
 /**
- * Direct laptop-touchscreen handler:
- * - 1-finger tap -> moves cursor directly to touch point & Left Click
- * - 1-finger drag -> Left Button hold + continuous absolute tracking
- * - 1-finger stationary long-press (450ms) -> Right Click (+ optional haptic tick)
+ * Windows touchscreen-style Direct Touch handler:
+ * - 1-finger quick tap -> moves cursor directly to touch point & Left Click
+ * - 1-finger stationary long-press (450ms) -> moves cursor & Right Click (+ optional haptic tick)
+ * - 1-finger swipe -> smooth vertical & horizontal scroll with inertia/momentum (never accidental drag!)
+ * - 1-finger double-tap & drag -> holds Left Mouse button for dragging windows / selecting text
  * - 2-finger tap -> Right Click
  * - 2-finger slide -> smooth vertical & horizontal scroll with inertia/momentum
  * - 2-finger pinch -> Ctrl + MouseWheel zoom
@@ -425,8 +426,13 @@ class DirectTouchHandler(
     private var maxPointers = 0
     private var activeSingleFinger = false
     private var dragging = false
+    private var scrollingOneFinger = false
     private var longPressFired = false
     private var movedBeyondTap = false
+
+    private var lastTapUpTimeMs = -10_000L
+    private var lastTapUpX = 0f
+    private var lastTapUpY = 0f
 
     private var scrollRemX = 0f
     private var scrollRemY = 0f
@@ -444,7 +450,7 @@ class DirectTouchHandler(
         abs(scrollVelX) >= 45f || abs(scrollVelY) >= 45f
 
     fun needsLongPressCheck(): Boolean =
-        activeSingleFinger && !dragging && !longPressFired && maxPointers == 1
+        activeSingleFinger && !dragging && !scrollingOneFinger && !longPressFired && maxPointers == 1
 
     fun cancelMomentum() {
         scrollVelX = 0f
@@ -500,11 +506,27 @@ class DirectTouchHandler(
                 maxPointers = 1
                 activeSingleFinger = true
                 dragging = false
+                scrollingOneFinger = false
                 longPressFired = false
                 movedBeyondTap = false
                 pinchActive = false
                 pinchZoomRem = 0f
                 emitAbsoluteMove(event.x, event.y, viewW, viewH)
+
+                // Double-tap-and-drag: hold Left Mouse button immediately for real dragging/selecting
+                if (isDoubleTapCandidate(
+                        nowMs = event.eventTime,
+                        lastTapMs = lastTapUpTimeMs,
+                        x = event.x,
+                        y = event.y,
+                        lastX = lastTapUpX,
+                        lastY = lastTapUpY,
+                    )
+                ) {
+                    dragging = true
+                    onInput(InputEventKind.MouseButton(button = 1, pressed = true))
+                    lastTapUpTimeMs = -10_000L
+                }
                 return true
             }
             MotionEvent.ACTION_POINTER_DOWN -> {
@@ -512,6 +534,7 @@ class DirectTouchHandler(
                     onInput(InputEventKind.MouseButton(button = 1, pressed = false))
                     dragging = false
                 }
+                scrollingOneFinger = false
                 activeSingleFinger = false
                 maxPointers = maxPointers.coerceAtLeast(event.pointerCount)
                 val cx = centroidX(event)
@@ -562,23 +585,16 @@ class DirectTouchHandler(
                             TouchTrackpadHandler.emitCtrlWheelZoom(steps, onInput)
                         }
                     } else {
-                        val instVx = (dxRaw / dtMs) * 1000f
-                        val instVy = (dyRaw / dtMs) * 1000f
-                        scrollVelX = scrollVelX * 0.45f + instVx * 0.55f
-                        scrollVelY = scrollVelY * 0.45f + instVy * 0.55f
-                        val (wx, wy) = TouchTrackpadHandler.quantizeScrollDelta(dxRaw, dyRaw, scrollRemX, scrollRemY)
-                        scrollRemX = wx.second
-                        scrollRemY = wy.second
-                        if (wx.first != 0 || wy.first != 0) {
-                            onInput(InputEventKind.MouseWheel(wx.first.toShort(), wy.first.toShort()))
-                        }
+                        emitScrollSample(dxRaw, dyRaw, dtMs)
                     }
                 } else if (activeSingleFinger && !longPressFired) {
-                    if (movedBeyondTap && !dragging) {
-                        dragging = true
-                        onInput(InputEventKind.MouseButton(button = 1, pressed = true))
+                    if (dragging) {
+                        emitAbsoluteMove(event.x, event.y, viewW, viewH)
+                    } else if (movedBeyondTap) {
+                        // Windows touchscreen feel: 1-finger swipe scrolls smoothly instead of dragging!
+                        scrollingOneFinger = true
+                        emitScrollSample(dxRaw, dyRaw, dtMs)
                     }
-                    emitAbsoluteMove(event.x, event.y, viewW, viewH)
                 }
                 return true
             }
@@ -596,15 +612,26 @@ class DirectTouchHandler(
                 if (dragging) {
                     emitAbsoluteMove(event.x, event.y, viewW, viewH)
                     onInput(InputEventKind.MouseButton(button = 1, pressed = false))
-                } else if (!longPressFired && !movedBeyondTap) {
+                } else if (!longPressFired && !movedBeyondTap && !scrollingOneFinger) {
                     val button = if (maxPointers >= 2) 2 else 1
                     onInput(InputEventKind.MouseButton(button = button, pressed = true))
                     onInput(InputEventKind.MouseButton(button = button, pressed = false))
+                    if (button == 1) {
+                        lastTapUpTimeMs = event.eventTime
+                        lastTapUpX = event.x
+                        lastTapUpY = event.y
+                    }
                 }
-                val keepInertia = maxPointers == 2 && !pinchActive
-                if (!keepInertia) cancelMomentum()
+                val keepInertia = (scrollingOneFinger || maxPointers == 2) && !pinchActive && !dragging
+                if (keepInertia) {
+                    scrollVelX = scrollVelX.coerceIn(-4200f, 4200f)
+                    scrollVelY = scrollVelY.coerceIn(-4200f, 4200f)
+                } else {
+                    cancelMomentum()
+                }
                 activeSingleFinger = false
                 dragging = false
+                scrollingOneFinger = false
                 longPressFired = false
                 movedBeyondTap = false
                 maxPointers = 0
@@ -618,6 +645,7 @@ class DirectTouchHandler(
                 }
                 activeSingleFinger = false
                 dragging = false
+                scrollingOneFinger = false
                 longPressFired = false
                 movedBeyondTap = false
                 maxPointers = 0
@@ -628,6 +656,19 @@ class DirectTouchHandler(
             }
         }
         return false
+    }
+
+    private fun emitScrollSample(dxRaw: Float, dyRaw: Float, dtMs: Float) {
+        val instVx = (dxRaw / dtMs) * 1000f
+        val instVy = (dyRaw / dtMs) * 1000f
+        scrollVelX = scrollVelX * 0.45f + instVx * 0.55f
+        scrollVelY = scrollVelY * 0.45f + instVy * 0.55f
+        val (wx, wy) = TouchTrackpadHandler.quantizeScrollDelta(dxRaw, dyRaw, scrollRemX, scrollRemY)
+        scrollRemX = wx.second
+        scrollRemY = wy.second
+        if (wx.first != 0 || wy.first != 0) {
+            onInput(InputEventKind.MouseWheel(wx.first.toShort(), wy.first.toShort()))
+        }
     }
 
     private fun emitAbsoluteMove(x: Float, y: Float, viewW: Int, viewH: Int) {
@@ -644,8 +685,20 @@ class DirectTouchHandler(
     }
 
     companion object {
-        private const val TOUCH_SLOP_PX = 16f
+        private const val TOUCH_SLOP_PX = 18f
         private const val LONG_PRESS_MS = 450L
+        private const val DOUBLE_TAP_WINDOW_MS = 300L
+        private const val DOUBLE_TAP_SLOP_PX = 56f
+
+        fun isDoubleTapCandidate(
+            nowMs: Long,
+            lastTapMs: Long,
+            x: Float,
+            y: Float,
+            lastX: Float,
+            lastY: Float,
+        ): Boolean = (nowMs - lastTapMs) in 0L..DOUBLE_TAP_WINDOW_MS &&
+            hypot(x - lastX, y - lastY) <= DOUBLE_TAP_SLOP_PX
     }
 }
 

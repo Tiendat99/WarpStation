@@ -141,7 +141,7 @@ jobs:
       - name: Build R8 Release APK & run unit tests
         working-directory: client-android
         env:
-          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '1.1.0' }}
+          WARP_VERSION_NAME: ${{ github.event.inputs.tag || (github.ref_type == 'tag' && github.ref_name) || '1.2.0' }}
         run: |
           chmod +x gradlew
           VER_CLEAN="${WARP_VERSION_NAME#v}"

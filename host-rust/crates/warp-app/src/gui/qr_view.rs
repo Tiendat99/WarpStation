@@ -91,7 +91,7 @@ pub fn render_qr_view(
                             div()
                                 .size(px(248.0))
                                 .rounded(px(10.0))
-                                .bg(c_starlight())
+                                .bg(gpui::rgba(0xFFFF_FFFF))
                                 .p_2()
                                 .flex()
                                 .items_center()
@@ -103,7 +103,7 @@ pub fn render_qr_view(
                                     d.child(
                                         div()
                                             .text_xs()
-                                            .text_color(c_void_canvas())
+                                            .text_color(gpui::rgba(0x1812_2BFF))
                                             .child(strings.refresh_qr),
                                     )
                                 }),

@@ -30,6 +30,7 @@ class ClientSettingsTest {
     fun defaultClientSettingsEnableFocusImmediatePacingAndEmbeddedShim() {
         val defaults = ClientSettings()
         assertTrue(defaults.focusEnabled)
+        assertTrue(!defaults.enableHdr)
         assertTrue(defaults.audioFirstIsolation)
         assertEquals(FramePacingMode.IMMEDIATE, defaults.pacingMode)
         assertEquals(DisplayFramingMode.FIT, defaults.framingMode)

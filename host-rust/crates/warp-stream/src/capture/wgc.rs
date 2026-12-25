@@ -37,6 +37,7 @@ pub struct WgcCapturer {
     session: GraphicsCaptureSession,
     frame_arrived_token: i64,
     latest_frame: Arc<(Mutex<Option<CapturedFrame>>, Condvar)>,
+    last_cursor: Option<(bool, i32, i32)>,
     width: u32,
     height: u32,
 }
@@ -192,6 +193,7 @@ impl WgcCapturer {
             session,
             frame_arrived_token: frame_arrived_token.Value,
             latest_frame,
+            last_cursor: None,
             width,
             height,
         })
@@ -240,8 +242,27 @@ impl DesktopCapturer for WgcCapturer {
             }
             Err(_) => None,
         };
+        let cursor_update =
+            crate::input::sendinput::query_host_cursor_snapshot().and_then(|snap| {
+                let state = (snap.visible, snap.x, snap.y);
+                if self.last_cursor == Some(state) {
+                    return None;
+                }
+                self.last_cursor = Some(state);
+                Some(warp_proto::media::PointerUpdate {
+                    visible: snap.visible,
+                    x: snap.x,
+                    y: snap.y,
+                    hotspot_x: 0,
+                    hotspot_y: 0,
+                    shape_id: 0,
+                    width: 0,
+                    height: 0,
+                    bgra_pixels: Vec::new(),
+                })
+            });
         match frame_opt {
-            Some(frame) => {
+            Some(mut frame) => {
                 if frame.width != self.width || frame.height != self.height {
                     self.width = frame.width;
                     self.height = frame.height;
@@ -255,9 +276,18 @@ impl DesktopCapturer for WgcCapturer {
                         },
                     );
                 }
+                if frame.pointer.is_none() {
+                    frame.pointer = cursor_update;
+                }
                 Ok(CaptureStatus::Frame(frame))
             }
-            None => Ok(CaptureStatus::Timeout),
+            None => {
+                if let Some(ptr) = cursor_update {
+                    Ok(CaptureStatus::PointerOnly(ptr))
+                } else {
+                    Ok(CaptureStatus::Timeout)
+                }
+            }
         }
     }
 

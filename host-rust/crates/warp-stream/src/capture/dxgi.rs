@@ -291,6 +291,9 @@ impl DesktopCapturer for DxgiDesktopCapturer {
 
         let pointer = self.read_pointer_update(&frame_info);
         if frame_info.AccumulatedFrames == 0 {
+            if let Some(ptr) = pointer {
+                return Ok(CaptureStatus::PointerOnly(ptr));
+            }
             return Ok(CaptureStatus::Timeout);
         }
 

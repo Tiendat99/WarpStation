@@ -39,7 +39,7 @@ data class VideoColorConfig(
 
 object HardwareDecoderSelector {
     /**
-     * - SDR (`hdr10 == false`): BT.709 **Full-range (0-255)** matching Windows D3D11/MF encoder output.
+     * - SDR (`hdr10 == false`): BT.709 **Limited/Studio range (16-235)** matching Windows D3D11/MF encoder output.
      * - HDR10 (`hdr10 == true`): BT.2020 PQ (`ST2084`) Limited range per CTA-861/MediaCodec spec.
      */
     fun colorConfigFor(hdr10: Boolean): VideoColorConfig =
@@ -53,7 +53,7 @@ object HardwareDecoderSelector {
             VideoColorConfig(
                 standard = MediaFormat.COLOR_STANDARD_BT709,
                 transfer = MediaFormat.COLOR_TRANSFER_SDR_VIDEO,
-                range = MediaFormat.COLOR_RANGE_FULL,
+                range = MediaFormat.COLOR_RANGE_LIMITED,
             )
         }
 

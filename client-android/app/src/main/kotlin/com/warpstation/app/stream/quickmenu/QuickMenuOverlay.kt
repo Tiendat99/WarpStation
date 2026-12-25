@@ -347,7 +347,7 @@ private fun PadChipButton(
             },
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, color = WarpColors.TextPrimary, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+        Text(label, color = WarpColors.OnDarkScrim, fontSize = 11.sp, fontWeight = FontWeight.Bold)
     }
 }
 
@@ -412,9 +412,10 @@ fun InStreamQuickMenuOverlay(
                     Column(modifier = Modifier.weight(1f)) {
                         Text(gameName, color = WarpColors.TextPrimary, fontSize = 17.sp, fontWeight = FontWeight.Bold)
                         val mbps = String.format(Locale.US, "%.1f", stats.rxBitrateKbps / 1000f)
+                        val focusTag = if (focusActive) "Focus ON" else "Mirror"
                         Text(
-                            text = "${stats.fps} FPS • $mbps Mbps",
-                            color = WarpColors.TextMuted,
+                            text = "${stats.fps} FPS • $mbps Mbps • $focusTag",
+                            color = if (focusActive) WarpColors.Success else WarpColors.TextMuted,
                             fontSize = 11.sp,
                         )
                     }
@@ -425,7 +426,7 @@ fun InStreamQuickMenuOverlay(
                     ) {
                         Text(
                             text = warpString(R.string.action_resume),
-                            color = WarpColors.Background,
+                            color = WarpColors.OnAccent,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -576,7 +577,7 @@ fun InStreamQuickMenuOverlay(
                     ) {
                         Text(
                             text = warpString(R.string.stream_quit_game),
-                            color = WarpColors.Background,
+                            color = WarpColors.OnAccent,
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp,
                         )
@@ -609,7 +610,7 @@ fun InStreamQuickMenuOverlay(
                         onDisconnect(true)
                     },
                 ) {
-                    Text(warpString(R.string.stream_quit_game), color = WarpColors.Background, fontWeight = FontWeight.Bold)
+                    Text(warpString(R.string.stream_quit_game), color = WarpColors.OnAccent, fontWeight = FontWeight.Bold)
                 }
             },
         )

@@ -70,6 +70,34 @@ class MediaStreamClient(
     private val _pointerState = MutableStateFlow<PointerUpdate?>(null)
     val pointerState: StateFlow<PointerUpdate?> = _pointerState.asStateFlow()
 
+    @Volatile
+    private var lastShapeId: Long = 0L
+
+    /** Injects a reliable cursor bitmap received over the TLS control channel. */
+    fun updatePointerShape(
+        shapeId: Long,
+        width: Int,
+        height: Int,
+        hotspotX: Int,
+        hotspotY: Int,
+        bgraPixels: ByteArray,
+    ) {
+        if (width !in 1..128 || height !in 1..128 || bgraPixels.size != width * height * 4) return
+        lastShapeId = shapeId
+        val cur = _pointerState.value
+        _pointerState.value = PointerUpdate(
+            visible = cur?.visible ?: true,
+            x = cur?.x ?: 0,
+            y = cur?.y ?: 0,
+            hotspotX = hotspotX,
+            hotspotY = hotspotY,
+            shapeId = shapeId,
+            width = width,
+            height = height,
+            bgraPixels = bgraPixels,
+        )
+    }
+
     private val rxThread = Thread({
         Process.setThreadPriority(Process.THREAD_PRIORITY_URGENT_DISPLAY)
         // Send initial authenticated no-op packet on worker thread so Host learns client NAT endpoint.
@@ -109,7 +137,7 @@ class MediaStreamClient(
     }
 
     private fun receiveLoop() {
-        val buf = ByteArray(2048)
+        val buf = ByteArray(65535)
         val packet = DatagramPacket(buf, buf.size)
         val replay = ReplayWindow()
         val videoReassembler = VideoFrameReassembler(maxInFlightFrames = 12)
@@ -149,7 +177,20 @@ class MediaStreamClient(
                     }
                     PacketType.POINTER_UPDATE -> {
                         val ptr = PointerUpdate.decode(payload)
-                        _pointerState.value = ptr
+                        val prev = _pointerState.value
+                        val merged = if (ptr.bgraPixels.isEmpty() && prev != null && prev.bgraPixels.isNotEmpty() && (ptr.shapeId == 0L || ptr.shapeId == lastShapeId)) {
+                            ptr.copy(
+                                shapeId = prev.shapeId,
+                                width = prev.width,
+                                height = prev.height,
+                                hotspotX = prev.hotspotX,
+                                hotspotY = prev.hotspotY,
+                                bgraPixels = prev.bgraPixels,
+                            )
+                        } else {
+                            ptr
+                        }
+                        _pointerState.value = merged
                     }
                     else -> Unit
                 }

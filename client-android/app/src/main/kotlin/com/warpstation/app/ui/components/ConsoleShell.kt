@@ -63,6 +63,8 @@ fun ConsoleShell(
     isBusy: Boolean,
     onOpenTune: () -> Unit,
     onOpenQr: () -> Unit,
+    isLightTheme: Boolean = false,
+    onToggleTheme: () -> Unit = {},
     content: @Composable () -> Unit,
 ) {
     val isWide = LocalConfiguration.current.screenWidthDp >= 600
@@ -150,6 +152,18 @@ fun ConsoleShell(
                         }
                     }
 
+                    Text(
+                        text = if (isLightTheme) "Tối" else "Sáng",
+                        color = WarpColors.Primary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(WarpColors.SurfaceVariant)
+                            .border(1.dp, WarpColors.Primary.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                            .clickable(onClick = onToggleTheme)
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    )
                     TopActionIcon(
                         icon = WarpIcons.QrScan,
                         contentDescription = warpString(R.string.cd_scan_qr),
@@ -192,7 +206,7 @@ fun ConsoleShell(
                         verticalArrangement = Arrangement.SpaceBetween,
                     ) {
                         Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            for (tab in ConsoleTab.entries) {
+                            for (tab in listOf(ConsoleTab.Station, ConsoleTab.Vault, ConsoleTab.Settings)) {
                                 val active = selectedTab == tab
                                 val label = warpString(tab.labelRes)
                                 Row(
@@ -274,7 +288,7 @@ fun ConsoleShell(
                         .padding(horizontal = 4.dp, vertical = 4.dp),
                     horizontalArrangement = Arrangement.spacedBy(2.dp),
                 ) {
-                    for (tab in ConsoleTab.entries) {
+                    for (tab in listOf(ConsoleTab.Station, ConsoleTab.Vault, ConsoleTab.Settings)) {
                         val active = selectedTab == tab
                         val tint = if (active) WarpColors.Primary else WarpColors.TextMuted
                         val label = warpString(tab.labelRes)

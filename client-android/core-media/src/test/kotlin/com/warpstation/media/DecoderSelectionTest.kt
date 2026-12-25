@@ -42,7 +42,7 @@ class DecoderSelectionTest {
         val sdr = HardwareDecoderSelector.colorConfigFor(hdr10 = false)
         assertEquals(MediaFormat.COLOR_STANDARD_BT709, sdr.standard)
         assertEquals(MediaFormat.COLOR_TRANSFER_SDR_VIDEO, sdr.transfer)
-        assertEquals(MediaFormat.COLOR_RANGE_FULL, sdr.range)
+        assertEquals(MediaFormat.COLOR_RANGE_LIMITED, sdr.range)
 
         val hdr = HardwareDecoderSelector.colorConfigFor(hdr10 = true)
         assertEquals(MediaFormat.COLOR_STANDARD_BT2020, hdr.standard)

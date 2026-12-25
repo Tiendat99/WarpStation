@@ -8,65 +8,142 @@ use image::{Frame, ImageBuffer, Rgba};
 use qrcode::{EcLevel, QrCode};
 use warp_steam::artwork::EMBEDDED_FONT_BYTES;
 
-use crate::config::UiLanguage;
+use crate::config::{ThemeMode, UiLanguage};
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+static ACTIVE_THEME_IS_LIGHT: AtomicBool = AtomicBool::new(false);
+
+/// Switches the active global GPUI color palette between Dark and Light mode.
+pub fn set_active_theme(mode: ThemeMode) {
+    ACTIVE_THEME_IS_LIGHT.store(matches!(mode, ThemeMode::Light), Ordering::Relaxed);
+}
+
+/// Returns `true` when Light Mode is currently active.
+#[must_use]
+pub fn is_light_theme() -> bool {
+    ACTIVE_THEME_IS_LIGHT.load(Ordering::Relaxed)
+}
 
 // ============================================================================
-// Unified WARP-BOY // ORBITAL CONSOLE Palette (1:1 synced with Android Compose)
+// Unified Violet x Emerald Palette (Dark & Light, 1:1 synced with Android)
 // ============================================================================
 
 #[inline]
 pub fn c_void_canvas() -> Hsla {
-    rgba(0x0709_0FFF).into()
+    if is_light_theme() {
+        rgba(0xF6F4_FBFF).into()
+    } else {
+        rgba(0x0A08_12FF).into()
+    }
 }
 
 #[inline]
 pub fn c_orbital_slate() -> Hsla {
-    rgba(0x0F14_20FF).into()
+    if is_light_theme() {
+        rgba(0xFFFF_FFFF).into()
+    } else {
+        rgba(0x1310_20FF).into()
+    }
 }
 
 #[inline]
 pub fn c_cartridge_bay() -> Hsla {
-    rgba(0x171F_30FF).into()
+    if is_light_theme() {
+        rgba(0xEDE9_FEFF).into()
+    } else {
+        rgba(0x1A15_2CFF).into()
+    }
 }
 
 #[inline]
 pub fn c_surface_hover() -> Hsla {
-    rgba(0x1E29_40FF).into()
+    if is_light_theme() {
+        rgba(0xE2DC_F8FF).into()
+    } else {
+        rgba(0x241D_3BFF).into()
+    }
 }
 
 #[inline]
 pub fn c_hairline() -> Hsla {
-    rgba(0x2330_4AFF).into()
+    if is_light_theme() {
+        rgba(0xD8D0_ECFF).into()
+    } else {
+        rgba(0x2D24_48FF).into()
+    }
 }
 
+/// Primary brand accent for text/borders: Luminous Violet (Dark, >=5.5:1) / Royal Violet (Light, >=5.7:1).
 #[inline]
 pub fn c_phosphor_mint() -> Hsla {
-    rgba(0x34D3_99FF).into()
+    if is_light_theme() {
+        rgba(0x7C3A_EDFF).into()
+    } else {
+        rgba(0xA78B_FAFF).into()
+    }
 }
 
+/// Secondary / Live status accent: Emerald (Dark, >=9:1) / Deep Jade (Light, >=5.5:1).
 #[inline]
 pub fn c_ion_cyan() -> Hsla {
-    rgba(0x38BD_F8FF).into()
+    if is_light_theme() {
+        rgba(0x0478_57FF).into()
+    } else {
+        rgba(0x34D3_99FF).into()
+    }
 }
 
 #[inline]
 pub fn c_nebula_amber() -> Hsla {
-    rgba(0xFBBF_24FF).into()
+    if is_light_theme() {
+        rgba(0xB453_09FF).into()
+    } else {
+        rgba(0xFBBF_24FF).into()
+    }
 }
 
 #[inline]
 pub fn c_nova_coral() -> Hsla {
-    rgba(0xFB71_85FF).into()
+    if is_light_theme() {
+        rgba(0xBE12_3CFF).into()
+    } else {
+        rgba(0xFB71_85FF).into()
+    }
 }
 
 #[inline]
 pub fn c_starlight() -> Hsla {
-    rgba(0xF3F6_FAFF).into()
+    if is_light_theme() {
+        rgba(0x1812_2BFF).into()
+    } else {
+        rgba(0xF5F3_FFFF).into()
+    }
 }
 
 #[inline]
 pub fn c_nebula_muted() -> Hsla {
-    rgba(0x8A99_ADFF).into()
+    if is_light_theme() {
+        rgba(0x5B52_73FF).into()
+    } else {
+        rgba(0xADA6_C9FF).into()
+    }
+}
+
+/// Solid rich accent button background providing >=5.7:1 contrast with white text in BOTH modes.
+#[inline]
+pub fn c_primary_fill() -> Hsla {
+    if is_light_theme() {
+        rgba(0x6D28_D9FF).into()
+    } else {
+        rgba(0x7C3A_EDFF).into()
+    }
+}
+
+/// High-contrast text color placed on solid primary/danger accent buttons.
+#[inline]
+pub fn c_on_accent() -> Hsla {
+    rgba(0xFFFF_FFFF).into()
 }
 
 #[inline]
@@ -102,15 +179,32 @@ pub fn rgba_to_render_image(mut img: ImageBuffer<Rgba<u8>, Vec<u8>>) -> Arc<Rend
     Arc::new(RenderImage::new([Frame::new(img)]))
 }
 
-/// Decodes PNG/JPEG/WebP/ICO bytes into a GPUI `RenderImage`.
+/// Decodes PNG/JPEG/WebP/ICO bytes into a GPUI `RenderImage` with dimension/memory safety guards.
 pub fn decode_bytes_to_render_image(bytes: &[u8]) -> Option<Arc<RenderImage>> {
     let rgba = image::load_from_memory(bytes).ok()?.to_rgba8();
+    if !crate::gui::safe_worker::validate_image_buffer(rgba.width(), rgba.height(), 2048) {
+        crate::logger::log_warn(&format!(
+            "Rejected oversized/invalid RenderImage buffer ({}x{})",
+            rgba.width(),
+            rgba.height()
+        ));
+        return None;
+    }
     Some(rgba_to_render_image(rgba))
 }
 
-/// Loads an image file from disk into a GPUI `RenderImage`.
+/// Loads an image file from disk into a GPUI `RenderImage` with dimension/memory safety guards.
 pub fn load_file_to_render_image(path: &std::path::Path) -> Option<Arc<RenderImage>> {
     let rgba = image::open(path).ok()?.to_rgba8();
+    if !crate::gui::safe_worker::validate_image_buffer(rgba.width(), rgba.height(), 2048) {
+        crate::logger::log_warn(&format!(
+            "Rejected oversized/invalid image file {:?} ({}x{})",
+            path,
+            rgba.width(),
+            rgba.height()
+        ));
+        return None;
+    }
     Some(rgba_to_render_image(rgba))
 }
 

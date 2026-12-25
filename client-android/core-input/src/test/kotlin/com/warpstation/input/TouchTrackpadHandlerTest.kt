@@ -55,4 +55,11 @@ class TouchTrackpadHandlerTest {
         assertTrue((events[0] as InputEventKind.KeyboardKey).pressed)
         assertTrue(!(events[3] as InputEventKind.KeyboardKey).pressed)
     }
+
+    @Test
+    fun detectsDirectTouchDoubleTapForDragWindow() {
+        assertTrue(DirectTouchHandler.isDoubleTapCandidate(1200L, 1000L, 100f, 100f, 110f, 105f))
+        assertTrue(!DirectTouchHandler.isDoubleTapCandidate(1500L, 1000L, 100f, 100f, 100f, 100f))
+        assertTrue(!DirectTouchHandler.isDoubleTapCandidate(1100L, 1000L, 250f, 100f, 100f, 100f))
+    }
 }

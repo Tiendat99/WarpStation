@@ -42,6 +42,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -118,6 +119,9 @@ fun ConsoleHomeScreen(
     heroBytes: Map<String, ByteArray>,
     logoBytes: Map<String, ByteArray>,
     settings: ClientSettings,
+    focusVddAvailable: Boolean = false,
+    onToggleFocus: (Boolean) -> Unit = {},
+    onSelectTouchMode: (com.warpstation.input.touch.TouchInputMode) -> Unit = {},
     onOpenDock: () -> Unit,
     onOpenQr: () -> Unit,
     onOpenTune: () -> Unit,
@@ -220,13 +224,13 @@ fun ConsoleHomeScreen(
                         Icon(
                             WarpIcons.Play,
                             contentDescription = null,
-                            tint = WarpColors.Background,
+                            tint = WarpColors.OnAccent,
                             modifier = Modifier.size(18.dp),
                         )
                         Spacer(Modifier.width(8.dp))
                         Text(
                             text = warpString(R.string.home_play_now),
-                            color = WarpColors.Background,
+                            color = WarpColors.OnAccent,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
                             maxLines = 1,
@@ -255,10 +259,78 @@ fun ConsoleHomeScreen(
             }
         }
 
-        Row(
+        // Hero Focus Mode & Quick Touch Mode Control Card (impossible to miss!)
+        Card(
+            colors = CardDefaults.cardColors(containerColor = WarpColors.Surface),
+            shape = RoundedCornerShape(14.dp),
+            border = androidx.compose.foundation.BorderStroke(
+                1.dp,
+                if (settings.focusEnabled) WarpColors.Primary.copy(alpha = 0.65f) else WarpColors.Hairline,
+            ),
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 22.dp, vertical = 10.dp),
+        ) {
+            Column(
+                modifier = Modifier.padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                        Text(
+                            text = warpString(R.string.settings_focus_mode_toggle),
+                            color = WarpColors.TextPrimary,
+                            fontSize = 14.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = if (focusVddAvailable) {
+                                warpString(R.string.settings_focus_ready)
+                            } else {
+                                warpString(R.string.settings_focus_mirror)
+                            },
+                            color = if (focusVddAvailable && settings.focusEnabled) WarpColors.Success else WarpColors.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                    }
+                    Switch(
+                        checked = settings.focusEnabled,
+                        onCheckedChange = onToggleFocus,
+                    )
+                }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    listOf(
+                        com.warpstation.input.touch.TouchInputMode.DIRECT_TOUCH to warpString(R.string.touch_direct),
+                        com.warpstation.input.touch.TouchInputMode.TRACKPAD to warpString(R.string.touch_trackpad),
+                        com.warpstation.input.touch.TouchInputMode.VIRTUAL_PAD to warpString(R.string.touch_virtual_pad),
+                    ).forEach { (mode, label) ->
+                        FilterChip(
+                            selected = settings.touchMode == mode,
+                            onClick = { onSelectTouchMode(mode) },
+                            label = { Text(label, fontSize = 11.sp, maxLines = 1, softWrap = false) },
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = onOpenDock,
+                        shape = RoundedCornerShape(8.dp),
+                    ) {
+                        Text(activeHost.hostName, fontSize = 11.sp, maxLines = 1, softWrap = false)
+                    }
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 22.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
@@ -624,11 +696,11 @@ private fun EmptyStationPrompt(
                 shape = RoundedCornerShape(10.dp),
                 modifier = Modifier.height(48.dp),
             ) {
-                Icon(WarpIcons.QrScan, contentDescription = null, tint = WarpColors.Background, modifier = Modifier.size(18.dp))
+                Icon(WarpIcons.QrScan, contentDescription = null, tint = WarpColors.OnAccent, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
                 Text(
                     text = warpString(R.string.empty_scan_qr),
-                    color = WarpColors.Background,
+                    color = WarpColors.OnAccent,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
                     softWrap = false,

@@ -309,7 +309,7 @@ fun QrScannerSheet(
                             } else {
                                 warpString(R.string.qr_enable_camera)
                             },
-                            color = WarpColors.Background,
+                            color = WarpColors.OnAccent,
                             fontWeight = FontWeight.Bold,
                         )
                     }

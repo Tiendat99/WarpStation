@@ -2,6 +2,31 @@
 
 All notable changes to **WarpStation** are documented in this file.
 
+## [v1.2.0] — 2026-12-25
+
+### Highlights & New Features
+- **Accurate SDR Colorimetry & Real Windows HDR10 Gating:**
+  - Switched SDR streaming end-to-end to **BT.709 Limited/Studio range (`16–235`)** across `D3D11VideoConverter` (`DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709` + legacy bitfield fallback), Media Foundation HW MFT (`MFNominalRange_16_235`), and Android `MediaCodec` (`MediaFormat.COLOR_RANGE_LIMITED`) to eliminate washed-out/mismatched colors across NVENC/AMF/QSV and OLED Android decoders.
+  - Added `warp_win::watchdog::is_output_hdr_active()` (`DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO` over `QDC_ONLY_ACTIVE_PATHS`, fail-safe `false`) so HDR10 (`BT.2020 PQ`) is negotiated **only** when Windows HDR is genuinely active **and** Android's new `enableHdr` toggle (default `false`) is enabled.
+- **Visible Hardware Cursor (3 Root Causes Fixed):**
+  - Added `ControlMessage::PointerShape` (`shape_id`, `width`, `height`, `hotspot_x`, `hotspot_y`, `bgra_hex`) over reliable TLS so ≥4 KB cursor bitmaps are never truncated by UDP MTU, while keeping position-only updates on UDP (`ByteArray(65535)` receive buffer).
+  - Added `CaptureStatus::PointerOnly(PointerUpdate)` so DXGI emits cursor updates even when `AccumulatedFrames == 0`, and polled `query_host_cursor_snapshot()` inside `WgcCapturer`.
+  - Added `FallbackVectorCursor` on Android so the Trackpad pointer is never invisible even when host cursor bitmaps are absent or invalid.
+- **Rebuilt Direct Touch & 1-Tap HUD Mode Switching:**
+  - Rebuilt `DirectTouchHandler` to match the Windows touchscreen model: 1-finger tap = Left Click, `450ms` long-press + haptic = Right Click, **1-finger swipe = inertia scroll**, **double-tap & drag = left-click hold drag**, 2-finger swipe = inertia scroll, 2-finger pinch = `Ctrl+Wheel` zoom.
+  - Added a 1-tap `Direct / Trackpad / Pad` mode pill in the `StreamActivity` top-right HUD and backup SharedPreferences keys (`touch_mode_backup`, `focus_enabled_backup`) so `touchMode` and `focusEnabled` survive malformed settings recovery.
+- **Violet × Emerald Bento UI, Dark/Light Mode & WCAG AA Contrast:**
+  - Added dynamic `ThemeMode` (`Dark` / `Light`, default `Dark`) on both PC GPUI (`config.rs`, `gui/theme.rs`) and Android Compose (`ClientPrefs.kt`, `WarpTheme.kt`) with 1-click **Light / Dark** toggles synced hex-for-hex.
+  - Rebuilt PC Home into a **Bento Dashboard** (`station_view.rs`) featuring Hero Showcase (`SDR BT.709 Limited` / `HDR10 Active` badge), **Focus Mode DPI** (`100 / 125 / 150 / 175%`), and **Device & Network / QR / Firewall** cards.
+  - Simplified primary navigation to a minimalist **3-tab** layout on both platforms (`Home · Library · System` on PC with `LinkQr`/`SteamSync` 1-click reachable; `Station · Vault · Settings` on Android with `Dock` reachable from the PC button), and surfaced a prominent **Focus Mode Hero Card** on Android Home & Settings.
+  - Audited and fixed Dark/Light contrast across PC and Android: always-white QR background (`#FFFFFF`), hero dark scrims applied only over loaded artwork, `OnAccent` (`#FFFFFF`) text/icons on colored buttons (replacing inverted `Background` tint across 14 Android call sites), `OnDarkScrim` (`#F5F3FF`) on dark HUD/Pad overlays, and WCAG AA token calibration.
+- **Redesigned `Framed Prism` Gaming Icon:**
+  - Replaced Windows (`warpstation_logo.svg`, `app_icon_256.png`, `warpstation.ico`, `tray_ready_64.png`, `tray_streaming_64.png`) and Android (`ic_launcher_{background,foreground,monochrome}.xml`, all `mipmap-*` PNGs) icons with the selected `Framed Prism` design.
+
+### Reliability & Crash Hardening
+- **Android `CrashGuard`:** Added global `UncaughtExceptionHandler` (`debug/CrashGuard.kt`) persisting crashes to `filesDir/logs/last_crash.txt` with an in-app viewer/clear card in Settings, plus guarded `startActivity` and `performHapticFeedback` calls.
+- **PC GPUI `safe_worker`:** Added `gui/safe_worker.rs` (`spawn_guarded` with `catch_unwind` + `validate_image_buffer`) wired into GUI background workers and image decoding in `gui/mod.rs` and `gui/theme.rs`.
+
 ## [v1.1.0] — 2026-12-25
 
 ### Highlights & New Features

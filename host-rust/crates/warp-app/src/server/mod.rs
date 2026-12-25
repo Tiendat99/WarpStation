@@ -399,19 +399,20 @@ fn handle_tls_client(
     while !stop_flag.load(Ordering::Acquire) {
         // Only push rumble/telemetry/clipboard to authenticated paired clients.
         if authenticated_uuid.is_some() {
-            let (rumbles, telemetry_due) = shared
+            let (rumbles, pointer_shapes, telemetry_due) = shared
                 .active_session
                 .lock()
                 .ok()
                 .and_then(|g| {
                     g.as_ref().map(|sess| {
                         let r = sess.drain_rumbles();
+                        let ps = sess.drain_pointer_shapes();
                         let t = if last_telemetry_push.elapsed() >= Duration::from_millis(500) {
                             Some(sess.host_telemetry_message())
                         } else {
                             None
                         };
-                        (r, t)
+                        (r, ps, t)
                     })
                 })
                 .unwrap_or_default();
@@ -421,6 +422,9 @@ fn handle_tls_client(
                     low_freq_motor: rumble.left_motor,
                     high_freq_motor: rumble.right_motor,
                 })?;
+            }
+            for shape_msg in pointer_shapes {
+                stream.write_control(&shape_msg)?;
             }
             if let Some(telemetry_msg) = telemetry_due {
                 last_telemetry_push = Instant::now();

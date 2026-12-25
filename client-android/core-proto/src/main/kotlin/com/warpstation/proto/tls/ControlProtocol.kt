@@ -388,6 +388,22 @@ sealed class ControlMessage {
         val highFreqMotor: Int,
     ) : ControlMessage()
 
+    /** Reliable hardware cursor bitmap pushed over TLS control stream (never truncated by UDP MTU). */
+    @Serializable
+    @SerialName("pointer_shape")
+    data class PointerShape(
+        @SerialName("shape_id")
+        val shapeId: Long,
+        val width: Int,
+        val height: Int,
+        @SerialName("hotspot_x")
+        val hotspotX: Int,
+        @SerialName("hotspot_y")
+        val hotspotY: Int,
+        @SerialName("bgra_hex")
+        val bgraHex: String,
+    ) : ControlMessage()
+
     @Serializable
     @SerialName("session_resume_check")
     data class SessionResumeCheck(

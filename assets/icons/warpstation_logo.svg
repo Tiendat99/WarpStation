@@ -1,45 +1,26 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" fill="none">
   <defs>
-    <linearGradient id="shieldGrad" x1="36" y1="22" x2="220" y2="234" gradientUnits="userSpaceOnUse">
+    <linearGradient id="bgA" x1="0" y1="0" x2="512" y2="512" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0D101B"/>
+      <stop offset="100%" stop-color="#06070B"/>
+    </linearGradient>
+    <linearGradient id="pTopA" x1="170" y1="150" x2="340" y2="256" gradientUnits="userSpaceOnUse">
       <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="52%" stop-color="#22D3EE"/>
-      <stop offset="100%" stop-color="#34D399"/>
+      <stop offset="100%" stop-color="#6366F1"/>
     </linearGradient>
-    <linearGradient id="padFill" x1="60" y1="100" x2="196" y2="174" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#132033"/>
-      <stop offset="100%" stop-color="#0D2624"/>
+    <linearGradient id="pBotA" x1="170" y1="256" x2="340" y2="362" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#818CF8"/>
+      <stop offset="100%" stop-color="#22D3EE"/>
     </linearGradient>
-    <linearGradient id="energyGrad" x1="94" y1="54" x2="162" y2="112" gradientUnits="userSpaceOnUse">
-      <stop offset="0%" stop-color="#38BDF8"/>
-      <stop offset="100%" stop-color="#34D399"/>
-    </linearGradient>
-    <radialGradient id="coreGlow" cx="50%" cy="48%" r="50%">
-      <stop offset="0%" stop-color="#38BDF8" stop-opacity="0.28"/>
-      <stop offset="55%" stop-color="#34D399" stop-opacity="0.10"/>
-      <stop offset="100%" stop-color="#07090F" stop-opacity="0"/>
-    </radialGradient>
   </defs>
-  <rect width="256" height="256" rx="56" fill="#07090F"/>
-  <circle cx="128" cy="126" r="108" fill="url(#coreGlow)"/>
-  <!-- Hexagonal Esports Shield -->
-  <path d="M128 22 L218 68 L218 158 L128 234 L38 158 L38 68 Z" fill="#0A101C" stroke="url(#shieldGrad)" stroke-width="11" stroke-linejoin="round"/>
-  <path d="M128 38 L203 76 L203 151 L128 216 L53 151 L53 76 Z" stroke="#38BDF8" stroke-opacity="0.32" stroke-width="2.4" stroke-linejoin="round"/>
-  <!-- Top Warp Energy Chevron -->
-  <path d="M100 78 L128 54 L156 78 L144 89 L128 75 L112 89 Z" fill="url(#energyGrad)"/>
-  <!-- Side Speed Wing Accents -->
-  <path d="M53 84 L66 92 L66 110 L53 102 Z" fill="#38BDF8" fill-opacity="0.86"/>
-  <path d="M203 84 L190 92 L190 110 L203 102 Z" fill="#34D399" fill-opacity="0.86"/>
-  <!-- Symmetric Futuristic Gamepad Body -->
-  <path d="M94 104 L162 104 C176 104 186 113 189 127 L193 149 C195 161 187 170 176 170 C169 170 164 165 160 159 L150 146 L106 146 L96 159 C92 165 87 170 80 170 C69 170 61 161 63 149 L67 127 C70 113 80 104 94 104 Z" fill="url(#padFill)" stroke="url(#shieldGrad)" stroke-width="6.8" stroke-linejoin="round"/>
-  <!-- Left D-Pad -->
-  <path d="M89 116 H97 V124 H105 V132 H97 V140 H89 V132 H81 V124 H89 Z" fill="#34D399"/>
-  <!-- Center Warp Play Prism -->
-  <path d="M121 115 L140 127 L121 139 Z" fill="#E6F9FF" stroke="#38BDF8" stroke-width="2.2" stroke-linejoin="round"/>
-  <!-- Right Action Diamond Buttons -->
-  <circle cx="163" cy="117" r="5" fill="#38BDF8"/>
-  <circle cx="174" cy="128" r="5" fill="#34D399"/>
-  <circle cx="152" cy="128" r="5" fill="#34D399"/>
-  <circle cx="163" cy="139" r="5" fill="#38BDF8"/>
-  <!-- Bottom Warp Chevron -->
-  <path d="M106 178 L128 198 L150 178 L140 171 L128 182 L116 171 Z" fill="url(#energyGrad)"/>
+  <rect width="512" height="512" rx="112" fill="url(#bgA)"/>
+  <!-- Bold rounded corner-bracket Focus reticle -->
+  <path d="M110 194 V142 C110 124.3 124.3 110 142 110 H194" stroke="#E2E8F0" stroke-width="24" stroke-linecap="round"/>
+  <path d="M318 110 H370 C387.7 110 402 124.3 402 142 V194" stroke="#E2E8F0" stroke-width="24" stroke-linecap="round"/>
+  <path d="M110 318 V370 C110 387.7 124.3 402 142 402 H194" stroke="#E2E8F0" stroke-width="24" stroke-linecap="round"/>
+  <path d="M318 402 H370 C387.7 402 402 387.7 402 370 V318" stroke="#E2E8F0" stroke-width="24" stroke-linecap="round"/>
+  <!-- Split Prism Play Diamond centered inside reticle -->
+  <path d="M256 150 L358 249 L298 249 L256 206 L210 249 L154 249 Z" fill="url(#pTopA)"/>
+  <path d="M256 362 L358 263 L298 263 L256 306 L210 263 L154 263 Z" fill="url(#pBotA)"/>
+  <path d="M240 226 L294 256 L240 286 Z" fill="#F8FAFC"/>
 </svg>

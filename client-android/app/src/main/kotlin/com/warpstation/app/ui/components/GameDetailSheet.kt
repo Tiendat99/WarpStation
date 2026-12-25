@@ -173,11 +173,11 @@ fun GameDetailSheet(
                         onPlay()
                     },
                 ) {
-                    Icon(WarpIcons.Play, contentDescription = null, tint = WarpColors.Background, modifier = Modifier.size(18.dp))
+                    Icon(WarpIcons.Play, contentDescription = null, tint = WarpColors.OnAccent, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
                     Text(
                         text = warpString(R.string.home_play_now),
-                        color = WarpColors.Background,
+                        color = WarpColors.OnAccent,
                         fontWeight = FontWeight.Bold,
                         maxLines = 1,
                         softWrap = false,

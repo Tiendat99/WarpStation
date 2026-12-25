@@ -110,11 +110,11 @@ fun HostsScreen(
                         modifier = Modifier.height(48.dp),
                         onClick = onOpenQrScanner,
                     ) {
-                        Icon(WarpIcons.QrScan, contentDescription = null, tint = WarpColors.Background, modifier = Modifier.size(18.dp))
+                        Icon(WarpIcons.QrScan, contentDescription = null, tint = WarpColors.OnAccent, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(6.dp))
                         Text(
                             text = warpString(R.string.hosts_scan_qr),
-                            color = WarpColors.Background,
+                            color = WarpColors.OnAccent,
                             fontWeight = FontWeight.Bold,
                         )
                     }
@@ -245,7 +245,7 @@ fun HostsScreen(
                         onUnpairHost(host.hostUuid)
                     },
                 ) {
-                    Text(warpString(R.string.action_remove), color = WarpColors.Background, fontWeight = FontWeight.Bold)
+                    Text(warpString(R.string.action_remove), color = WarpColors.OnAccent, fontWeight = FontWeight.Bold)
                 }
             },
         )

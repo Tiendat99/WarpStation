@@ -12,8 +12,8 @@ use warp_win::pe::CompatibilityClass;
 
 use crate::gui::theme::{
     IconAtlas, UiStrings, c_cartridge_bay, c_hairline, c_ion_cyan, c_nebula_amber, c_nebula_muted,
-    c_nova_coral, c_orbital_slate, c_phosphor_mint, c_starlight, c_surface_hover, c_void_canvas,
-    with_alpha,
+    c_nova_coral, c_on_accent, c_orbital_slate, c_phosphor_mint, c_primary_fill, c_starlight,
+    c_surface_hover, c_void_canvas, is_light_theme, with_alpha,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,6 +26,7 @@ pub enum ActiveTab {
 }
 
 impl ActiveTab {
+    #[allow(dead_code)]
     pub const ALL: [Self; 5] = [
         Self::Home,
         Self::Library,
@@ -33,6 +34,10 @@ impl ActiveTab {
         Self::SteamSync,
         Self::System,
     ];
+
+    /// Minimalist 3-tab primary navigation (Play · Library · Settings), matching Android.
+    /// `LinkQr` & `SteamSync` remain reachable via 1-click cards on Play & Library screens.
+    pub const PRIMARY: [Self; 3] = [Self::Home, Self::Library, Self::System];
 
     #[must_use]
     pub const fn label(self, s: &UiStrings) -> &'static str {
@@ -146,23 +151,23 @@ pub fn orbital_button(
     let bg = if disabled {
         c_surface_hover()
     } else if primary {
-        accent
+        c_primary_fill()
     } else {
         c_surface_hover()
     };
     let fg = if disabled {
         c_nebula_muted()
     } else if primary {
-        c_void_canvas()
+        c_on_accent()
     } else {
         c_starlight()
     };
     let border = if disabled {
         c_hairline()
     } else if primary {
-        accent
+        c_primary_fill()
     } else {
-        with_alpha(accent, 0.45)
+        with_alpha(accent, 0.55)
     };
 
     div()
@@ -225,6 +230,7 @@ pub fn orbital_titlebar(
     host_name: &str,
     paired_count: usize,
     is_streaming: bool,
+    on_toggle_theme: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_open_qr: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_minimize: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
     on_toggle_max: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
@@ -286,6 +292,33 @@ pub fn orbital_titlebar(
                 .flex()
                 .items_center()
                 .gap_2()
+                .child(
+                    div()
+                        .id("title_theme_toggle")
+                        .cursor_pointer()
+                        .px_2p5()
+                        .py_1()
+                        .rounded(px(999.0))
+                        .bg(with_alpha(c_phosphor_mint(), 0.14))
+                        .border_1()
+                        .border_color(with_alpha(c_phosphor_mint(), 0.45))
+                        .text_xs()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(c_phosphor_mint())
+                        .hover(|h| h.bg(with_alpha(c_phosphor_mint(), 0.24)))
+                        .on_click(move |_, window, cx| on_toggle_theme(window, cx))
+                        .child(if is_light_theme() {
+                            match strings.lang {
+                                crate::config::UiLanguage::Vi => "Tối",
+                                crate::config::UiLanguage::En => "Dark",
+                            }
+                        } else {
+                            match strings.lang {
+                                crate::config::UiLanguage::Vi => "Sáng",
+                                crate::config::UiLanguage::En => "Light",
+                            }
+                        }),
+                )
                 .child(
                     div()
                         .id("title_qr_pill")
@@ -374,7 +407,7 @@ pub fn orbital_nav_rail(
                 .flex()
                 .flex_col()
                 .gap_1p5()
-                .children(ActiveTab::ALL.into_iter().map(|tab| {
+                .children(ActiveTab::PRIMARY.into_iter().map(|tab| {
                     let is_active = tab == active;
                     let cb = on_select.clone();
                     let badge = match tab {
@@ -565,7 +598,7 @@ pub fn poster_cartridge_card(
     focused: bool,
     width_px: f32,
     height_px: f32,
-    fallback_icon: Arc<RenderImage>,
+    _fallback_icon: Arc<RenderImage>,
     on_click: impl Fn(&mut gpui::Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let title_str: SharedString = title.into();
@@ -606,24 +639,51 @@ pub fn poster_cartridge_card(
             if let Some(tex) = poster {
                 this.child(img(tex).size_full().object_fit(ObjectFit::Cover))
             } else {
-                this.flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .p_3()
-                    .gap_2()
-                    .child(
-                        img(fallback_icon)
-                            .size(px(36.0))
-                            .object_fit(ObjectFit::Contain),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::BOLD)
-                            .text_color(c_starlight())
-                            .child(title_str.clone()),
-                    )
+                let initials: String = title_str
+                    .split_whitespace()
+                    .filter_map(|w| w.chars().next())
+                    .take(2)
+                    .collect::<String>()
+                    .to_uppercase();
+                let monogram = if initials.is_empty() {
+                    "WS".to_string()
+                } else {
+                    initials
+                };
+                let hash = title_str.bytes().fold(0u32, |acc, b| {
+                    acc.wrapping_mul(31).wrapping_add(u32::from(b))
+                });
+                let (c1, c2) = match hash % 4 {
+                    0 => (gpui::rgba(0x4C1D_95FF), gpui::rgba(0x0596_69FF)),
+                    1 => (gpui::rgba(0x5B21_B6FF), gpui::rgba(0x1E1B_4BFF)),
+                    2 => (gpui::rgba(0x065F_46FF), gpui::rgba(0x6D28_D9FF)),
+                    _ => (gpui::rgba(0x7C3A_EDFF), gpui::rgba(0x0F76_6EFF)),
+                };
+                this.bg(gpui::linear_gradient(
+                    135.0,
+                    gpui::linear_color_stop(c1, 0.0),
+                    gpui::linear_color_stop(c2, 1.0),
+                ))
+                .flex()
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .p_3()
+                .gap_2()
+                .child(
+                    div()
+                        .text_2xl()
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .text_color(gpui::rgba(0xFFFF_FFEE))
+                        .child(monogram),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(gpui::rgba(0xE2E8_F0CC))
+                        .child(title_str.clone()),
+                )
             }
         })
         // Top-right compatibility status dot
@@ -648,10 +708,10 @@ pub fn poster_cartridge_card(
                     .px_1p5()
                     .py_0p5()
                     .rounded(px(6.0))
-                    .bg(with_alpha(c_phosphor_mint(), 0.92))
+                    .bg(with_alpha(c_primary_fill(), 0.94))
                     .text_xs()
                     .font_weight(FontWeight::EXTRA_BOLD)
-                    .text_color(c_void_canvas())
+                    .text_color(c_on_accent())
                     .child("▶"),
             )
         })
@@ -668,14 +728,14 @@ pub fn poster_cartridge_card(
                     .px_2p5()
                     .bg(linear_gradient(
                         180.0,
-                        linear_color_stop(with_alpha(c_void_canvas(), 0.0), 0.0),
-                        linear_color_stop(with_alpha(c_void_canvas(), 0.94), 1.0),
+                        linear_color_stop(gpui::rgba(0x0A08_1200), 0.0),
+                        linear_color_stop(gpui::rgba(0x0A08_12EA), 1.0),
                     ))
                     .child(
                         div()
                             .text_xs()
                             .font_weight(FontWeight::BOLD)
-                            .text_color(c_starlight())
+                            .text_color(gpui::rgba(0xF8FA_FCFF))
                             .text_ellipsis()
                             .child(title_str),
                     ),

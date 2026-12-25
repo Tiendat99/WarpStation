@@ -31,10 +31,10 @@ use windows::Win32::Media::MediaFoundation::{
     MF_MT_TRANSFER_FUNCTION, MF_MT_VIDEO_NOMINAL_RANGE, MF_MT_VIDEO_PRIMARIES, MF_MT_YUV_MATRIX,
     MF_TRANSFORM_ASYNC, MF_TRANSFORM_ASYNC_UNLOCK, MF_VERSION, MFCreateAttributes,
     MFCreateDXGIDeviceManager, MFCreateDXGISurfaceBuffer, MFCreateMediaType, MFCreateSample,
-    MFMediaType_Video, MFNominalRange_0_255, MFNominalRange_16_235, MFSTARTUP_NOSOCKET,
-    MFSampleExtension_CleanPoint, MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER,
-    MFT_ENUM_ADAPTER_LUID, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE,
-    MFT_ENUM_FLAG_SORTANDFILTER, MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
+    MFMediaType_Video, MFNominalRange_16_235, MFSTARTUP_NOSOCKET, MFSampleExtension_CleanPoint,
+    MFShutdown, MFStartup, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_ADAPTER_LUID,
+    MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SORTANDFILTER,
+    MFT_MESSAGE_COMMAND_FLUSH, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_END_OF_STREAM, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
     MFT_MESSAGE_SET_D3D_MANAGER, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO,
     MFT_REGISTER_TYPE_INFO, MFTEnum2, MFTEnumEx, MFVideoFormat_AV1, MFVideoFormat_H264,
@@ -661,7 +661,7 @@ fn apply_mf_colorimetry(media_type: &IMFMediaType, hdr_mode: HdrMode) {
 
 /// Returns `(primaries, transfer, yuv_matrix, nominal_range)` matching `D3D11VideoConverter` output
 /// and Android `HardwareDecoderSelector`:
-/// - SDR (`Sdr8Bit` / `Sdr10Bit`): BT.709 Full-range (`0..255`).
+/// - SDR (`Sdr8Bit` / `Sdr10Bit`): BT.709 Studio/Limited range (`16..235`) for universal HW parity.
 /// - HDR10: BT.2020 PQ (`ST.2084`) Limited range (`16..235`).
 fn colorimetry_values_for(hdr_mode: HdrMode) -> (u32, u32, u32, u32) {
     if hdr_mode == HdrMode::Hdr10 {
@@ -676,7 +676,7 @@ fn colorimetry_values_for(hdr_mode: HdrMode) -> (u32, u32, u32, u32) {
             MFVideoPrimaries_BT709.0 as u32,
             MFVideoTransFunc_709.0 as u32,
             MFVideoTransferMatrix_BT709.0 as u32,
-            MFNominalRange_0_255.0 as u32,
+            MFNominalRange_16_235.0 as u32,
         )
     }
 }

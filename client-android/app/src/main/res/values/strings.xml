@@ -147,9 +147,13 @@
     <string name="settings_advanced">Advanced Settings</string>
     <string name="settings_more_options">More Options…</string>
     <string name="settings_hide_advanced">Hide Advanced</string>
-    <string name="settings_focus_mode_toggle">Exclusive Phone Display</string>
-    <string name="settings_focus_ready">Phone gets a dedicated screen</string>
-    <string name="settings_focus_mirror">Mirrors your PC monitor</string>
+    <string name="settings_focus_mode_toggle">Focus Mode (Virtual Display)</string>
+    <string name="settings_focus_ready">Ready to create a phone-matched screen</string>
+    <string name="settings_focus_mirror">VDD unavailable — mirroring PC monitor</string>
+    <string name="settings_hdr_toggle">HDR10 (only if PC monitor uses HDR)</string>
+    <string name="settings_diagnostics">Diagnostics &amp; Safety</string>
+    <string name="settings_no_crash">No recent crashes recorded.</string>
+    <string name="settings_clear_log">Clear log</string>
     <string name="settings_turn_off_pc_monitor">Blank PC screen while streaming</string>
     <string name="settings_audio_phone">Play audio on phone</string>
     <string name="settings_avoid_cutout">Avoid camera notch</string>

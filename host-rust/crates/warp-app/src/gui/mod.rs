@@ -4,6 +4,7 @@ pub mod components;
 pub mod gamepad_nav;
 pub mod library_view;
 pub mod qr_view;
+pub mod safe_worker;
 pub mod settings_view;
 pub mod station_view;
 pub mod sync_view;
@@ -187,6 +188,7 @@ impl WarpHostState {
     fn new(paths: PortablePaths, _start_minimized: bool) -> Result<Self, String> {
         let icons = IconAtlas::load()?;
         let mut config = HostConfig::load_or_default(&paths.config_toml);
+        crate::gui::theme::set_active_theme(config.theme_mode);
         let host_name = std::env::var("COMPUTERNAME").unwrap_or_else(|_| "WarpStation".to_string());
 
         // Zero-friction open-and-play: auto-detect non-Steam game folders on first launch.
@@ -297,9 +299,16 @@ impl WarpHostState {
             self.status_banner = ui_strings(self.config.language).doctor_checking.to_string();
         }
         let tx = self.begin_worker();
-        let _ = std::thread::Builder::new()
-            .name("warp-doctor-mta".into())
-            .spawn(move || {
+        let tx_err = tx.clone();
+        let _ = crate::gui::safe_worker::spawn_guarded(
+            "warp-doctor-mta",
+            move |err| {
+                let _ = tx_err.send(WorkerEvent::ActionStatus {
+                    message: format!("Doctor check error: {err}"),
+                    backups: Vec::new(),
+                });
+            },
+            move || {
                 let report = collect_doctor_report();
                 let vdd_ready = !matches!(
                     warp_stream::display::detect_vdd_backend().kind,
@@ -310,24 +319,40 @@ impl WarpHostState {
                     vdd_ready,
                     announce,
                 });
-            });
+            },
+        );
     }
 
     fn spawn_pick_folder(&mut self) {
         let tx = self.begin_worker();
-        let _ = std::thread::Builder::new()
-            .name("warp-rfd-folder".into())
-            .spawn(move || {
+        let tx_err = tx.clone();
+        let _ = crate::gui::safe_worker::spawn_guarded(
+            "warp-rfd-folder",
+            move |err| {
+                let _ = tx_err.send(WorkerEvent::ActionStatus {
+                    message: format!("Folder picker error: {err}"),
+                    backups: Vec::new(),
+                });
+            },
+            move || {
                 let picked = rfd::FileDialog::new().pick_folder();
                 let _ = tx.send(WorkerEvent::FolderPicked(picked));
-            });
+            },
+        );
     }
 
     fn spawn_pick_cover(&mut self, game_id: String) {
         let tx = self.begin_worker();
-        let _ = std::thread::Builder::new()
-            .name("warp-rfd-cover".into())
-            .spawn(move || {
+        let tx_err = tx.clone();
+        let _ = crate::gui::safe_worker::spawn_guarded(
+            "warp-rfd-cover",
+            move |err| {
+                let _ = tx_err.send(WorkerEvent::ActionStatus {
+                    message: format!("Cover picker error: {err}"),
+                    backups: Vec::new(),
+                });
+            },
+            move || {
                 let picked = rfd::FileDialog::new()
                     .add_filter("Images", &["png", "jpg", "jpeg", "webp"])
                     .pick_file();
@@ -335,19 +360,28 @@ impl WarpHostState {
                     game_id,
                     path: picked,
                 });
-            });
+            },
+        );
     }
 
     fn spawn_pick_manual_file(&mut self) {
         let tx = self.begin_worker();
-        let _ = std::thread::Builder::new()
-            .name("warp-rfd-manual".into())
-            .spawn(move || {
+        let tx_err = tx.clone();
+        let _ = crate::gui::safe_worker::spawn_guarded(
+            "warp-rfd-manual",
+            move |err| {
+                let _ = tx_err.send(WorkerEvent::ActionStatus {
+                    message: format!("File picker error: {err}"),
+                    backups: Vec::new(),
+                });
+            },
+            move || {
                 let picked = rfd::FileDialog::new()
                     .add_filter("Game / Shortcut", &["exe", "lnk"])
                     .pick_file();
                 let _ = tx.send(WorkerEvent::ManualFilePicked(picked));
-            });
+            },
+        );
     }
 
     fn refresh_qr_payload(&mut self) {
@@ -1468,6 +1502,7 @@ impl Render for WarpConsoleView {
             .host_server
             .as_ref()
             .is_some_and(WarpHostServer::is_streaming);
+        let st_title_theme = state_entity.clone();
         let st_title_qr = state_entity.clone();
         let st_title_close = state_entity.clone();
         let titlebar = orbital_titlebar(
@@ -1476,6 +1511,17 @@ impl Render for WarpConsoleView {
             &st.host_name,
             paired.len(),
             is_streaming,
+            move |_, cx| {
+                st_title_theme.update(cx, |s, cx| {
+                    s.config.theme_mode = match s.config.theme_mode {
+                        crate::config::ThemeMode::Dark => crate::config::ThemeMode::Light,
+                        crate::config::ThemeMode::Light => crate::config::ThemeMode::Dark,
+                    };
+                    crate::gui::theme::set_active_theme(s.config.theme_mode);
+                    s.save_config();
+                    cx.notify();
+                });
+            },
             move |_, cx| {
                 st_title_qr.update(cx, |s, cx| {
                     s.refresh_qr_payload();
@@ -1577,6 +1623,10 @@ impl Render for WarpConsoleView {
                                 }
                                 StationAction::AddFolder => {
                                     s.spawn_pick_folder();
+                                }
+                                StationAction::SetFocusDpiScale(pct) => {
+                                    s.config.focus_dpi_scale_percent = pct;
+                                    s.save_config();
                                 }
                             }
                             cx.notify();

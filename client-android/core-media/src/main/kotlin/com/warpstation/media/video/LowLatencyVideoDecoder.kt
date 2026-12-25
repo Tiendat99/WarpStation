@@ -262,7 +262,12 @@ class LowLatencyVideoDecoder(
                     stepDownDecoderAndRequestIdr()
                 }
 
-                override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) = Unit
+                override fun onOutputFormatChanged(mc: MediaCodec, format: MediaFormat) {
+                    val std = runCatching { format.getInteger(MediaFormat.KEY_COLOR_STANDARD) }.getOrNull()
+                    val tr = runCatching { format.getInteger(MediaFormat.KEY_COLOR_TRANSFER) }.getOrNull()
+                    val rng = runCatching { format.getInteger(MediaFormat.KEY_COLOR_RANGE) }.getOrNull()
+                    android.util.Log.i("WarpDecoder", "onOutputFormatChanged codec=$resolvedName std=$std tr=$tr rng=$rng")
+                }
             },
             handler,
         )

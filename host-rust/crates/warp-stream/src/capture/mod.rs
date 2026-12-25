@@ -25,6 +25,8 @@ pub struct CapturedFrame {
 /// Result of polling the active desktop capturer for the next frame.
 pub enum CaptureStatus {
     Frame(CapturedFrame),
+    /// Cursor position/shape changed even though no new desktop pixels accumulated (`AccumulatedFrames == 0`).
+    PointerOnly(PointerUpdate),
     Timeout,
     SecureDesktopActive,
     AccessLost,

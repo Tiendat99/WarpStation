@@ -17,8 +17,8 @@ use crate::gui::components::{
 };
 use crate::gui::library_view::LibraryGameItem;
 use crate::gui::theme::{
-    IconAtlas, UiStrings, c_cartridge_bay, c_hairline, c_ion_cyan, c_nebula_amber, c_nebula_muted,
-    c_phosphor_mint, c_starlight, c_void_canvas, with_alpha,
+    IconAtlas, UiStrings, c_hairline, c_ion_cyan, c_nebula_amber, c_nebula_muted, c_phosphor_mint,
+    c_starlight, with_alpha,
 };
 use crate::server::tls::PairedClientRecord;
 
@@ -32,6 +32,7 @@ pub enum StationAction {
     OneClickSetup,
     AllowFirewall,
     AddFolder,
+    SetFocusDpiScale(u32),
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -82,10 +83,12 @@ pub fn render_station_home(
                     .child(strings.server_error_banner),
             )
         })
-        // 1. Steam Big Screen Full-Bleed Hero Showcase
+        // 1. Figma Bento Dashboard: Hero Showcase (Left ~65%) + Focus/Network Stack (Right ~35%)
         .child({
             let hero_tex = featured.and_then(|g| hero_cache.get(&g.scanned.game_id).cloned());
+            let has_hero_art = hero_tex.is_some();
             let logo_tex = featured.and_then(|g| logo_cache.get(&g.scanned.game_id).cloned());
+            let has_logo = featured.is_some_and(|g| logo_cache.contains_key(&g.scanned.game_id));
             let featured_title = featured
                 .map(|g| {
                     config
@@ -99,98 +102,101 @@ pub fn render_station_home(
             let act_launch = on_action.clone();
             let act_inspect = on_action.clone();
             let act_qr = on_action.clone();
+            let act_qr2 = on_action.clone();
+            let act_fw = on_action.clone();
             let act_setup = on_action.clone();
+            let act_dpi = on_action.clone();
+            let hdr_active = warp_win::watchdog::is_output_hdr_active(None);
+            let color_tag = if hdr_active {
+                "HDR10 Active"
+            } else {
+                "SDR BT.709 Limited"
+            };
+            let focus_title = "Focus Mode";
+            let focus_desc = match strings.lang {
+                crate::config::UiLanguage::Vi => format!("DPI ảo · {color_tag}"),
+                crate::config::UiLanguage::En => format!("Virtual DPI · {color_tag}"),
+            };
 
             div()
                 .w_full()
                 .flex_shrink_0()
-                .h(px(280.0))
-                .rounded(px(16.0))
-                .overflow_hidden()
-                .relative()
-                .bg(c_cartridge_bay())
-                .border_1()
-                .border_color(c_hairline())
-                .shadow(phosphor_focus_shadow(with_alpha(c_ion_cyan(), 0.20)))
-                .when_some(hero_tex, |d, tex| {
-                    d.child(img(tex).size_full().object_fit(ObjectFit::Cover))
-                })
-                // Multi-stop vignette for SteamOS Hero contrast
-                .child(div().absolute().inset_0().bg(linear_gradient(
-                    180.0,
-                    linear_color_stop(with_alpha(c_void_canvas(), 0.18), 0.0),
-                    linear_color_stop(with_alpha(c_void_canvas(), 0.94), 1.0),
-                )))
-                // Ambient corner glow (GameBoy Phosphor + Space Cyan)
+                .h(px(260.0))
+                .flex()
+                .gap_4()
                 .child(
+                    // Left Bento: Hero Showcase
                     div()
-                        .absolute()
-                        .top_4()
-                        .right_4()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .when(is_streaming, |d| {
-                            d.child(pill_badge(strings.status_playing, c_ion_cyan()))
+                        .flex_1()
+                        .h_full()
+                        .rounded(px(16.0))
+                        .overflow_hidden()
+                        .relative()
+                        .bg(linear_gradient(
+                            135.0,
+                            linear_color_stop(with_alpha(c_phosphor_mint(), 0.24), 0.0),
+                            linear_color_stop(with_alpha(c_ion_cyan(), 0.14), 1.0),
+                        ))
+                        .border_1()
+                        .border_color(c_hairline())
+                        .shadow(phosphor_focus_shadow(with_alpha(c_phosphor_mint(), 0.18)))
+                        .when_some(hero_tex, |d, tex| {
+                            d.child(img(tex).size_full().object_fit(ObjectFit::Cover))
                         })
-                        .child(if paired_clients.is_empty() {
-                            pill_badge(strings.status_ready_qr, c_nebula_amber())
-                        } else {
-                            pill_badge(
-                                match strings.lang {
-                                    crate::config::UiLanguage::Vi => {
-                                        format!("{} máy đã ghép", paired_clients.len())
-                                    }
-                                    crate::config::UiLanguage::En => {
-                                        format!("{} linked", paired_clients.len())
-                                    }
-                                },
-                                c_phosphor_mint(),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .absolute()
-                        .bottom_5()
-                        .left_6()
-                        .right_6()
-                        .flex()
-                        .items_end()
-                        .justify_between()
-                        .gap_4()
+                        .when(has_hero_art, |d| {
+                            d.child(div().absolute().inset_0().bg(linear_gradient(
+                                180.0,
+                                linear_color_stop(gpui::rgba(0x0A08_1226), 0.0),
+                                linear_color_stop(gpui::rgba(0x0A08_12E6), 1.0),
+                            )))
+                        })
                         .child(
                             div()
+                                .absolute()
+                                .top_4()
+                                .left_5()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(pill_badge(
+                                    if is_streaming {
+                                        strings.status_playing.to_string()
+                                    } else {
+                                        color_tag.to_string()
+                                    },
+                                    c_ion_cyan(),
+                                )),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .bottom_5()
+                                .left_6()
+                                .right_6()
                                 .flex()
                                 .flex_col()
-                                .gap_3()
+                                .gap_2p5()
                                 .when_some(logo_tex, |d, logo| {
                                     d.child(
                                         img(logo)
-                                            .h(px(76.0))
-                                            .w(px(300.0))
+                                            .h(px(64.0))
+                                            .w(px(260.0))
                                             .object_fit(ObjectFit::Contain),
                                     )
                                 })
-                                .when(
-                                    featured.is_none()
-                                        || logo_cache
-                                            .get(
-                                                featured
-                                                    .map(|g| g.scanned.game_id.as_str())
-                                                    .unwrap_or(""),
-                                            )
-                                            .is_none(),
-                                    |d| {
-                                        d.child(
-                                            div()
-                                                .text_2xl()
-                                                .font_weight(FontWeight::EXTRA_BOLD)
-                                                .text_color(c_starlight())
-                                                .child(featured_title.clone()),
-                                        )
-                                    },
-                                )
+                                .when(!has_logo, |d| {
+                                    d.child(
+                                        div()
+                                            .text_2xl()
+                                            .font_weight(FontWeight::EXTRA_BOLD)
+                                            .text_color(if has_hero_art {
+                                                gpui::rgba(0xF8FA_FCFF).into()
+                                            } else {
+                                                c_starlight()
+                                            })
+                                            .child(featured_title.clone()),
+                                    )
+                                })
                                 .child(
                                     div()
                                         .flex()
@@ -249,91 +255,131 @@ pub fn render_station_home(
                                                 }),
                                             )
                                         })
-                                        .when(!paired_clients.is_empty(), |d| {
-                                            d.child(
-                                                orbital_button(
-                                                    "hero_qr_link",
-                                                    strings.link_phone_qr,
-                                                    false,
-                                                    c_nebula_amber(),
-                                                    false,
-                                                )
-                                                .on_click(move |_, w, cx| {
-                                                    act_qr(StationAction::OpenQrTab, w, cx);
-                                                }),
+                                        .child(
+                                            orbital_button(
+                                                "hero_qr_link",
+                                                strings.link_phone_qr,
+                                                false,
+                                                c_phosphor_mint(),
+                                                false,
                                             )
-                                        }),
+                                            .on_click(
+                                                move |_, w, cx| {
+                                                    act_qr(StationAction::OpenQrTab, w, cx);
+                                                },
+                                            ),
+                                        ),
                                 ),
                         ),
                 )
-        })
-        // 2. Onboarding / Firewall quick banner when unpaired or firewall blocked
-        .when(paired_clients.is_empty() || !firewall_allowed, |this| {
-            let act_fw = on_action.clone();
-            let act_qr = on_action.clone();
-            this.child(
-                section_card(
-                    Some(Arc::clone(&icons.qr)),
-                    if paired_clients.is_empty() {
-                        strings.link_phone_qr
-                    } else {
-                        strings.allow_firewall
-                    },
-                    c_ion_cyan(),
-                )
+                // Right Bento Stack: Focus Mode + Device/Network
                 .child(
                     div()
+                        .w(px(300.0))
+                        .flex_shrink_0()
+                        .h_full()
                         .flex()
-                        .items_center()
-                        .justify_between()
+                        .flex_col()
                         .gap_3()
-                        .child(div().text_xs().text_color(c_nebula_muted()).child(
-                            if !firewall_allowed {
-                                strings.firewall_warn
-                            } else {
-                                strings.qr_subtitle
-                            },
-                        ))
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .when(!firewall_allowed, |d| {
-                                    d.child(
+                            section_card(
+                                Some(Arc::clone(&icons.focus)),
+                                focus_title,
+                                c_phosphor_mint(),
+                            )
+                            .flex_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(c_nebula_muted())
+                                    .child(focus_desc),
+                            )
+                            .child(
+                                div().flex().items_center().gap_1p5().children(
+                                    [100u32, 125, 150, 175].into_iter().map(|pct| {
+                                        let active = config.focus_dpi_scale_percent == pct;
+                                        let cb = act_dpi.clone();
                                         orbital_button(
-                                            "home_allow_fw",
-                                            strings.allow_firewall,
-                                            true,
-                                            c_nebula_amber(),
+                                            ("home_dpi", pct as usize),
+                                            format!("{pct}%"),
+                                            active,
+                                            c_phosphor_mint(),
                                             false,
                                         )
                                         .on_click(
                                             move |_, w, cx| {
-                                                act_fw(StationAction::AllowFirewall, w, cx);
+                                                cb(StationAction::SetFocusDpiScale(pct), w, cx);
                                             },
-                                        ),
+                                        )
+                                    }),
+                                ),
+                            ),
+                        )
+                        .child(
+                            section_card(
+                                Some(Arc::clone(&icons.qr)),
+                                if paired_clients.is_empty() {
+                                    strings.link_phone_qr
+                                } else {
+                                    match strings.lang {
+                                        crate::config::UiLanguage::Vi => "Thiết bị & Mạng",
+                                        crate::config::UiLanguage::En => "Device & Network",
+                                    }
+                                },
+                                c_ion_cyan(),
+                            )
+                            .flex_1()
+                            .child(div().text_xs().text_color(c_nebula_muted()).child(
+                                if !firewall_allowed {
+                                    strings.firewall_warn.to_string()
+                                } else if paired_clients.is_empty() {
+                                    strings.qr_subtitle.to_string()
+                                } else {
+                                    format!(
+                                        "{} paired · Port {}",
+                                        paired_clients.len(),
+                                        config.control_port
                                     )
-                                })
-                                .when(paired_clients.is_empty(), |d| {
-                                    d.child(
+                                },
+                            ))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
                                         orbital_button(
-                                            "home_open_qr",
-                                            strings.link_phone_qr,
+                                            "bento_open_qr",
+                                            strings.tab_qr,
                                             true,
                                             c_phosphor_mint(),
                                             false,
                                         )
                                         .on_click(
                                             move |_, w, cx| {
-                                                act_qr(StationAction::OpenQrTab, w, cx);
+                                                act_qr2(StationAction::OpenQrTab, w, cx);
                                             },
                                         ),
                                     )
-                                }),
+                                    .when(!firewall_allowed, |d| {
+                                        d.child(
+                                            orbital_button(
+                                                "bento_allow_fw",
+                                                strings.allow_firewall,
+                                                false,
+                                                c_nebula_amber(),
+                                                false,
+                                            )
+                                            .on_click(
+                                                move |_, w, cx| {
+                                                    act_fw(StationAction::AllowFirewall, w, cx);
+                                                },
+                                            ),
+                                        )
+                                    }),
+                            ),
                         ),
-                ),
-            )
+                )
         })
         // 3. Horizontal Jump-Back-In Shelf (Steam Big Screen Carousel)
         .child({

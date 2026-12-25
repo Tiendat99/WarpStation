@@ -877,7 +877,12 @@ class WarpClientController(context: Context) {
             putExtra(StreamActivity.EXTRA_GAME_ID, game.gameId)
             putExtra(StreamActivity.EXTRA_GAME_NAME, game.name)
         }
-        activityContext.startActivity(intent)
+        runCatching { activityContext.startActivity(intent) }
+            .onFailure { err ->
+                _state.update { s ->
+                    s.copy(statusMessage = err.message ?: "Unable to launch stream")
+                }
+            }
     }
 
     fun destroy() {

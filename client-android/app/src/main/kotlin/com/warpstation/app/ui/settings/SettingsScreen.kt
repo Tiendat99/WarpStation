@@ -46,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.warpstation.app.BuildConfig
 import com.warpstation.app.R
+import com.warpstation.app.debug.CrashGuard
 import com.warpstation.app.data.AppLanguage
 import com.warpstation.app.data.ClientSettings
 import com.warpstation.app.data.PairedHostRecord
@@ -161,6 +162,66 @@ fun SettingsScreen(
             }
         }
 
+        // 1b. Focus Mode & Display Color Safety (always visible, never buried!)
+        item {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            SettingsCard(
+                icon = WarpIcons.Tune,
+                title = warpString(R.string.settings_focus_mode_toggle),
+            ) {
+                ToggleRow(
+                    label = warpString(R.string.settings_focus_mode_toggle),
+                    checked = settings.focusEnabled,
+                ) { c -> onUpdateSettings { it.copy(focusEnabled = c) } }
+                ToggleRow(
+                    label = warpString(R.string.settings_hdr_toggle),
+                    checked = settings.enableHdr,
+                ) { c -> onUpdateSettings { it.copy(enableHdr = c) } }
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    FilterChip(
+                        selected = settings.themeMode == com.warpstation.app.data.ThemeMode.DARK,
+                        onClick = { onUpdateSettings { it.copy(themeMode = com.warpstation.app.data.ThemeMode.DARK) } },
+                        label = { Text("Tối (Violet)", maxLines = 1, softWrap = false) },
+                    )
+                    FilterChip(
+                        selected = settings.themeMode == com.warpstation.app.data.ThemeMode.LIGHT,
+                        onClick = { onUpdateSettings { it.copy(themeMode = com.warpstation.app.data.ThemeMode.LIGHT) } },
+                        label = { Text("Sáng (Lavender)", maxLines = 1, softWrap = false) },
+                    )
+                }
+                val lastCrash = remember { CrashGuard.readLastCrashSummary(ctx) }
+                if (!lastCrash.isNullOrBlank()) {
+                    var crashDismissed by remember { mutableStateOf(false) }
+                    if (!crashDismissed) {
+                        Spacer(Modifier.height(6.dp))
+                        Text(
+                            text = warpString(R.string.settings_diagnostics),
+                            color = WarpColors.Error,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        Text(
+                            text = lastCrash.take(280),
+                            color = WarpColors.TextMuted,
+                            fontSize = 11.sp,
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                CrashGuard.clearLastCrash(ctx)
+                                crashDismissed = true
+                            },
+                            shape = RoundedCornerShape(8.dp),
+                        ) {
+                            Text(warpString(R.string.settings_clear_log), fontSize = 11.sp)
+                        }
+                    }
+                }
+            }
+        }
+
         // 2. Updates (buttons disabled while busy)
         item {
             SettingsCard(
@@ -202,7 +263,7 @@ fun SettingsScreen(
                             ) {
                                 Text(
                                     text = warpString(R.string.settings_btn_update, androidReleaseInfo.latestVersion),
-                                    color = WarpColors.Background,
+                                    color = WarpColors.OnAccent,
                                     fontWeight = FontWeight.Bold,
                                     fontSize = 12.sp,
                                     maxLines = 1,
@@ -271,7 +332,7 @@ fun SettingsScreen(
                                 ) {
                                     Text(
                                         text = warpString(R.string.settings_btn_update_pc),
-                                        color = WarpColors.Background,
+                                        color = WarpColors.OnAccent,
                                         fontWeight = FontWeight.Bold,
                                         fontSize = 12.sp,
                                         maxLines = 1,

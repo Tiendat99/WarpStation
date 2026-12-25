@@ -101,7 +101,7 @@ When editing code, always preserve these project invariants:
 - **Commit Messages:** Use clear Conventional Commits (`feat(stream): ...`, `fix(steam): ...`, `docs(signing): ...`, `ci(release): ...`).
 - **Automated Releases:** Pushing a semantic version tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml):
   ```bash
-  git tag v1.1.0
-  git push origin v1.1.0
+  git tag v1.2.0
+  git push origin v1.2.0
   ```
   CI automatically compiles, tests, signs (`signtool` / `apksigner`), generates `SHA256SUMS.txt` + SLSA Build Provenance Attestations, and publishes the GitHub Release assets referenced by `README.md`.

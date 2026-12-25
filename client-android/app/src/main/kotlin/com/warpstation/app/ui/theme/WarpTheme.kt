@@ -53,44 +53,65 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * WARP-BOY // ORBITAL CONSOLE + Steam Big Screen Mode color system.
- * 1:1 synchronized hex-for-hex with the Windows PC GPUI host (`gui/theme.rs`).
+ * Unified Violet x Emerald Palette (Dark & Light, 1:1 synced with PC GPUI `gui/theme.rs`).
+ * Backed by Compose `mutableStateOf` so toggling Dark <-> Light recomposes the entire app instantly.
  */
 object WarpColors {
-    val Background = Color(0xFF07090F)
-    val Surface = Color(0xFF0F1420)
-    val SurfaceVariant = Color(0xFF171F30)
-    val SurfaceSelected = Color(0xFF1E2940)
-    val Hairline = Color(0xFF23304A)
-    val Primary = Color(0xFF34D399)
-    val Secondary = Color(0xFF38BDF8)
-    val FocusRing = Color(0xFF34D399)
-    val Success = Color(0xFF34D399)
-    val Warning = Color(0xFFFBBF24)
-    val Error = Color(0xFFFB7185)
-    val TextPrimary = Color(0xFFF3F6FA)
-    val TextSecondary = Color(0xFFC2CEDD)
-    // Lifted for WCAG AA (>= 4.5:1) contrast on SurfaceSelected (#1E2940)
-    val TextMuted = Color(0xFF9FB0C6)
+    var isLight by mutableStateOf(false)
+
+    val Background: Color get() = if (isLight) Color(0xFFF6F4FB) else Color(0xFF0A0812)
+    val Surface: Color get() = if (isLight) Color(0xFFFFFFFF) else Color(0xFF131020)
+    val SurfaceVariant: Color get() = if (isLight) Color(0xFFEDE9FE) else Color(0xFF1A152C)
+    val SurfaceSelected: Color get() = if (isLight) Color(0xFFE2DCF8) else Color(0xFF241D3B)
+    val Hairline: Color get() = if (isLight) Color(0xFFD8D0EC) else Color(0xFF2D2448)
+    val Primary: Color get() = if (isLight) Color(0xFF7C3AED) else Color(0xFFA78BFA)
+    val Secondary: Color get() = if (isLight) Color(0xFF047857) else Color(0xFF34D399)
+    val FocusRing: Color get() = Primary
+    val Success: Color get() = if (isLight) Color(0xFF047857) else Color(0xFF34D399)
+    val Warning: Color get() = if (isLight) Color(0xFFB45309) else Color(0xFFFBBF24)
+    val Error: Color get() = if (isLight) Color(0xFFBE123C) else Color(0xFFFB7185)
+    val TextPrimary: Color get() = if (isLight) Color(0xFF18122B) else Color(0xFFF5F3FF)
+    val TextSecondary: Color get() = if (isLight) Color(0xFF4C4366) else Color(0xFFC4B5FD)
+    val TextMuted: Color get() = if (isLight) Color(0xFF5B5273) else Color(0xFFADA6C9)
+    val OnAccent: Color = Color(0xFFFFFFFF)
+    val OnDarkScrim: Color = Color(0xFFF5F3FF)
 }
 
-private val WarpDarkScheme = darkColorScheme(
-    primary = WarpColors.Primary,
-    onPrimary = WarpColors.Background,
-    secondary = WarpColors.Secondary,
-    background = WarpColors.Background,
-    surface = WarpColors.Surface,
-    surfaceVariant = WarpColors.SurfaceVariant,
-    outline = WarpColors.Hairline,
-    onBackground = WarpColors.TextPrimary,
-    onSurface = WarpColors.TextPrimary,
-    error = WarpColors.Error,
-)
-
 @Composable
-fun WarpStationTheme(content: @Composable () -> Unit) {
+fun WarpStationTheme(
+    isLight: Boolean = false,
+    content: @Composable () -> Unit,
+) {
+    WarpColors.isLight = isLight
+    val scheme = if (isLight) {
+        androidx.compose.material3.lightColorScheme(
+            primary = WarpColors.Primary,
+            onPrimary = WarpColors.OnAccent,
+            secondary = WarpColors.Secondary,
+            background = WarpColors.Background,
+            surface = WarpColors.Surface,
+            surfaceVariant = WarpColors.SurfaceVariant,
+            outline = WarpColors.Hairline,
+            onBackground = WarpColors.TextPrimary,
+            onSurface = WarpColors.TextPrimary,
+            error = WarpColors.Error,
+        )
+    } else {
+        darkColorScheme(
+            primary = WarpColors.Primary,
+            onPrimary = WarpColors.OnAccent,
+            secondary = WarpColors.Secondary,
+            background = WarpColors.Background,
+            surface = WarpColors.Surface,
+            surfaceVariant = WarpColors.SurfaceVariant,
+            outline = WarpColors.Hairline,
+            onBackground = WarpColors.TextPrimary,
+            onSurface = WarpColors.TextPrimary,
+            error = WarpColors.Error,
+        )
+    }
     MaterialTheme(
-        colorScheme = WarpDarkScheme,
+        colorScheme = scheme,
         content = content,
     )
 }

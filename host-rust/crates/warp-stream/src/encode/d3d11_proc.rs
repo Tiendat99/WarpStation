@@ -15,7 +15,7 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::Common::{
     DXGI_COLOR_SPACE_RGB_FULL_G10_NONE_P709, DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709,
     DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020, DXGI_COLOR_SPACE_TYPE,
-    DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
+    DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709, DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020,
     DXGI_FORMAT, DXGI_FORMAT_NV12, DXGI_FORMAT_P010, DXGI_FORMAT_R10G10B10A2_UNORM,
     DXGI_FORMAT_R16G16B16A16_FLOAT, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
 };
@@ -206,13 +206,9 @@ impl D3D11VideoConverter {
                     vc1.VideoProcessorSetOutputColorSpace1(&self.processor, out_cs);
                 }
             } else {
-                // Fallback for drivers lacking ID3D11VideoContext1: BT.709 Full-range bitfields.
+                // Fallback for drivers lacking ID3D11VideoContext1: BT.709 Studio/Limited range (16-235).
                 let in_legacy = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
-                let nominal_range_bits = if out_cs == DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709 {
-                    2u32 << 4 // 0-255 full range
-                } else {
-                    1u32 << 4 // 16-235 studio range
-                };
+                let nominal_range_bits = 1u32 << 4; // 16-235 studio range (universal NVENC/AMF/QSV/MediaCodec)
                 let out_legacy = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
                     _bitfield: (1u32 << 2) | nominal_range_bits, // YCbCr_Matrix = BT.709
                 };
@@ -299,13 +295,14 @@ fn input_color_space(fmt: DXGI_FORMAT) -> DXGI_COLOR_SPACE_TYPE {
 }
 
 /// Selects exact YCbCr output color space:
-/// - SDR (`Sdr8Bit` / `Sdr10Bit`): BT.709 **Full-range (0-255)** matching desktop RGB directly.
+/// - SDR (`Sdr8Bit` / `Sdr10Bit`): BT.709 **Studio/Limited range (16-235)** matching universal
+///   NVENC/AMF/QSV hardware encoders and Android `MediaCodec` decoders without range mismatches.
 /// - HDR10 (`P010` + `hdr10`): Rec.2020 PQ (G2084) Studio range per CTA-861/MediaCodec spec.
 fn output_color_space_for(output_p010: bool, hdr10: bool) -> DXGI_COLOR_SPACE_TYPE {
     if output_p010 && hdr10 {
         DXGI_COLOR_SPACE_YCBCR_STUDIO_G2084_LEFT_P2020
     } else {
-        DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+        DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
     }
 }
 
@@ -331,14 +328,14 @@ mod tests {
     }
 
     #[test]
-    fn selects_bt709_full_range_for_sdr_and_bt2020_pq_studio_for_hdr10() {
+    fn selects_bt709_studio_range_for_sdr_and_bt2020_pq_studio_for_hdr10() {
         assert_eq!(
             output_color_space_for(false, false),
-            DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
         );
         assert_eq!(
             output_color_space_for(true, false),
-            DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P709
+            DXGI_COLOR_SPACE_YCBCR_STUDIO_G22_LEFT_P709
         );
         assert_eq!(
             output_color_space_for(true, true),

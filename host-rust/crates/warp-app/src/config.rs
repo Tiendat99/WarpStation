@@ -71,6 +71,15 @@ impl PortablePaths {
     }
 }
 
+/// Supported UI color themes for the PC GPUI console (synced with Android).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+}
+
 /// Supported UI languages for the native GPUI console interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -148,6 +157,7 @@ pub struct ManualGameEntry {
 #[serde(default)]
 pub struct HostConfig {
     pub language: UiLanguage,
+    pub theme_mode: ThemeMode,
     pub scan_folders: Vec<PathBuf>,
     pub auto_sync_on_startup: bool,
     pub minimize_to_tray_on_close: bool,
@@ -168,6 +178,7 @@ impl Default for HostConfig {
     fn default() -> Self {
         Self {
             language: detect_system_language(),
+            theme_mode: ThemeMode::Dark,
             scan_folders: Vec::new(),
             // Never silently shut down Steam on startup; Steam sync is opt-in or manual.
             auto_sync_on_startup: false,

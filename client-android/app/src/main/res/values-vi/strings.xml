@@ -147,9 +147,13 @@
     <string name="settings_advanced">Tuỳ chỉnh nâng cao</string>
     <string name="settings_more_options">Tuỳ chỉnh thêm…</string>
     <string name="settings_hide_advanced">Ẩn tuỳ chỉnh nâng cao</string>
-    <string name="settings_focus_mode_toggle">Màn hình riêng cho điện thoại</string>
-    <string name="settings_focus_ready">Tự tạo màn hình khớp tỉ lệ máy</string>
-    <string name="settings_focus_mirror">Phản chiếu màn hình PC</string>
+    <string name="settings_focus_mode_toggle">Focus Mode (Màn hình ảo)</string>
+    <string name="settings_focus_ready">Sẵn sàng tạo màn hình khớp tỉ lệ máy</string>
+    <string name="settings_focus_mirror">Chưa có driver VDD — đang phản chiếu PC</string>
+    <string name="settings_hdr_toggle">HDR10 (chỉ bật khi PC đang HDR)</string>
+    <string name="settings_diagnostics">Chẩn đoán &amp; An toàn</string>
+    <string name="settings_no_crash">Không ghi nhận lỗi sập app gần đây.</string>
+    <string name="settings_clear_log">Xóa log</string>
     <string name="settings_turn_off_pc_monitor">Tắt sáng màn hình PC khi chơi</string>
     <string name="settings_audio_phone">Phát âm thanh qua điện thoại</string>
     <string name="settings_avoid_cutout">Tránh tai thỏ / camera</string>

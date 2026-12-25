@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use windows::Win32::Devices::Display::{
     DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_DEVICE_INFO_TYPE, DISPLAYCONFIG_MODE_INFO,
     DISPLAYCONFIG_PATH_INFO, DisplayConfigGetDeviceInfo, DisplayConfigSetDeviceInfo,
-    GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QueryDisplayConfig, SDC_ALLOW_CHANGES, SDC_APPLY,
-    SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
+    GetDisplayConfigBufferSizes, QDC_ALL_PATHS, QDC_ONLY_ACTIVE_PATHS, QueryDisplayConfig,
+    SDC_ALLOW_CHANGES, SDC_APPLY, SDC_USE_SUPPLIED_DISPLAY_CONFIG, SetDisplayConfig,
 };
 use windows::Win32::Foundation::{CloseHandle, ERROR_SUCCESS, HANDLE, LUID, WAIT_OBJECT_0};
 use windows::Win32::Media::Audio::{
@@ -269,6 +269,110 @@ pub struct FocusSnapshot {
 
 const DISPLAYCONFIG_DEVICE_INFO_GET_DPI_SCALE: i32 = -3;
 const DISPLAYCONFIG_DEVICE_INFO_SET_DPI_SCALE: i32 = -4;
+const DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO: i32 = 9;
+const DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME: i32 = 1;
+
+#[repr(C)]
+struct DisplayConfigSourceDeviceName {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    view_gdi_device_name: [u16; 32],
+}
+
+#[repr(C)]
+struct DisplayConfigGetAdvancedColorInfo {
+    header: DISPLAYCONFIG_DEVICE_INFO_HEADER,
+    /// Bit 0: `advancedColorSupported`, Bit 1: `advancedColorEnabled`,
+    /// Bit 2: `wideColorEnforced`, Bit 3: `advancedColorForceDisabled`.
+    value: u32,
+    color_encoding: u32,
+    bits_per_color_channel: u32,
+}
+
+/// Returns `true` only when the target active display (or primary display when `gdi_device_name` is `None`)
+/// genuinely has Windows HDR (`advancedColorEnabled && !wideColorEnforced && !advancedColorForceDisabled`) active.
+/// Fail-safe: returns `false` on any API error or headless environment so SDR PCs never emit bogus HDR10 PQ streams.
+#[must_use]
+pub fn is_output_hdr_active(gdi_device_name: Option<&str>) -> bool {
+    let mut num_paths = 0u32;
+    let mut num_modes = 0u32;
+    // SAFETY: Queries buffer sizes for active display topology.
+    if unsafe { GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut num_paths, &mut num_modes) }
+        != ERROR_SUCCESS
+        || num_paths == 0
+    {
+        return false;
+    }
+
+    let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); num_paths as usize];
+    let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); num_modes as usize];
+    // SAFETY: Buffers match sizes returned by `GetDisplayConfigBufferSizes`.
+    if unsafe {
+        QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut num_paths,
+            paths.as_mut_ptr(),
+            &mut num_modes,
+            modes.as_mut_ptr(),
+            None,
+        )
+    } != ERROR_SUCCESS
+    {
+        return false;
+    }
+    paths.truncate(num_paths as usize);
+
+    for path in &paths {
+        if let Some(target_name) = gdi_device_name {
+            let mut src_name = DisplayConfigSourceDeviceName {
+                header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                    r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(
+                        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                    ),
+                    size: std::mem::size_of::<DisplayConfigSourceDeviceName>() as u32,
+                    adapterId: path.sourceInfo.adapterId,
+                    id: path.sourceInfo.id,
+                },
+                view_gdi_device_name: [0u16; 32],
+            };
+            // SAFETY: Valid `#[repr(C)]` Win32 `DISPLAYCONFIG_SOURCE_DEVICE_NAME`.
+            if unsafe { DisplayConfigGetDeviceInfo(&mut src_name.header) } != 0 {
+                continue;
+            }
+            let name = crate::from_wide_nul(&src_name.view_gdi_device_name);
+            if !name.eq_ignore_ascii_case(target_name) {
+                continue;
+            }
+        }
+
+        let mut color = DisplayConfigGetAdvancedColorInfo {
+            header: DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_TYPE(
+                    DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO,
+                ),
+                size: std::mem::size_of::<DisplayConfigGetAdvancedColorInfo>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            },
+            value: 0,
+            color_encoding: 0,
+            bits_per_color_channel: 0,
+        };
+        // SAFETY: Valid `#[repr(C)]` Win32 `DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO`.
+        if unsafe { DisplayConfigGetDeviceInfo(&mut color.header) } != 0 {
+            continue;
+        }
+        let advanced_enabled = (color.value & 0x2) != 0;
+        let wide_color_enforced = (color.value & 0x4) != 0;
+        let force_disabled = (color.value & 0x8) != 0;
+        if advanced_enabled && !wide_color_enforced && !force_disabled {
+            return true;
+        }
+        if gdi_device_name.is_some() {
+            return false;
+        }
+    }
+    false
+}
 
 #[repr(C)]
 struct DisplayConfigSourceDpiScaleGet {

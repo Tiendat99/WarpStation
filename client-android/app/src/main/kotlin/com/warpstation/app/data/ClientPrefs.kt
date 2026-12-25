@@ -34,6 +34,12 @@ enum class QualityPreset {
 }
 
 @Serializable
+enum class ThemeMode {
+    DARK,
+    LIGHT,
+}
+
+@Serializable
 enum class AppLanguage {
     VI,
     EN,
@@ -67,6 +73,7 @@ data class PairedHostRecord(
 @Serializable
 data class ClientSettings(
     val language: AppLanguage = AppLanguage.fromLocale(),
+    val themeMode: ThemeMode = ThemeMode.DARK,
     val preset: QualityPreset = QualityPreset.RECOMMENDED,
     val focusEnabled: Boolean = true,
     val disablePhysicalMonitors: Boolean = true,
@@ -86,6 +93,7 @@ data class ClientSettings(
     val gyroSensitivity: Float = 1.0f,
     val hapticsEnabled: Boolean = true,
     val showTelemetryPill: Boolean = true,
+    val enableHdr: Boolean = false,
     val virtualPadOpacity: Float = 0.65f,
     val virtualPadScale: Float = 1.0f,
 ) {
@@ -169,13 +177,32 @@ class ClientPrefsStore(context: Context) {
     }
 
     fun loadSettings(): ClientSettings {
-        val raw = prefs.getString(KEY_SETTINGS, null) ?: return ClientSettings()
+        val backupTouch = prefs.getString(KEY_TOUCH_MODE_BACKUP, null)
+            ?.let { name -> TouchInputMode.entries.firstOrNull { it.name == name } }
+        val backupFocus = if (prefs.contains(KEY_FOCUS_ENABLED_BACKUP)) {
+            prefs.getBoolean(KEY_FOCUS_ENABLED_BACKUP, true)
+        } else {
+            null
+        }
+        val raw = prefs.getString(KEY_SETTINGS, null) ?: return ClientSettings(
+            touchMode = backupTouch ?: TouchInputMode.TRACKPAD,
+            focusEnabled = backupFocus ?: true,
+        )
         return runCatching { json.decodeFromString<ClientSettings>(raw) }
-            .getOrDefault(ClientSettings())
+            .getOrElse {
+                ClientSettings(
+                    touchMode = backupTouch ?: TouchInputMode.TRACKPAD,
+                    focusEnabled = backupFocus ?: true,
+                )
+            }
     }
 
     fun saveSettings(settings: ClientSettings) {
-        prefs.edit().putString(KEY_SETTINGS, json.encodeToString(settings)).apply()
+        prefs.edit()
+            .putString(KEY_SETTINGS, json.encodeToString(settings))
+            .putString(KEY_TOUCH_MODE_BACKUP, settings.touchMode.name)
+            .putBoolean(KEY_FOCUS_ENABLED_BACKUP, settings.focusEnabled)
+            .apply()
     }
 
     fun loadPairedHosts(): List<PairedHostRecord> {
@@ -223,6 +250,8 @@ class ClientPrefsStore(context: Context) {
         private const val KEY_CLIENT_UUID = "client_uuid"
         private const val KEY_CLIENT_FP = "client_fp_hex"
         private const val KEY_SETTINGS = "client_settings"
+        private const val KEY_TOUCH_MODE_BACKUP = "touch_mode_backup"
+        private const val KEY_FOCUS_ENABLED_BACKUP = "focus_enabled_backup"
         private const val KEY_PAIRED_HOSTS = "paired_hosts"
         private const val KEY_LAST_ACTIVE_HOST_UUID = "last_active_host_uuid"
     }

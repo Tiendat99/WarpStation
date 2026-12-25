@@ -24,6 +24,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import com.warpstation.app.debug.CrashGuard
 import com.warpstation.app.display.DisplayProfileProbe
 import com.warpstation.app.network.MdnsDiscoveryManager
 import com.warpstation.app.ui.components.ConsoleShell
@@ -52,6 +53,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        CrashGuard.install(this)
         savedInstanceState?.getString(KEY_SELECTED_TAB)?.let { name ->
             ConsoleTab.entries.firstOrNull { it.name == name }?.let { selectedTab = it }
         }
@@ -78,7 +80,7 @@ class MainActivity : ComponentActivity() {
             val hostsListState = rememberLazyListState()
             val settingsListState = rememberLazyListState()
 
-            WarpStationTheme {
+            WarpStationTheme(isLight = uiState.settings.themeMode == com.warpstation.app.data.ThemeMode.LIGHT) {
                 ProvideWarpLanguage(uiState.settings.language) {
                     val desktopLabel = warpString(R.string.desktop_name)
 
@@ -141,6 +143,17 @@ class MainActivity : ComponentActivity() {
                         isBusy = uiState.isBusy,
                         onOpenTune = { showTuneSheet = true },
                         onOpenQr = { showQrScanner = true },
+                        isLightTheme = uiState.settings.themeMode == com.warpstation.app.data.ThemeMode.LIGHT,
+                        onToggleTheme = {
+                            controller.updateSettings { s ->
+                                val next = if (s.themeMode == com.warpstation.app.data.ThemeMode.DARK) {
+                                    com.warpstation.app.data.ThemeMode.LIGHT
+                                } else {
+                                    com.warpstation.app.data.ThemeMode.DARK
+                                }
+                                s.copy(themeMode = next)
+                            }
+                        },
                     ) {
                         AnimatedContent(
                             targetState = selectedTab,
@@ -161,6 +174,13 @@ class MainActivity : ComponentActivity() {
                                     heroBytes = uiState.heroBytesByGameId,
                                     logoBytes = uiState.logoBytesByGameId,
                                     settings = uiState.settings,
+                                    focusVddAvailable = uiState.focusVddAvailable,
+                                    onToggleFocus = { enabled ->
+                                        controller.updateSettings { it.copy(focusEnabled = enabled) }
+                                    },
+                                    onSelectTouchMode = { mode ->
+                                        controller.updateSettings { it.copy(touchMode = mode) }
+                                    },
                                     onOpenDock = { selectedTab = ConsoleTab.Dock },
                                     onOpenQr = { showQrScanner = true },
                                     onOpenTune = { showTuneSheet = true },
