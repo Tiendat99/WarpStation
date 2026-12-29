@@ -27,7 +27,7 @@ gpui_platform = "0.3.0"
 hmac = "0.12"
 ico = "0.6"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "ico"] }
-notify = "8.0"
+notify = "9.0"
 opus-static-sys = "1.5"
 pelite = "0.10"
 qrcode = { version = "0.15", default-features = false }
